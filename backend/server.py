@@ -826,6 +826,7 @@ class ParseEventResponse(BaseModel):
 # витрати вносяться тут (source="manual" | "voice" | "recurring").
 # Докладно — docs/FINANCE-SPEC.md.
 
+FINANCE_DATE_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}\z"
 FINANCE_DIRECTIONS = ("in", "out")
 FINANCE_STATUSES = ("confirmed", "pending")
 FINANCE_SOURCES = ("altegio", "voice", "manual", "recurring")
@@ -6825,29 +6826,55 @@ async def get_statistics():
                 # Not yet due
                 stats["completed_deadlines"] += 1
     
-    # Calculate percentages and badges
+    # Round-trip the stored Kyiv date to exclude invalid calendar days.
+    cash_totals = await db.cash_entries.aggregate([
+        {"$match": {
+            "status": "confirmed",
+            "direction": {"$in": ["in", "out"]},
+            "date": {"$regex": FINANCE_DATE_PATTERN},
+            "$expr": {"$eq": ["$date", {"$dateToString": {
+                "format": "%Y-%m-%d",
+                "date": {"$dateFromString": {
+                    "dateString": "$date",
+                    "format": "%Y-%m-%d",
+                    "onError": None,
+                }},
+            }}]},
+        }},
+        {"$group": {
+            "_id": {"$substr": ["$date", 0, 7]},
+            "income": {"$sum": {"$cond": [{"$eq": ["$direction", "in"]}, "$amount", 0]}},
+            "expense": {"$sum": {"$cond": [{"$eq": ["$direction", "out"]}, "$amount", 0]}},
+        }},
+    ]).to_list(length=None)
+    cash_by_month = {row["_id"]: row for row in cash_totals}
+
     result = []
-    
-    for month_key in sorted(monthly_stats.keys()):
-        stats = monthly_stats[month_key]
-        
-        # Calculate missed deadlines percentage
+    for month_key in sorted(monthly_stats.keys() | cash_by_month.keys()):
+        stats = monthly_stats.get(month_key, {})
+        cash = cash_by_month.get(month_key, {})
+        income = cash.get("income", 0)
+        expense = cash.get("expense", 0)
+
         missed_deadlines_percent = 0
-        if stats["total_deadlines"] > 0:
+        if stats.get("total_deadlines", 0) > 0:
             missed = stats["total_deadlines"] - stats["completed_deadlines"]
             missed_deadlines_percent = round((missed / stats["total_deadlines"]) * 100)
-        
+
         badges = []
-        if missed_deadlines_percent == 0:
+        if stats and missed_deadlines_percent == 0:
             badges.append("perfect")
-        elif missed_deadlines_percent <= 10:
+        elif 0 < missed_deadlines_percent <= 10:
             badges.append("excellent")
-        
+
         result.append({
             "month": month_key,
-            "events_count": stats["events_count"],
-            "cancelled_count": stats["cancelled_count"],
-            "planned_revenue": stats["planned_revenue"],
+            "events_count": stats.get("events_count", 0),
+            "cancelled_count": stats.get("cancelled_count", 0),
+            "planned_revenue": stats.get("planned_revenue", 0),
+            "income": round(income, 2),
+            "expense": round(expense, 2),
+            "profit": round(income - expense, 2),
             "missed_deadlines_percent": missed_deadlines_percent,
             "badges": badges
         })
@@ -8701,10 +8728,11 @@ async def get_finance_summary(month: Optional[str] = None):
     """
     month = month or _today_kyiv()[:7]
     start, end = _finance_month_bounds(month)
+    date_range = {"$gte": start, "$lte": end, "$regex": FINANCE_DATE_PATTERN}
     entries = await db.cash_entries.find(
-        {"date": {"$gte": start, "$lte": end}, "status": "confirmed"},
+        {"date": date_range, "status": "confirmed"},
         {"_id": 0, "direction": 1, "amount": 1, "category": 1, "source": 1},
-    ).to_list(5000)
+    ).to_list(length=None)
 
     income = sum(float(e.get("amount") or 0) for e in entries if e.get("direction") == "in")
     expense = sum(float(e.get("amount") or 0) for e in entries if e.get("direction") == "out")
@@ -8726,7 +8754,7 @@ async def get_finance_summary(month: Optional[str] = None):
         ]
 
     pending = await db.cash_entries.count_documents(
-        {"date": {"$gte": start, "$lte": end}, "status": "pending"}
+        {"date": date_range, "status": "pending"}
     )
     return {
         "month": month,
