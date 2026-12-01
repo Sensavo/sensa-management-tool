@@ -39,7 +39,7 @@ https://app.sensa.events змінився), попап відкриваєтьс�
 
 ## F-003 · заміна planned_revenue у статистиці · [CODEX]
 
-**Status:** assigned
+**Status:** ✅ done · 645f6f4, ревʼю на проді 01.12: статистика й журнал збіглися
 **Priority:** med
 **Executor:** CODEX
 
