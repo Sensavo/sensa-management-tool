@@ -3,7 +3,7 @@ import "@/App.css";
 import "@/mobile.css";
 import "@/desktop.css";
 import "@/sensa-skin.css";
-import { BrowserRouter, Routes, Route, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { BrowserRouter, Link, Routes, Route, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import { Toaster, toast } from "sonner";
 import {
@@ -399,8 +399,9 @@ const api = {
   unmuteTelegram: (userId) => axios.post(`${API}/users/${userId}/telegram/unmute`),
   unlinkTelegram: (userId) => axios.post(`${API}/users/${userId}/telegram/unlink`),
   // Фінанси
-  getFinanceSummary: (month) => axios.get(`${API}/finance/summary`, { params: { month } }),
-  getFinanceEntries: (params) => axios.get(`${API}/finance/entries`, { params }),
+  getFinanceSummary: (month, signal) => axios.get(`${API}/finance/summary`, { params: { month }, signal }),
+  getFinanceEntries: (params, signal) => axios.get(`${API}/finance/entries`, { params, signal }),
+  parseFinanceEntry: (text) => axios.post(`${API}/finance/parse`, { text }),
   createFinanceEntry: (data) => axios.post(`${API}/finance/entries`, data),
   updateFinanceEntry: (id, data) => axios.patch(`${API}/finance/entries/${id}`, data),
   deleteFinanceEntry: (id) => axios.delete(`${API}/finance/entries/${id}`),
@@ -4265,15 +4266,17 @@ const EventForm = () => {
 
 // Statistics Page - Mobile with monthly analytics cards
 
+const CASH_STATS_LABELS = { income: "дохід", expense: "витрати", profit: "прибуток" };
+const formatCashStat = (value) => value == null ? "—" : `${formatMoney(value)} ₴`;
+
 // Аналітика (Mobile v3)
 const MobileStats = ({ stats, loading }) => {
   const monthName = (m) => { const [y, mo] = String(m).split('-').map(Number); return { name: UK_MONTHS_NOMINATIVE[(mo || 1) - 1] || m, year: y }; };
-  const money = (v) => `${Math.round(Number(v) || 0).toLocaleString('uk-UA')} ₴`;
   const nowKey = formatDateLocal(new Date()).slice(0, 7);
   const upToNow = stats.filter(m => String(m.month) <= nowKey);
   const latest = upToNow.length ? upToNow[upToNow.length - 1] : (stats[0] || null);
   const earlier = upToNow.filter(m => m !== latest).reverse();
-  const maxRev = Math.max(1, ...stats.map(m => Number(m.planned_revenue) || 0));
+  const maxRev = Math.max(1, ...stats.map(m => Number(m.income) || 0));
   return (
     <div className="m-ui">
       <div className="animate-fade-in m-page">
@@ -4287,8 +4290,11 @@ const MobileStats = ({ stats, loading }) => {
                 <span className="m-hero-chip">{monthName(latest.month).name} {monthName(latest.month).year}</span>
                 {(latest.badges?.includes('perfect') || latest.badges?.includes('excellent')) && <span className="m-hero-sub">{latest.badges.includes('perfect') ? 'усі дедлайни вчасно' : 'дедлайни 90%+'}</span>}
               </div>
-              <div className="m-hero-big" style={{ marginTop: 18, fontSize: 40, lineHeight: '44px' }}>{money(latest.planned_revenue)}</div>
-              <div className="m-hero-sub" style={{ marginTop: 4 }}>плановий дохід</div>
+              <div className="m-hero-big" style={{ marginTop: 18, fontSize: 40, lineHeight: '44px' }}>{formatCashStat(latest.income)}</div>
+              <div className="m-hero-sub" style={{ marginTop: 4 }}>дохід</div>
+              <div className="m-stat-trio">
+                {["expense", "profit"].map(key => <div key={key}><span>{formatCashStat(latest[key])}</span><small>{CASH_STATS_LABELS[key]}</small></div>)}
+              </div>
               <div className="m-stat-trio">
                 <div><span>{latest.events_count ?? 0}</span><small>подій</small></div>
                 <div><span>{latest.deadlines_percent || 100}%</span><small>дедлайни</small></div>
@@ -4299,13 +4305,13 @@ const MobileStats = ({ stats, loading }) => {
             {stats.length > 1 && (
               <>
                 <div className="m-sec-head"><h2 className="m-sec">дохід</h2><span className="m-c">{stats.length} міс.</span></div>
-                <div className="m-stat-bars" aria-label="плановий дохід по місяцях">
+                <div className="m-stat-bars" aria-label="дохід по місяцях">
                   {stats.map(m => {
-                    const h = Math.max(6, Math.round(((Number(m.planned_revenue) || 0) / maxRev) * 120));
+                    const h = Math.max(6, Math.round(((Number(m.income) || 0) / maxRev) * 120));
                     const isLast = m === latest;
                     return (
                       <div key={m.month} className="m-stat-bar">
-                        <span className="m-stat-bar-val">{Math.round((Number(m.planned_revenue) || 0) / 1000)}k</span>
+                        <span className="m-stat-bar-val">{m.income == null ? "—" : `${Math.round(Number(m.income) / 1000)}k`}</span>
                         <i style={{ height: h }} className={isLast ? 'is-on' : ''} />
                         <span className="m-stat-bar-lbl">{UK_MONTHS_SHORT[(Number(String(m.month).split('-')[1]) || 1) - 1]}</span>
                       </div>
@@ -4325,7 +4331,7 @@ const MobileStats = ({ stats, loading }) => {
                         <span className="m-b" style={{ display: 'block' }}>{monthName(m.month).name} {monthName(m.month).year}</span>
                         <span className="m-c">{m.events_count ?? 0} {pluralUa(m.events_count ?? 0, 'подія', 'події', 'подій')} · дедлайни {m.deadlines_percent || 100}% · скасовано <span className={(m.cancelled_percent || 0) > 0 ? 'm-red' : ''}>{m.cancelled_percent || 0}%</span></span>
                       </span>
-                      <span className="m-set-num" style={{ fontWeight: 700 }}>{money(m.planned_revenue)}</span>
+                      <span className="m-set-num" style={{ fontWeight: 700 }}>{formatCashStat(m.income)}</span>
                     </div>
                   ))}
                 </div>
@@ -4347,7 +4353,7 @@ const StatsPage = () => {
   useEffect(() => {
     api.getStatistics().then(r => {
       const real = r.data
-        .map(s => ({ ...s, deadlines_percent: 100 - s.missed_deadlines_percent, actual_revenue: s.planned_revenue }))
+        .map(s => ({ ...s, deadlines_percent: 100 - s.missed_deadlines_percent }))
         .sort((a, b) => String(a.month).localeCompare(String(b.month)));
       setStats(real);
       setLoading(false);
@@ -4382,6 +4388,12 @@ const StatsPage = () => {
                     <p className="analytics-metric-value">{month.planned_revenue?.toLocaleString()} ₴</p>
                     <p className="analytics-metric-label">плановий дохід</p>
                   </div>
+                  {Object.entries(CASH_STATS_LABELS).map(([key, label]) => (
+                    <div key={key} className="analytics-metric">
+                      <p className="analytics-metric-value">{formatCashStat(month[key])}</p>
+                      <p className="analytics-metric-label">{label}</p>
+                    </div>
+                  ))}
                   <div className="analytics-metric">
                     <p className="analytics-metric-value">{month.deadlines_percent || 100}%</p>
                     <p className="analytics-metric-label">дедлайни</p>
@@ -9406,11 +9418,7 @@ const DesktopDashboard = () => {
         </div>
       )}
 
-      {showMoney && (
-        <div className="fixed inset-0 z-50 bg-[#F6F5F1]">
-          <MoneyContent onClose={() => closeView()} />
-        </div>
-      )}
+      {showMoney && <MoneyContent onClose={closeView} />}
 
       <Dialog open={showStandaloneTaskPopup} onOpenChange={setShowStandaloneTaskPopup}>
         <DialogContent className="dialog-content">
@@ -10229,682 +10237,748 @@ const SettingsContent = () => {
   );
 };
 // ==================== ГРОШІ ====================
-//
-// Журнал кешфлоу: надходження з каси Altegio тягне бекенд, витрати
-// вносяться тут руками (а згодом — голосом у боті). Записи з Altegio
-// лишаються лише для читання, це правило бекенду, не косметика.
 
-const FINANCE_CATEGORIES = {
+const MONEY_STYLES = `
+.money-screen{--coal:#0e0d0b;--surface:#1c1a16;--sand:#e6dac4;--sand2:#d8c9ae;--muted:#a99f8c;
+      --ink-muted:#4b4437;--moss:#2f3a22;--clay:#d9925c;--lime:#d4e040;color-scheme:dark;
+      background:var(--coal);color:var(--sand);font-family:Geist,system-ui,sans-serif;font-synthesis:none}
+.money-screen *{box-sizing:border-box}
+
+.money-screen button,.money-screen input{font:inherit}
+.money-screen button{cursor:pointer;border:0;color:inherit;background:none}
+.money-screen h1,.money-screen h2,.money-screen h3,.money-screen p,.money-screen dl,.money-screen dd,.money-screen dt{margin:0}
+.money-screen .mono{font-family:'Geist Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums}
+
+.money-screen .money-layout{width:min(1240px,100% - 48px);margin:auto}
+.money-screen .site-header{display:flex;align-items:center;justify-content:space-between;gap:20px;min-height:100px}
+.money-screen .brand{font-size:30px;font-weight:700;letter-spacing:-1.5px}
+.money-screen .brand span{color:var(--lime)}
+.money-screen .period{display:flex;align-items:center;gap:16px;font-size:14px;color:var(--muted)}
+.money-screen .seg{display:flex;gap:4px;background:var(--surface);border-radius:999px;padding:5px}
+.money-screen .seg button{padding:8px 15px;border-radius:999px;font-size:14px;color:var(--muted)}
+.money-screen .seg button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
+
+.money-screen .admin-sections{display:flex;gap:8px;margin:-8px 0 24px}
+.money-screen .admin-sections :is(a, span){display:inline-flex;align-items:center;min-height:44px;padding:10px 18px;
+  border-radius:999px;color:var(--muted);font-size:14px;text-decoration:none}
+.money-screen .admin-sections a[aria-current=page]{background:var(--sand);color:var(--coal)}
+
+.money-screen .list-surface{background:var(--sand);color:var(--coal);border-radius:36px;padding:32px}
+.money-screen .list-heading{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:26px}
+.money-screen h1{font-size:48px;line-height:1.05;font-weight:700;letter-spacing:-2px}
+.money-screen .month{display:inline-flex;align-items:center;gap:10px;margin-left:16px;vertical-align:middle;
+  font:17px 'Geist Mono',monospace;letter-spacing:0;color:var(--ink-muted)}
+.money-screen .month button{color:var(--ink-muted);padding:4px 8px;border-radius:999px}
+.money-screen .month button:hover{background:var(--sand2)}
+.money-screen .acts{display:flex;gap:10px}
+.money-screen .act{padding:14px 22px;border-radius:999px;font-size:15px;font-weight:600;min-height:52px}
+.money-screen .act-in{background:var(--moss);color:var(--sand)}
+.money-screen .act-in[data-active=true]{background:var(--lime);color:var(--coal)}
+.money-screen .act-out{background:var(--coal);color:var(--sand)}
+.money-screen .act-out[data-active=true]{background:var(--clay);color:var(--coal)}
+
+.money-screen .score-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;
+  background:var(--surface);color:var(--sand);border-radius:24px;padding:24px 28px}
+.money-screen .score-strip dt{font-size:14px;color:var(--muted);margin-bottom:8px}
+.money-screen .score-strip dd{font:40px/1.1 'Geist Mono',monospace;letter-spacing:-1.5px;font-variant-numeric:tabular-nums}
+.money-screen .v-out{color:var(--clay)} .money-screen .v-profit{color:var(--lime)}
+
+/* ── попап запису ───────────────────────────────────────── */
+.money-screen .scrim{position:fixed;inset:0;background:rgba(5,5,4,.72);backdrop-filter:blur(3px);
+  display:flex;align-items:center;justify-content:center;z-index:40;padding:24px}
+.money-screen .scrim[hidden]{display:none}
+.money-screen .modal{width:min(560px,100%);background:var(--sand);color:var(--coal);
+  border-radius:32px;padding:20px 20px 22px}
+.money-screen .modal-top{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+.money-screen .switch{display:flex;gap:2px;background:rgba(14,13,11,.07);border-radius:999px;padding:3px}
+.money-screen .switch button{padding:8px 16px;border-radius:999px;font-size:14px;font-weight:600;color:var(--ink-muted)}
+.money-screen .switch button[aria-pressed=true]{background:var(--coal);color:var(--sand)}
+.money-screen .modal-top .x{margin-left:auto;font-size:18px;line-height:1;color:var(--ink-muted);
+  width:36px;height:36px;border-radius:999px}
+.money-screen .modal-top .x:hover{background:var(--sand2)}
+
+.money-screen .composer{background:var(--sand2);border-radius:24px;padding:14px 14px 12px}
+.money-screen .composer textarea{display:block;width:100%;border:0;background:none;resize:none;outline:none;
+  color:var(--coal);font:17px/1.45 Geist,sans-serif;min-height:52px;padding:2px 4px 10px}
+.money-screen .composer textarea::placeholder{color:var(--ink-muted);opacity:.8}
+
+.money-screen .bar{display:flex;align-items:center;gap:8px}
+.money-screen .bar .sp{flex:1}
+.money-screen .ctl{display:inline-flex;align-items:center;gap:7px;height:38px;padding:0 14px;
+  border-radius:999px;background:var(--sand);border:1px solid rgba(14,13,11,.16);
+  color:var(--coal);font-size:14px;line-height:1}
+.money-screen .ctl:hover{background:#f2ebdc;border-color:rgba(14,13,11,.34)}
+.money-screen .ctl .g{font-size:14px;opacity:.75}
+.money-screen .ctl[aria-pressed=true]{background:#f4edde;border-color:var(--coal);box-shadow:inset 0 0 0 1px var(--coal);
+  color:var(--coal);font-weight:600}
+.money-screen .ctl[aria-pressed=true] .g{opacity:1}
+.money-screen .ctl svg{display:block}
+.money-screen .mic.on{background:var(--clay);border-color:var(--clay);color:#241a12}
+.money-screen .dates{display:inline-flex;align-items:center;gap:6px;padding-left:10px;
+  border-left:1px solid rgba(14,13,11,.16)}
+.money-screen .datewrap{position:relative;display:inline-flex}
+.money-screen .datewrap input{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+.money-screen .send{display:inline-flex;align-items:center;gap:8px;height:38px;padding:0 16px;border-radius:999px;
+  background:var(--coal);color:var(--sand);font-size:14px;font-weight:600}
+.money-screen .send:hover{opacity:.92}
+
+.money-screen .tags-row{display:flex;align-items:flex-start;gap:10px;margin-top:14px;padding:0 4px}
+.money-screen .tags-row .cap{font-size:13px;color:var(--ink-muted);flex:none;padding-top:10px}
+.money-screen .tags{display:flex;flex-wrap:wrap;gap:6px}
+.money-screen .tags button{padding:8px 14px;border-radius:999px;font-size:14px;color:var(--coal);
+  background:none;border:1px solid rgba(14,13,11,.22)}
+.money-screen .tags button:hover{background:rgba(14,13,11,.07);border-color:rgba(14,13,11,.4)}
+.money-screen .tags button[aria-pressed=true]{background:var(--coal);border-color:var(--coal);color:var(--sand)}
+
+.money-screen .books{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:20px}
+.money-screen .book{background:var(--surface);border-radius:28px;padding:24px 24px 14px;min-width:0}
+.money-screen .book-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:6px}
+.money-screen .book-head h2{font-size:22px;font-weight:700;letter-spacing:-.6px}
+.money-screen .book-head .total{font:21px 'Geist Mono',monospace;font-variant-numeric:tabular-nums}
+.money-screen .sortbar{display:flex;align-items:center;gap:6px;padding:10px 12px 4px;
+  border-bottom:1px solid rgba(230,218,196,.09);margin-bottom:4px}
+.money-screen .sortbar span{font-size:13px;color:var(--ink-muted);margin-right:2px}
+.money-screen .sortbar button{font-size:13px;color:var(--muted);padding:7px 12px;border-radius:999px;min-height:36px}
+.money-screen .sortbar button:hover{background:#26231d;color:var(--sand)}
+.money-screen .sortbar button[aria-pressed=true]{background:#26231d;color:var(--sand)}
+.money-screen .sortbar button i{font-style:normal;opacity:.6;margin-left:4px}
+.money-screen .book-in .total{color:var(--lime)} .money-screen .book-out .total{color:var(--clay)}
+.money-screen table{border-collapse:separate;border-spacing:0 2px;width:100%;table-layout:fixed}
+.money-screen td{padding:14px 12px;vertical-align:middle;font-size:16px;line-height:1.35}
+.money-screen tr:hover td{background:#26231d}
+.money-screen td:first-child{border-radius:16px 0 0 16px}
+.money-screen td:last-child{border-radius:0 16px 16px 0}
+.money-screen .c-date{width:74px;font:14px 'Geist Mono',monospace;color:var(--muted)}
+.money-screen .c-sum{width:124px;text-align:right;font:19px 'Geist Mono',monospace;
+  font-variant-numeric:tabular-nums;white-space:nowrap}
+.money-screen .what{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.money-screen .what em{font-style:normal;color:var(--muted);font-size:14px}
+.money-screen .book-note{font-size:13px;color:var(--muted);line-height:1.6;padding:14px 12px 6px}
+.money-screen footer{padding:28px 4px 40px;font-size:12px;color:var(--muted)}
+.money-screen {
+  position:fixed;inset:0;z-index:50;overflow:auto;overscroll-behavior:contain;
+  font-size:16px;line-height:normal;font-weight:400;-webkit-font-smoothing:auto;
+}
+.money-screen:has(.scrim[open]) {overflow:hidden}
+.money-screen .brand {color:inherit;text-decoration:none}
+.money-screen button:focus-visible,.money-screen  a:focus-visible,.money-screen  .datewrap:focus-within {outline:2px solid currentColor;outline-offset:3px}
+.money-screen button:disabled {cursor:default}
+.money-screen .scrim {width:100%;height:100%;max-width:none;max-height:none;margin:0;border:0}
+.money-screen .scrim::backdrop {background:transparent}
+.money-screen .scrim:not([open]) {display:none}
+.money-screen .modal {max-height:100%;overflow:auto;color-scheme:light}
+.money-screen .grab {display:none}
+.money-screen .datewrap input {height:100%}
+.money-screen .datewrap input::-webkit-calendar-picker-indicator {position:absolute;inset:0;width:100%;height:100%;padding:0;cursor:pointer}
+.money-screen .ctl[data-selected=true] {background:#f4edde;border-color:var(--coal);box-shadow:inset 0 0 0 1px var(--coal);font-weight:600}
+.money-screen .ctl[data-selected=true] .g {opacity:1}
+.money-screen .datewrap:hover .ctl:not([data-selected=true]) {background:#f2ebdc;border-color:rgba(14,13,11,.34)}
+.money-screen .ctl.mic:disabled {background:var(--sand);border-color:rgba(14,13,11,.16);color:var(--ink-muted);opacity:.65}
+.money-screen .mic-group {position:relative;display:inline-flex;align-items:center}
+.money-screen .mic-hint {position:absolute;left:50%;top:100%;transform:translateX(-50%);
+  white-space:nowrap;font-size:10px;line-height:1.1;color:var(--ink-muted)}
+.money-screen .ctl {white-space:nowrap}
+.money-screen .entry {display:block;width:100%;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.money-screen button.book-note {text-align:left}
+.money-screen button.book-note:hover {color:var(--sand)}
+.money-screen .form-error {margin:12px 4px 0;font-size:13px;color:#712e14}
+.money-screen .load-error {margin:14px 0 0;color:var(--clay)}
+.money-screen .load-error button {text-decoration:underline;text-underline-offset:3px}
+
+@media (max-width: 940px) {
+  .money-screen .score-strip dd {font-size:clamp(20px, 4vw, 40px)}
+  .money-screen .month {margin-left:10px;font-size:15px;gap:4px}
+  .money-screen .c-sum {width:110px;font-size:17px}
+}
+
+@media (max-width: 760px) {
+  .money-screen .money-layout {width:min(100% - 32px, 520px)}
+  .money-screen .site-header {min-height:0;flex-direction:column;align-items:flex-start;gap:12px;padding:20px 0 14px}
+  .money-screen .brand {font-size:26px}
+  .money-screen .period {flex-direction:column;align-items:flex-start;gap:6px}
+  .money-screen .seg {gap:2px}
+  .money-screen .seg button {padding:8px 12px;white-space:nowrap}
+  .money-screen .admin-sections {gap:2px;margin:0 0 16px;overflow-x:auto;scrollbar-width:none}
+  .money-screen .admin-sections :is(a, span) {padding:8px 11px;white-space:nowrap}
+  .money-screen .list-surface {border-radius:28px;padding:16px}
+  .money-screen .list-heading {flex-direction:column;align-items:flex-start;gap:14px;margin-bottom:16px}
+  .money-screen h1 {font-size:36px}
+  .money-screen .month {gap:3px;font-size:13px}
+  .money-screen .month button {padding:4px 6px}
+  .money-screen .act {padding:10px 16px;min-height:44px}
+  .money-screen .score-strip {padding:14px 12px;gap:6px;border-radius:20px}
+  .money-screen .score-strip dt {font-size:12px}
+  .money-screen .score-strip dd {font-size:clamp(14px, 4.2vw, 23px);letter-spacing:-.65px}
+  .money-screen .books {grid-template-columns:minmax(0,1fr);gap:12px;margin-top:12px}
+  .money-screen .book {padding:18px 14px 12px;border-radius:24px}
+  .money-screen td {padding:12px 7px;font-size:14px}
+  .money-screen .c-date {width:49px;font-size:12px}
+  .money-screen .c-sum {width:92px;font-size:15px}
+  .money-screen .what em {font-size:12px}
+  .money-screen .scrim {align-items:flex-end;padding:0}
+  .money-screen .modal {width:100%;border-radius:28px 28px 0 0;padding:12px 16px max(20px, env(safe-area-inset-bottom));overscroll-behavior:contain}
+  .money-screen .grab {display:block;width:42px;height:4px;border-radius:99px;background:rgba(14,13,11,.2);margin:0 auto 14px}
+  .money-screen .modal-top {margin-bottom:12px}
+  .money-screen .composer {border-radius:22px}
+  .money-screen .composer textarea {font-size:16px;min-height:46px}
+  .money-screen .tags {gap:5px}
+  .money-screen .tags button {padding:8px 12px;font-size:13px}
+  .money-screen .tags-row {flex-direction:column;align-items:flex-start;gap:7px}
+  .money-screen .ctl {height:36px;font-size:13px;padding:0 12px;white-space:nowrap}
+  .money-screen .bar {flex-wrap:wrap}
+  .money-screen .bar .sp {display:none}
+  .money-screen .send {order:10;width:100%;height:44px;margin-top:10px;justify-content:center;font-size:15px}
+}
+
+@media (max-width: 365px) {
+  .money-screen .bar {column-gap:5px;row-gap:12px}
+  .money-screen .bar .ctl {padding:0 6px;font-size:12px}
+  .money-screen .dates {padding-left:5px;gap:4px}
+  .money-screen .month {margin-left:4px}
+}
+`;
+
+const MONEY_CATEGORIES = {
   in: ["квитки", "інше"],
-  out: ["майстер", "зарплата", "оренда", "реклама", "матеріали", "підписки", "локація", "інше"],
+  out: ["оренда", "майстер", "зарплата", "реклама", "матеріали", "підписки", "локація", "інше"],
 };
-
-// Єдині кольори категорій. Тони середні навмисно: екран живе і на піщаному
-// десктопі, і на вугільному garden-скіні, тож ні темні, ні бліді не годяться.
-const FINANCE_CATEGORY_COLORS = {
-  "квитки": "#4FA87E",
-  "майстер": "#D9925C",
-  "зарплата": "#6B93CF",
-  "оренда": "#A98BD8",
-  "реклама": "#DB6F86",
-  "матеріали": "#9BAA63",
-  "підписки": "#5FA6BE",
-  "локація": "#CFA04A",
-  "інше": "#9C927F",
-};
-
-const FINANCE_SOURCE_LABELS = { altegio: "altegio", voice: "голос", manual: "руками", recurring: "постійна" };
-
-const formatMoney = (value) => {
-  const n = Number(value || 0);
-  const whole = Math.round(n * 100) % 100 === 0;
-  return n.toLocaleString("uk-UA", {
-    minimumFractionDigits: whole ? 0 : 2,
-    maximumFractionDigits: 2,
-  });
-};
-
-const monthKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-
-const emptyEntryDraft = (date) => ({
-  direction: "out",
-  amount: "",
-  date,
-  category: "майстер",
-  counterparty: "",
-  event_id: "",
-  comment: "",
+const MONEY_DIRECTIONS = { in: "заробили", out: "витратили" };
+const MONEY_PERIODS = { week: "Тиждень", month: "Місяць", quarter: "Квартал", all: "Весь час" };
+const MONEY_SORT_LABELS = { date: ["новіші", "старіші"], amount: ["більші", "менші"] };
+const MONEY_DATE_FORMAT = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Kyiv" });
+const MONEY_UPDATE_FORMAT = new Intl.DateTimeFormat("uk-UA", {
+  timeZone: "Europe/Kyiv", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
 });
+const MONEY_NUMBER_FORMAT = new Intl.NumberFormat("uk-UA", {
+  minimumFractionDigits: 2, maximumFractionDigits: 2,
+});
+const MONEY_ENTRY_LIMIT = 5000;
+const formatMoney = (value) => value == null ? "—" : MONEY_NUMBER_FORMAT.format(value);
+const moneyToday = () => MONEY_DATE_FORMAT.format(new Date());
+const moneyLocalDate = (date) => new Date(`${date}T12:00:00`);
+const shiftMoneyDay = (date, days) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + days, 12);
+const moneyDateLabel = (date) => `${date.getDate()} ${UK_MONTHS[date.getMonth()]}`;
+
+const getMoneyPeriod = (period, anchor) => {
+  const year = anchor.getFullYear();
+  const month = anchor.getMonth();
+  if (period === "all") return { title: "весь час", label: "за весь час" };
+
+  let start = new Date(year, month, 1);
+  let end = new Date(year, month + 1, 0);
+  let title = `${UK_MONTHS_NOMINATIVE[month]} ${year}`;
+  if (period === "week") {
+    start = shiftMoneyDay(anchor, -((anchor.getDay() + 6) % 7));
+    end = shiftMoneyDay(start, 6);
+  } else if (period === "quarter") {
+    const firstMonth = month - month % 3;
+    start = new Date(year, firstMonth, 1);
+    end = new Date(year, firstMonth + 3, 0);
+    title = `${firstMonth / 3 + 1} квартал ${year}`;
+  }
+  const label = start.getMonth() === end.getMonth()
+    ? `${start.getDate()}—${moneyDateLabel(end)}`
+    : `${moneyDateLabel(start)} — ${moneyDateLabel(end)}`;
+  if (period === "week") title = label;
+  return {
+    title, label,
+    from: formatDateLocal(start), to: formatDateLocal(end),
+    month: period === "month" ? formatDateLocal(start).slice(0, 7) : undefined,
+  };
+};
+
+const getMoneyEntries = async (from, to, signal) => {
+  const fetchEntries = async (date_from, date_to) => {
+    const { data } = await api.getFinanceEntries({ date_from, date_to, limit: MONEY_ENTRY_LIMIT }, signal);
+    return data.entries;
+  };
+  const entries = await fetchEntries(from, to);
+  if (entries.length < MONEY_ENTRY_LIMIT) return entries;
+
+  // The API sorts by date, so fetch the boundary day separately to keep every row on that day.
+  const boundary = entries[entries.length - 1].date;
+  const boundaryDate = moneyLocalDate(boundary);
+  if (!Number.isFinite(boundaryDate.getTime())) throw new Error("не вдалося завантажити всі записи");
+  const previous = formatDateLocal(shiftMoneyDay(boundaryDate, -1));
+  const dayEntries = await fetchEntries(boundary, boundary);
+  if (dayEntries.length === MONEY_ENTRY_LIMIT) throw new Error("забагато записів за один день");
+  const older = from && previous < from ? [] : await getMoneyEntries(from, previous, signal);
+  return [...entries.filter(entry => entry.date > boundary), ...dayEntries, ...older];
+};
+
+const sumMoneyEntries = (entries) => {
+  let income = 0;
+  let expense = 0;
+  entries.forEach(({ status, direction, amount }) => {
+    if (status !== "confirmed") return;
+    const cents = Math.round(Number(amount) * 100);
+    if (direction === "in") income += cents;
+    if (direction === "out") expense += cents;
+  });
+  return { income: income / 100, expense: expense / 100 };
+};
+
+const getMoneyData = async ({ from, to, month }, signal) => {
+  const [entries, monthly] = await Promise.all([
+    getMoneyEntries(from, to, signal),
+    month ? api.getFinanceSummary(month, signal) : null,
+  ]);
+  const { income, expense } = monthly?.data ?? sumMoneyEntries(entries);
+  return { entries, income, expense, profit: (Math.round(income * 100) - Math.round(expense * 100)) / 100 };
+};
+
+const getMoneyEntryText = (entry, eventTitles) => {
+  const category = entry.category || "інше";
+  if (entry.direction === "out") return [category, entry.comment];
+  const event = eventTitles[entry.event_id];
+  return entry.counterparty ? [entry.counterparty, event || entry.comment] : [event || entry.comment || category];
+};
+
+const MoneyBook = ({ direction, entries, total, eventTitles, onEdit, onSync, syncing, loading }) => {
+  const [sort, setSort] = useState({ key: "date", date: 0, amount: 0 });
+  const sorted = useMemo(() => entries.filter(entry => entry.direction === direction).sort((a, b) => {
+    const difference = sort.key === "date" ? b.date.localeCompare(a.date) : b.amount - a.amount;
+    return sort[sort.key] ? -difference : difference;
+  }), [direction, entries, sort]);
+
+  const setSortKey = (key) => setSort(previous => ({
+    ...previous, key, [key]: previous.key === key ? 1 - previous[key] : previous[key],
+  }));
+
+  return (
+    <section className={`book book-${direction}`} aria-label={direction === "in" ? "доходи" : "витрати"}>
+      <div className="book-head">
+        <h2>{direction === "in" ? "доходи" : "витрати"}</h2>
+        <span className="total">{formatMoney(total)}</span>
+      </div>
+      <div className="sortbar">
+        <span>спершу</span>
+        {Object.entries(MONEY_SORT_LABELS).map(([key, labels]) => (
+          <button type="button" key={key} aria-pressed={sort.key === key} onClick={() => setSortKey(key)}>
+            {labels[sort[key]]}
+          </button>
+        ))}
+      </div>
+      {sorted.length ? (
+        <table aria-label={direction === "in" ? "операції доходів" : "операції витрат"}>
+          <tbody>
+            {sorted.map(entry => {
+              const [title, detail] = getMoneyEntryText(entry, eventTitles);
+              const description = [detail, entry.status === "pending" ? "очікує підтвердження" : ""].filter(Boolean).join(" · ");
+              const label = description ? `${title} · ${description}` : title;
+              const content = <>{title}{description && <> <em>· {description}</em></>}</>;
+              return (
+                <tr key={entry.id}>
+                  <td className="c-date"><time dateTime={entry.date}>{entry.date.slice(5).split("-").reverse().join(".")}</time></td>
+                  <td className="what">
+                    {entry.source === "altegio" ? <span title={label}>{content}</span> : (
+                      <button type="button" className="entry" title={label} onClick={() => onEdit(entry)}>
+                        {content}
+                      </button>
+                    )}
+                  </td>
+                  <td className="c-sum">{formatMoney(entry.amount)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      ) : <p className="book-note" role={loading ? "status" : undefined}>{loading ? "завантажую…" : "за цей період записів немає"}</p>}
+      {direction === "in"
+        ? <button type="button" className="book-note" aria-label="оновити оплати з Altegio" onClick={onSync} disabled={syncing}>{syncing ? "оновлюю оплати…" : "оплати через Altegio підтягуються самі"}</button>
+        : <p className="book-note">вносяться голосом або кнопкою «витратили»</p>}
+    </section>
+  );
+};
+
+const MoneyIcon = ({ name }) => {
+  if (name === "mic") return (
+    <svg className="g" width="13" height="16" viewBox="0 0 13 16" fill="none" aria-hidden="true">
+      <rect x="4" y="1" width="5" height="8" rx="2.5" fill="currentColor" />
+      <path d="M1.5 7.2a5 5 0 0 0 10 0M6.5 12.2V15" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+  if (name === "date") return (
+    <svg className="g" width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+      <rect x="1" y="2.5" width="12" height="10.5" rx="2.5" stroke="currentColor" strokeWidth="1.3" />
+      <path d="M1 6h12M4.3 1v2.4M9.7 1v2.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </svg>
+  );
+  return (
+    <svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true">
+      <path d="M6.5 11.5V2M2.5 6l4-4 4 4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+};
+
+const matchMoneyCategory = (text, tags) => {
+  const phrase = ` ${text.toLocaleLowerCase("uk-UA").replace(/[^\p{L}]+/gu, " ")} `;
+  return tags.find(tag => phrase.includes(` ${tag} `));
+};
+
+const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
+  const [direction, setDirection] = useState(initialDirection);
+  const [text, setText] = useState("");
+  const [category, setCategory] = useState(null);
+  const [date, setDate] = useState(moneyToday);
+  const [dateChoice, setDateChoice] = useState("default");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const dialogRef = useRef(null);
+  const textareaRef = useRef(null);
+  const saveInProgress = useRef(false);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const opener = document.activeElement;
+    dialog.showModal();
+    if (window.matchMedia("(min-width: 761px)").matches) textareaRef.current.focus();
+    return () => {
+      dialog.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, []);
+
+  const tags = MONEY_CATEGORIES[direction];
+  const selectedCategory = category ?? matchMoneyCategory(text, tags);
+
+  const close = () => { if (!saveInProgress.current) onClose(); };
+
+  const save = async (event) => {
+    event.preventDefault();
+    if (saveInProgress.current || !text.trim()) return;
+    saveInProgress.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      const { data } = await api.parseFinanceEntry(text.trim());
+      if (!Number.isFinite(data.amount) || data.amount <= 0) {
+        setError("вкажи суму в тексті");
+        return;
+      }
+      const categoryFromApi = tags.includes(data.category) ? data.category : "інше";
+      const result = await api.createFinanceEntry({
+        direction,
+        amount: data.amount,
+        date,
+        category: selectedCategory || categoryFromApi,
+        counterparty: data.counterparty || null,
+        event_id: data.event_id || null,
+        comment: data.comment || "",
+        raw_text: text.trim(),
+        confidence: data.confidence,
+        source: "manual",
+        status: "confirmed",
+      });
+      onSaved(result.data);
+    } catch (error) {
+      setError(getApiErrorMessage(error, "не вдалося зберегти запис"));
+    } finally {
+      saveInProgress.current = false;
+      setSaving(false);
+    }
+  };
+
+  return (
+    <dialog ref={dialogRef} className="scrim" aria-label="запис про гроші"
+      onCancel={event => { event.preventDefault(); close(); }}
+      onClick={event => { if (event.target === event.currentTarget) close(); }}>
+      <form className="modal" onSubmit={save} aria-busy={saving}>
+        <div className="grab" aria-hidden="true" />
+        <div className="modal-top">
+          <div className="switch" aria-label="напрямок">
+            {Object.entries(MONEY_DIRECTIONS).map(([value, label]) => (
+              <button type="button" key={value} aria-pressed={direction === value} disabled={saving}
+                onClick={() => { setDirection(value); setCategory(null); setError(""); }}>{label}</button>
+            ))}
+          </div>
+          <button className="x" type="button" aria-label="закрити" onClick={close} disabled={saving}>✕</button>
+        </div>
+        <div className="composer">
+          <textarea ref={textareaRef} rows={2} aria-label="запис про гроші" placeholder="скажи або напиши: оренда 2400"
+            value={text} readOnly={saving} onChange={event => { setText(event.target.value); setError(""); }} />
+          <div className="bar">
+            <span className="mic-group">
+              <button type="button" className="ctl mic" disabled aria-describedby="money-mic-hint">
+                <MoneyIcon name="mic" />голос
+              </button>
+              <span id="money-mic-hint" className="mic-hint">поки через бота</span>
+            </span>
+            <span className="dates">
+              <button type="button" className="ctl" aria-pressed={dateChoice === "yesterday"} disabled={saving}
+                onClick={() => {
+                  setDate(formatDateLocal(shiftMoneyDay(moneyLocalDate(moneyToday()), -1)));
+                  setDateChoice("yesterday");
+                }}>вчора</button>
+              <span className="datewrap">
+                <span className="ctl" data-selected={dateChoice !== "yesterday"}>
+                  <MoneyIcon name="date" />{moneyDateLabel(moneyLocalDate(date))}
+                </span>
+                <input type="date" aria-label="обрати дату" value={date} disabled={saving}
+                  onClick={event => {
+                    if (typeof event.currentTarget.showPicker === "function") {
+                      event.currentTarget.showPicker();
+                      event.preventDefault();
+                    }
+                  }}
+                  onChange={event => {
+                    if (!event.target.value) return;
+                    setDate(event.target.value);
+                    setDateChoice("calendar");
+                  }} />
+              </span>
+            </span>
+            <span className="sp" />
+            <button type="submit" className="send" data-testid="money-save-btn" disabled={saving || !text.trim()}>
+              {saving ? "зберігаю…" : "зберегти"}<MoneyIcon name="save" />
+            </button>
+          </div>
+        </div>
+        <div className="tags-row">
+          <span className="cap">категорія</span>
+          <div className="tags">
+            {tags.map(tag => (
+              <button type="button" key={tag} aria-pressed={selectedCategory === tag} disabled={saving}
+                onClick={() => { setCategory(tag); setError(""); }}>{tag}</button>
+            ))}
+          </div>
+        </div>
+        {error && <p role="alert" className="form-error">{error}</p>}
+      </form>
+    </dialog>
+  );
+};
+
+const MoneyEntryEditor = ({ entry, events, onClose, onSaved }) => {
+  const [draft, setDraft] = useState(() => ({ ...entry, category: entry.category || "інше" }));
+  const [saving, setSaving] = useState(false);
+  const isMobile = useIsMobileLayout();
+  const saveInProgress = useRef(false);
+  const patch = (fields) => setDraft(previous => ({ ...previous, ...fields }));
+  const save = async (event) => {
+    event.preventDefault();
+    if (saveInProgress.current) return;
+    const amount = Number(String(draft.amount).replace(",", "."));
+    if (!Number.isFinite(amount) || amount <= 0 || !draft.date) {
+      toast.error("вкажи суму й дату");
+      return;
+    }
+    saveInProgress.current = true;
+    setSaving(true);
+    try {
+      const { data } = await api.updateFinanceEntry(entry.id, {
+        direction: draft.direction, amount, date: draft.date, category: draft.category,
+        counterparty: draft.counterparty?.trim() || "",
+        event_id: draft.event_id || "", comment: draft.comment?.trim() || "",
+        status: "confirmed",
+      });
+      onSaved(data);
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, "не вдалося зберегти"));
+    } finally {
+      saveInProgress.current = false;
+      setSaving(false);
+    }
+  };
+  const remove = async () => {
+    if (saveInProgress.current) return;
+    saveInProgress.current = true;
+    setSaving(true);
+    try {
+      await api.deleteFinanceEntry(entry.id);
+      onSaved();
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, "не вдалося видалити"));
+    } finally {
+      saveInProgress.current = false;
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={open => { if (!open && !saveInProgress.current) onClose(); }}>
+      <DialogContent className={isMobile ? "m-sheet" : "dialog-content sm:max-w-[420px]"}
+        aria-describedby={entry.status === "pending" ? "money-pending-note" : undefined}>
+        <DialogHeader>
+          <DialogTitle>запис</DialogTitle>
+          {entry.status === "pending" && <DialogDescription id="money-pending-note">збереження підтвердить запис і додасть його до підсумків</DialogDescription>}
+        </DialogHeader>
+        <form className="space-y-3" onSubmit={save}>
+          <label className="block">напрямок
+            <select className="w-full rounded-md p-2" value={draft.direction} onChange={event => {
+              const direction = event.target.value;
+              const categories = MONEY_CATEGORIES[direction];
+              patch({ direction, category: categories.includes(draft.category) ? draft.category : categories[0] });
+            }}>
+              <option value="in">надходження</option><option value="out">витрата</option>
+            </select>
+          </label>
+          <div className="grid grid-cols-2 gap-3">
+            <label>сума, ₴<Input required inputMode="decimal" value={draft.amount} onChange={event => patch({ amount: event.target.value })} /></label>
+            <label>дата<Input required type="date" value={draft.date} onChange={event => patch({ date: event.target.value })} /></label>
+          </div>
+          <label className="block">категорія
+            <select className="w-full rounded-md p-2" value={draft.category} onChange={event => patch({ category: event.target.value })}>
+              {[...new Set([draft.category, ...MONEY_CATEGORIES[draft.direction]])].map(tag => <option key={tag}>{tag}</option>)}
+            </select>
+          </label>
+          <label className="block">кому / від кого<Input value={draft.counterparty || ""} onChange={event => patch({ counterparty: event.target.value })} /></label>
+          <label className="block">подія
+            <select className="w-full rounded-md p-2" value={draft.event_id || ""} onChange={event => patch({ event_id: event.target.value })}>
+              <option value="">без події</option>
+              {draft.event_id && !events.some(event => event.id === draft.event_id) && <option value={draft.event_id}>прив’язана подія</option>}
+              {events.map(event => <option key={event.id} value={event.id}>{event.title}</option>)}
+            </select>
+          </label>
+          <label className="block">коментар<Input value={draft.comment || ""} onChange={event => patch({ comment: event.target.value })} /></label>
+          <DialogFooter>
+            <Button type="button" variant="destructive" onClick={remove} disabled={saving}>видалити</Button>
+            <Button type="submit" disabled={saving}>{saving ? "зберігаю…" : "зберегти"}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+};
 
 const MoneyContent = ({ onClose }) => {
   const { events } = useApp();
-  const isMobile = useIsMobileLayout();
-  const dialogClass = isMobile ? "m-sheet" : "dialog-content sm:max-w-[420px]";
-  const [month, setMonth] = useState(() => new Date());
-  const [summary, setSummary] = useState(null);
-  const [entries, setEntries] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [period, setPeriod] = useState("month");
+  const [anchor, setAnchor] = useState(() => moneyLocalDate(moneyToday()));
+  const [version, setVersion] = useState(0);
+  const [result, setResult] = useState(null);
+  const [activeDirection, setActiveDirection] = useState("out");
+  const [composer, setComposer] = useState(null);
+  const [editing, setEditing] = useState(null);
   const [syncing, setSyncing] = useState(false);
-  const [directionFilter, setDirectionFilter] = useState("all");
-  const [categoryFilter, setCategoryFilter] = useState("all");
-  const [draft, setDraft] = useState(null);          // новий запис
-  const [editing, setEditing] = useState(null);      // правка наявного
-  const [saving, setSaving] = useState(false);
 
-  const monthStr = monthKey(month);
-  const monthLabel = `${UK_MONTHS_NOMINATIVE[month.getMonth()]} ${month.getFullYear()}`;
-  const eventTitles = useMemo(
-    () => Object.fromEntries((events || []).map(e => [e.id, e.title])),
-    [events]
-  );
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [s, e] = await Promise.all([
-        api.getFinanceSummary(monthStr),
-        api.getFinanceEntries({ month: monthStr }),
-      ]);
-      setSummary(s.data);
-      setEntries(e.data?.entries || []);
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, "не вдалося завантажити гроші"));
-    } finally {
-      setLoading(false);
-    }
-  }, [monthStr]);
-
-  useEffect(() => { load(); }, [load]);
+  const range = useMemo(() => getMoneyPeriod(period, anchor), [period, anchor]);
+  const current = result?.range === range ? result : null;
+  const loading = !current;
+  const entries = current?.entries || [];
+  const eventTitles = useMemo(() => Object.fromEntries(events.map(event => [event.id, event.title])), [events]);
 
   useEffect(() => {
-    const onKey = (e) => { if (e.key === "Escape" && onClose && !draft && !editing) onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, draft, editing]);
-
-  const shiftMonth = (delta) => {
-    setMonth(prev => {
-      const next = new Date(prev);
-      next.setDate(1);
-      next.setMonth(next.getMonth() + delta);
-      return next;
+    const controller = new AbortController();
+    getMoneyData(range, controller.signal).then(data => {
+      if (!controller.signal.aborted) setResult({ ...data, range, updatedAt: new Date() });
+    }).catch(error => {
+      if (!controller.signal.aborted) {
+        setResult(previous => ({
+          ...(previous?.range === range ? previous : {}),
+          range, error: getApiErrorMessage(error, error.message || "не вдалося завантажити записи"),
+        }));
+      }
     });
-  };
+    return () => controller.abort();
+  }, [range, version]);
 
-  const handleSync = async () => {
+  useEffect(() => {
+    const handleKeyDown = event => {
+      if (event.key === "Escape" && !event.defaultPrevented && !composer && !editing) onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [composer, editing, onClose]);
+
+  const refresh = () => setVersion(value => value + 1);
+  const shift = (step) => setAnchor(date => {
+    if (period === "week") return shiftMoneyDay(date, step * 7);
+    return new Date(date.getFullYear(), date.getMonth() + step * (period === "quarter" ? 3 : 1), 1, 12);
+  });
+  const onSaved = (entry) => {
+    setComposer(null);
+    setEditing(null);
+    if (entry && (entry.date < range.from || entry.date > range.to)) setAnchor(moneyLocalDate(entry.date));
+    refresh();
+    toast.success(entry ? "збережено" : "видалено");
+  };
+  const sync = async () => {
     setSyncing(true);
     try {
-      const r = await api.syncFinance();
-      const created = r.data?.created || 0;
-      toast.success(created ? `нових надходжень: ${created}` : "нових транзакцій немає");
-      await load();
+      const { data } = await api.syncFinance();
+      if (!data.ok) throw new Error(data.error || "не вдалося оновити оплати");
+      toast.success(data.created ? `нових надходжень: ${data.created}` : "нових надходжень немає");
+      refresh();
     } catch (error) {
-      toast.error(getApiErrorMessage(error, "синк Altegio не вдався"));
+      toast.error(getApiErrorMessage(error, error.message));
     } finally {
       setSyncing(false);
     }
   };
 
-  const visibleEntries = useMemo(() => entries.filter(entry => {
-    if (directionFilter !== "all" && entry.direction !== directionFilter) return false;
-    if (categoryFilter !== "all" && entry.category !== categoryFilter) return false;
-    return true;
-  }), [entries, directionFilter, categoryFilter]);
-
-  const grouped = useMemo(() => {
-    const byDate = new Map();
-    visibleEntries.forEach(entry => {
-      if (!byDate.has(entry.date)) byDate.set(entry.date, []);
-      byDate.get(entry.date).push(entry);
-    });
-    return [...byDate.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1));
-  }, [visibleEntries]);
-
-  const saveDraft = async () => {
-    const amount = parseFloat(String(draft.amount).replace(",", "."));
-    if (!amount || amount <= 0) { toast.error("вкажи суму"); return; }
-    setSaving(true);
-    try {
-      await api.createFinanceEntry({
-        direction: draft.direction,
-        amount,
-        date: draft.date,
-        category: draft.category,
-        counterparty: draft.counterparty?.trim() || null,
-        event_id: draft.event_id || null,
-        comment: draft.comment?.trim() || "",
-        source: "manual",
-        status: "confirmed",
-      });
-      setDraft(null);
-      toast.success("записано");
-      await load();
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, "не вдалося записати"));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const saveEditing = async () => {
-    const amount = parseFloat(String(editing.amount).replace(",", "."));
-    if (!amount || amount <= 0) { toast.error("вкажи суму"); return; }
-    setSaving(true);
-    try {
-      await api.updateFinanceEntry(editing.id, {
-        direction: editing.direction,
-        amount,
-        date: editing.date,
-        category: editing.category,
-        counterparty: editing.counterparty?.trim() || null,
-        event_id: editing.event_id || null,
-        comment: editing.comment?.trim() || "",
-        status: "confirmed",
-      });
-      setEditing(null);
-      toast.success("збережено");
-      await load();
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, "не вдалося зберегти"));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const removeEntry = async (entry) => {
-    try {
-      await api.deleteFinanceEntry(entry.id);
-      setEditing(null);
-      toast.success("видалено");
-      await load();
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, "не вдалося видалити"));
-    }
-  };
-
-  const openEntry = (entry) => {
-    if (entry.source === "altegio") {
-      toast.error("запис із каси Altegio — тільки для читання");
-      return;
-    }
-    setEditing({
-      ...entry,
-      amount: String(entry.amount ?? ""),
-      counterparty: entry.counterparty || "",
-      event_id: entry.event_id || "",
-      comment: entry.comment || "",
-    });
-  };
-
-  const sortedEvents = useMemo(
-    () => [...(events || [])].filter(e => !e.cancelled).sort((a, b) => (a.date < b.date ? 1 : -1)),
-    [events]
-  );
-
-  const chipClass = (active) => isMobile
-    ? "px-3 h-8 rounded-full text-xs font-medium"
-    : `px-3 h-7 rounded-full text-xs font-medium transition-colors ${active ? "bg-[#1A1717] text-[#F6F5F1]" : "bg-black/5 text-[#1A1717] hover:bg-black/10"}`;
-  const chipStyle = (active) => isMobile
-    ? { background: active ? "var(--m-ink)" : "var(--m-soft)", color: active ? "var(--m-on-ink)" : "var(--m-ink)" }
-    : undefined;
-
-  const entryForm = (value, setValue) => {
-    const categories = FINANCE_CATEGORIES[value.direction] || FINANCE_CATEGORIES.out;
-    const patch = (fields) => setValue({ ...value, ...fields });
-    return (
-      <div className="space-y-4">
-        <div className="flex gap-2">
-          {[["out", "витрата"], ["in", "надходження"]].map(([dir, label]) => (
-            <button
-              key={dir}
-              type="button"
-              className={`flex-1 h-9 rounded-full text-sm font-medium transition-colors ${isMobile ? "" : value.direction === dir ? "bg-[#1A1717] text-[#F6F5F1]" : "bg-black/5 text-[#1A1717] hover:bg-black/10"}`}
-              style={chipStyle(value.direction === dir)}
-              onClick={() => patch({
-                direction: dir,
-                category: (FINANCE_CATEGORIES[dir] || []).includes(value.category) ? value.category : FINANCE_CATEGORIES[dir][0],
-              })}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="text-[11px] uppercase tracking-wider text-secondary">сума, ₴</label>
-            <Input
-              autoFocus
-              inputMode="decimal"
-              value={value.amount}
-              onChange={(e) => patch({ amount: e.target.value })}
-              placeholder="1200"
-              data-testid="money-amount-input"
-            />
-          </div>
-          <div>
-            <label className="text-[11px] uppercase tracking-wider text-secondary">дата</label>
-            <Input type="date" value={value.date} onChange={(e) => patch({ date: e.target.value })} />
-          </div>
-        </div>
-        <div>
-          <label className="text-[11px] uppercase tracking-wider text-secondary">категорія</label>
-          <div className="flex flex-wrap gap-1.5 mt-1.5">
-            {categories.map(category => (
-              <button
-                key={category}
-                type="button"
-                className={chipClass(value.category === category)}
-                style={chipStyle(value.category === category)}
-                onClick={() => patch({ category })}
-              >
-                {category}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div>
-          <label className="text-[11px] uppercase tracking-wider text-secondary">кому / від кого</label>
-          <Input
-            value={value.counterparty}
-            onChange={(e) => patch({ counterparty: e.target.value })}
-            placeholder={value.direction === "out" ? "майстер, орендодавець" : "клієнт"}
-          />
-        </div>
-        <div>
-          <label className="text-[11px] uppercase tracking-wider text-secondary">подія</label>
-          <select
-            value={value.event_id}
-            onChange={(e) => patch({ event_id: e.target.value })}
-            className={`w-full h-9 mt-1 px-3 rounded-md text-sm outline-none ${isMobile ? "" : "bg-[#F1EEE7] border border-[#E8E5DC]"}`}
-            style={isMobile ? { background: "var(--m-soft)", color: "var(--m-ink)", border: 0 } : undefined}
-          >
-            <option value="">— без події</option>
-            {sortedEvents.map(ev => (
-              <option key={ev.id} value={ev.id}>{`${formatDateUkrainian(ev.date)} — ${ev.title}`}</option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label className="text-[11px] uppercase tracking-wider text-secondary">коментар</label>
-          <Input value={value.comment} onChange={(e) => patch({ comment: e.target.value })} placeholder="за що саме" />
-        </div>
-      </div>
-    );
-  };
-
-  // Кольори беремо класами, а не хексами: desktop.css перекладає їх у змінні
-  // теми, тож екран лишається читабельним і на світлому, і на garden-скіні.
-  const entryDialogs = (
-    <>
-      <Dialog open={!!draft} onOpenChange={(open) => !open && setDraft(null)}>
-        <DialogContent className={dialogClass}>
-          <DialogHeader>
-            <DialogTitle>новий запис</DialogTitle>
-            <DialogDescription className="text-xs text-secondary">надходження клієнтів приходять з Altegio самі — тут передусім витрати</DialogDescription>
-          </DialogHeader>
-          {draft && entryForm(draft, setDraft)}
-          <DialogFooter className="mt-4">
-            <button className="btn-dark w-full h-9" onClick={saveDraft} disabled={saving} data-testid="money-save-btn">
-              {saving ? "записую…" : "ЗАПИСАТИ"}
-            </button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={!!editing} onOpenChange={(open) => !open && setEditing(null)}>
-        <DialogContent className={dialogClass}>
-          <DialogHeader>
-            <DialogTitle>запис</DialogTitle>
-            <DialogDescription className="text-xs text-secondary">
-              {editing?.status === "pending" ? "збереження підтверджує запис і додає його в суми місяця" : "правка руками, без Altegio"}
-            </DialogDescription>
-          </DialogHeader>
-          {editing && entryForm(editing, setEditing)}
-          <DialogFooter className="mt-4 flex gap-2">
-            <Button variant="destructive" onClick={() => removeEntry(editing)}>
-              <Trash2 className="w-4 h-4 mr-1" />ВИДАЛИТИ
-            </Button>
-            <button className="btn-dark flex-1 h-9" onClick={saveEditing} disabled={saving}>
-              {saving ? "зберігаю…" : "ЗБЕРЕГТИ"}
-            </button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </>
-  );
-
-  // Мобільний інтерфейс Порядку має власну мову (m-ui), тож екран грошей
-  // не масштабується з десктопного, а складається з тих самих деталей.
-  if (isMobile) {
-    return (
-      <div className="m-ui" data-testid="money-screen-mobile">
-        <div className="m-page">
-          <header className="m-dash-head">
-            <h1 className="m-d">гроші</h1>
-            <button type="button" className="m-ico" onClick={handleSync} disabled={syncing} aria-label="підтягнути касу Altegio" data-testid="money-sync-btn-mobile">
-              <RefreshCw strokeWidth={1.5} className={syncing ? "animate-spin" : ""} />
-            </button>
-          </header>
-
-          <div className="m-sec-head" style={{ marginTop: 12 }}>
-            <button type="button" className="m-ico" onClick={() => shiftMonth(-1)} aria-label="попередній місяць" style={{ marginLeft: -12 }}>
-              <ChevronLeft strokeWidth={1.5} />
-            </button>
-            <span className="m-b" data-testid="money-month-mobile">{monthLabel}</span>
-            <button type="button" className="m-ico" onClick={() => shiftMonth(1)} aria-label="наступний місяць" style={{ marginRight: -12 }}>
-              <ChevronRight strokeWidth={1.5} />
-            </button>
-          </div>
-
-          <div className="m-tiles">
-            <div className="m-tile">
-              <span className="m-tile-num">{summary ? formatMoney(summary.income) : "—"}</span>
-              <span className="m-tile-label">надійшло, ₴</span>
-            </div>
-            <div className="m-tile">
-              <span className="m-tile-num">{summary ? formatMoney(summary.expense) : "—"}</span>
-              <span className="m-tile-label">витрачено, ₴</span>
-            </div>
-          </div>
-          <div className="m-tiles" style={{ gridTemplateColumns: "1fr", marginTop: 8 }}>
-            <div className="m-tile">
-              <span className={`m-tile-num${(summary?.balance || 0) < 0 ? " m-red" : ""}`}>{summary ? formatMoney(summary.balance) : "—"}</span>
-              <span className="m-tile-label">залишок, ₴</span>
-            </div>
-          </div>
-
-          {(summary?.pending_count || 0) > 0 && (
-            <p className="m-c" style={{ marginTop: 12 }}>чекають підтвердження: {summary.pending_count} — у суми місяця не входять</p>
-          )}
-
-          {!!(summary?.expense_by_category || []).length && (
-            <>
-              <div className="m-sec-head"><h2 className="m-sec">витрати за категоріями</h2></div>
-              <div className="m-list">
-                {summary.expense_by_category.map(row => (
-                  <button
-                    key={row.category}
-                    type="button"
-                    className="m-row"
-                    onClick={() => { setDirectionFilter("out"); setCategoryFilter(row.category); }}
-                  >
-                    <span className="w-2 h-2 rounded-full shrink-0" style={{ background: FINANCE_CATEGORY_COLORS[row.category] || "#9C927F" }} />
-                    <span className="m-b" style={{ flex: 1 }}>{row.category}</span>
-                    <span className="m-c">{Math.round((row.share || 0) * 100)}%</span>
-                    <span className="m-b">{formatMoney(row.amount)} ₴</span>
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-
-          <div className="m-sec-head">
-            <h2 className="m-sec">операції</h2>
-            <span className="m-c">{visibleEntries.length}</span>
-          </div>
-          <div className="m-chips" style={{ marginBottom: 8 }}>
-            {[["all", "усі"], ["in", "надходження"], ["out", "витрати"]].map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                className={`m-tab${directionFilter === value ? " is-active" : ""}`}
-                onClick={() => { setDirectionFilter(value); setCategoryFilter("all"); }}
-              >
-                {label}
-              </button>
-            ))}
-            {categoryFilter !== "all" && (
-              <button type="button" className="m-tab is-active" onClick={() => setCategoryFilter("all")}>
-                {categoryFilter} ×
-              </button>
-            )}
-          </div>
-
-          {loading && !entries.length ? (
-            <p className="m-c">вантажу…</p>
-          ) : !grouped.length ? (
-            <p className="m-c">за цей місяць операцій немає. надходження підтягуються з каси Altegio, витрати додаєш плюсом</p>
-          ) : (
-            grouped.map(([day, dayEntries]) => (
-              <div key={day}>
-                <div className="m-sec-head"><span className="m-c">{formatDateUkrainian(day)}</span></div>
-                <div className="m-list">
-                  {dayEntries.map(entry => (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      className="m-row m-row--tall"
-                      onClick={() => openEntry(entry)}
-                      style={entry.status === "pending" ? { opacity: 0.6 } : undefined}
-                      data-testid={`money-entry-${entry.id}`}
-                    >
-                      <span className="w-2 h-2 rounded-full shrink-0" style={{ background: FINANCE_CATEGORY_COLORS[entry.category] || "#9C927F" }} />
-                      <span style={{ flex: 1, minWidth: 0, textAlign: "left" }}>
-                        <span className="m-b" style={{ display: "block" }}>{entry.counterparty || entry.category}</span>
-                        <span className="m-c" style={{ display: "block" }}>
-                          {[
-                            entry.counterparty ? entry.category : null,
-                            entry.event_id ? eventTitles[entry.event_id] : null,
-                            entry.comment || null,
-                            entry.source !== "manual" ? (FINANCE_SOURCE_LABELS[entry.source] || entry.source) : null,
-                            entry.status === "pending" ? "чекає підтвердження" : null,
-                          ].filter(Boolean).join(" • ")}
-                        </span>
-                      </span>
-                      <span className="m-b" style={entry.direction === "in" ? { color: "var(--m-green)" } : undefined}>
-                        {entry.direction === "in" ? "+" : "−"}{formatMoney(entry.amount)} ₴
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-
-        <button type="button" className="m-fab" onClick={() => setDraft(emptyEntryDraft(formatDateLocal(new Date())))} aria-label="новий запис" data-testid="money-add-btn-mobile">
-          <Plus strokeWidth={1.5} />
-        </button>
-
-        {entryDialogs}
-        <BottomNav />
-      </div>
-    );
-  }
-
-  const cards = [
-    { label: "надійшло", value: summary?.income, tone: "text-emerald-600", testid: "money-income" },
-    { label: "витрачено", value: summary?.expense, tone: "", testid: "money-expense" },
-    { label: "залишок", value: summary?.balance, tone: (summary?.balance || 0) < 0 ? "text-red-500" : "text-emerald-600", testid: "money-balance" },
-  ];
-
   return (
-    <div className="desktop-dashboard flex flex-col" data-testid="money-screen">
-      <header className="desktop-header" style={{ position: "relative" }}>
-        <div className="desktop-header-left">
-          <span className="text-xl font-semibold">гроші</span>
-        </div>
-        <div
-          style={{ position: "absolute", left: "50%", top: "50%", transform: "translate(-50%, -50%)" }}
-          className="hidden md:flex items-center gap-1"
-        >
-          <button onClick={() => shiftMonth(-1)} className="p-1.5 hover:bg-black/5 rounded-full transition-colors" aria-label="попередній місяць">
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-          <span className="text-sm font-medium min-w-[150px] text-center" data-testid="money-month">{monthLabel}</span>
-          <button onClick={() => shiftMonth(1)} className="p-1.5 hover:bg-black/5 rounded-full transition-colors" aria-label="наступний місяць">
-            <ChevronRight className="w-4 h-4" />
-          </button>
-        </div>
-        <div className="desktop-header-right">
-          <button
-            className="desktop-header-btn"
-            onClick={handleSync}
-            disabled={syncing}
-            title="підтягнути касу Altegio"
-            aria-label="підтягнути касу Altegio"
-            data-testid="money-sync-btn"
-          >
-            <RefreshCw className={`w-5 h-5 ${syncing ? "animate-spin" : ""}`} />
-          </button>
-          <button className="btn-dark" onClick={() => setDraft(emptyEntryDraft(formatDateLocal(new Date())))} data-testid="money-add-btn">
-            <Plus className="w-4 h-4" /><span>запис</span>
-          </button>
-          <button className="desktop-header-btn" onClick={onClose} title="закрити" aria-label="закрити" data-testid="money-close-btn">
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-      </header>
-
-      <div className="flex md:hidden items-center justify-center gap-1 pb-2">
-        <button onClick={() => shiftMonth(-1)} className="p-1.5 hover:bg-black/5 rounded-full" aria-label="попередній місяць"><ChevronLeft className="w-4 h-4" /></button>
-        <span className="text-sm font-medium min-w-[150px] text-center">{monthLabel}</span>
-        <button onClick={() => shiftMonth(1)} className="p-1.5 hover:bg-black/5 rounded-full" aria-label="наступний місяць"><ChevronRight className="w-4 h-4" /></button>
-      </div>
-
-      <div className="flex-1 overflow-y-auto px-4 pb-6">
-        <div className="grid grid-cols-1 lg:grid-cols-[340px_minmax(0,1fr)] gap-3">
-          <div className="space-y-3">
-            <div className="grid grid-cols-3 lg:grid-cols-1 gap-3">
-              {cards.map(card => (
-                <div key={card.label} className="rounded-xl bg-[#F5F5F0] p-4" data-testid={card.testid}>
-                  <p className="text-xs text-secondary">{card.label}</p>
-                  <p className={`text-2xl font-semibold tracking-tight ${card.tone}`}>
-                    {loading && !summary ? "—" : `${formatMoney(card.value)} ₴`}
-                  </p>
-                </div>
+    <div className="money-screen" data-testid="money-screen">
+      <style>{MONEY_STYLES}</style>
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;600;700&family=Geist+Mono:wght@400;500&display=swap" />
+      <div className="money-layout">
+        <header className="site-header">
+          <Link className="brand" to="/">sensa<span>.garden</span></Link>
+          <div className="period">
+            <span>{range.label}</span>
+            <div className="seg" aria-label="період">
+              {Object.entries(MONEY_PERIODS).map(([value, label]) => (
+                <button type="button" key={value} aria-pressed={period === value} onClick={() => setPeriod(value)}>{label}</button>
               ))}
             </div>
-
-            {(summary?.pending_count || 0) > 0 && (
-              <div className="rounded-xl bg-[#F5F5F0] p-3 text-xs text-secondary">
-                чекають підтвердження: {summary.pending_count} — у суми місяця не входять
-              </div>
-            )}
-
-            {["out", "in"].map(direction => {
-              const rows = (direction === "out" ? summary?.expense_by_category : summary?.income_by_category) || [];
-              if (!rows.length) return null;
-              return (
-                <div key={direction} className="rounded-xl bg-[#F5F5F0] p-4">
-                  <p className="text-sm font-semibold mb-3">{direction === "out" ? "витрати за категоріями" : "надходження за категоріями"}</p>
-                  <div className="space-y-2.5">
-                    {rows.map(row => (
-                      <button
-                        key={row.category}
-                        type="button"
-                        className="w-full text-left"
-                        onClick={() => { setDirectionFilter(direction); setCategoryFilter(row.category); }}
-                        title="показати ці операції"
-                      >
-                        <div className="flex items-baseline justify-between gap-2 text-xs">
-                          <span className="font-medium">{row.category}</span>
-                          <span className="text-secondary">{Math.round((row.share || 0) * 100)}%</span>
-                          <span className="font-semibold tabular-nums">{formatMoney(row.amount)} ₴</span>
-                        </div>
-                        <div className="h-1.5 mt-1 rounded-full bg-[#F1EEE7] overflow-hidden">
-                          <div
-                            className="h-full rounded-full"
-                            style={{
-                              width: `${Math.max(2, Math.round((row.share || 0) * 100))}%`,
-                              background: FINANCE_CATEGORY_COLORS[row.category] || "#8E8980",
-                            }}
-                          />
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
           </div>
+        </header>
+        <nav className="admin-sections" aria-label="розділи">
+          <Link to="/">сенса</Link>
+          <span aria-disabled="true">сенсай</span>
+          <span aria-disabled="true">гарден</span>
+          <Link to="/money" aria-current="page">гроші</Link>
+          <span aria-disabled="true">люди</span>
+        </nav>
 
-          <div className="rounded-xl bg-[#F5F5F0] p-4">
-            <div className="flex flex-wrap items-center gap-2 mb-3">
-              <p className="text-sm font-semibold mr-auto">операції</p>
-              {[["all", "усі"], ["in", "надходження"], ["out", "витрати"]].map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  className={`px-3 h-7 rounded-full text-xs font-medium transition-colors ${directionFilter === value ? "bg-[#1A1717] text-[#F6F5F1]" : "bg-black/5 text-[#1A1717] hover:bg-black/10"}`}
-                  onClick={() => { setDirectionFilter(value); setCategoryFilter("all"); }}
-                >
-                  {label}
-                </button>
-              ))}
-              {categoryFilter !== "all" && (
-                <button
-                  type="button"
-                  className="px-3 h-7 rounded-full text-xs font-medium bg-[#1A1717] text-[#F6F5F1] inline-flex items-center gap-1"
-                  onClick={() => setCategoryFilter("all")}
-                >
-                  {categoryFilter}<X className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-
-            {loading && !entries.length ? (
-              <p className="text-xs text-secondary py-6 text-center">вантажу…</p>
-            ) : !grouped.length ? (
-              <div className="py-10 text-center">
-                <p className="text-sm font-medium">за цей місяць операцій немає</p>
-                <p className="text-xs text-secondary mt-1">надходження підтягуються з каси Altegio, витрати додаєш кнопкою «запис»</p>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {grouped.map(([day, dayEntries]) => (
-                  <div key={day}>
-                    <p className="text-[11px] uppercase tracking-wider text-secondary mb-1.5">{formatDateUkrainian(day)}</p>
-                    <div className="space-y-1.5">
-                      {dayEntries.map(entry => {
-                        const isIncome = entry.direction === "in";
-                        const readOnly = entry.source === "altegio";
-                        return (
-                          <div
-                            key={entry.id}
-                            role={readOnly ? undefined : "button"}
-                            tabIndex={readOnly ? undefined : 0}
-                            onClick={() => openEntry(entry)}
-                            onKeyDown={(e) => { if (!readOnly && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openEntry(entry); } }}
-                            className={`flex items-start gap-3 p-2.5 rounded-lg bg-[#F1EEE7] ${readOnly ? "" : "cursor-pointer hover:opacity-80"} ${entry.status === "pending" ? "opacity-60" : ""}`}
-                            data-testid={`money-entry-${entry.id}`}
-                          >
-                            <span
-                              className="w-2 h-2 rounded-full mt-1.5 shrink-0"
-                              style={{ background: FINANCE_CATEGORY_COLORS[entry.category] || "#8E8980" }}
-                            />
-                            <div className="min-w-0 flex-1">
-                              <p className="text-sm font-medium truncate">{entry.counterparty || entry.category}</p>
-                              <p className="text-xs text-secondary truncate">
-                                {[
-                                  entry.counterparty ? entry.category : null,
-                                  entry.event_id ? eventTitles[entry.event_id] : null,
-                                  entry.comment || null,
-                                  entry.account || null,
-                                  entry.source !== "manual" ? (FINANCE_SOURCE_LABELS[entry.source] || entry.source) : null,
-                                  entry.status === "pending" ? "чекає підтвердження" : null,
-                                ].filter(Boolean).join(" • ")}
-                              </p>
-                              {entry.raw_text && (
-                                <p className="text-xs text-secondary mt-0.5 italic truncate">«{entry.raw_text}»</p>
-                              )}
-                            </div>
-                            <span className={`text-sm font-semibold tabular-nums shrink-0 ${isIncome ? "text-emerald-600" : ""}`}>
-                              {isIncome ? "+" : "−"}{formatMoney(entry.amount)} ₴
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
+        <main aria-busy={loading}>
+          <section className="list-surface" aria-labelledby="money-title">
+            <div className="list-heading">
+              <h1 id="money-title">гроші
+                {period !== "all" && (
+                  <span className="month">
+                    <button type="button" aria-label="попередній період" onClick={() => shift(-1)}>‹</button>
+                    {range.title}
+                    <button type="button" aria-label="наступний період" onClick={() => shift(1)}>›</button>
+                  </span>
+                )}
+              </h1>
+              <div className="acts">
+                {Object.entries(MONEY_DIRECTIONS).map(([direction, label]) => (
+                  <button type="button" key={direction} className={`act act-${direction}`} aria-haspopup="dialog"
+                    data-active={activeDirection === direction}
+                    onClick={() => { setActiveDirection(direction); setComposer(direction); }}>{label}</button>
                 ))}
               </div>
-            )}
-          </div>
-        </div>
-      </div>
+            </div>
+            <dl className="score-strip">
+              {[
+                ["дохід", current?.income],
+                ["витрати", current?.expense, "v-out"],
+                ["прибуток", current?.profit, "v-profit"],
+              ].map(([label, value, color]) => (
+                <div key={label}><dt>{label}</dt><dd className={color}>{formatMoney(value)}</dd></div>
+              ))}
+            </dl>
+          </section>
+          {current?.error && <p role="alert" className="load-error">{current.error} <button type="button" onClick={refresh}>спробувати ще раз</button></p>}
 
-      {entryDialogs}
+          <div className="books">
+            <MoneyBook direction="in" entries={entries} eventTitles={eventTitles} total={current?.income}
+              onEdit={setEditing} onSync={sync} syncing={syncing} loading={loading} />
+            <MoneyBook direction="out" entries={entries} eventTitles={eventTitles} total={current?.expense}
+              onEdit={setEditing} loading={loading} />
+          </div>
+        </main>
+
+        <footer>
+          приватний перегляд{current?.updatedAt && <> · дані оновлено {MONEY_UPDATE_FORMAT.format(current.updatedAt)}</>}
+        </footer>
+      </div>
+      {composer && <MoneyComposer initialDirection={composer}
+        onClose={() => setComposer(null)} onSaved={onSaved} />}
+      {editing && <MoneyEntryEditor entry={editing} events={events.filter(event => !event.cancelled)}
+        onClose={() => setEditing(null)} onSaved={onSaved} />}
     </div>
   );
 };
@@ -11287,10 +11361,23 @@ const StatsContent = ({ onClose, settings }) => {
   const periodEvents = getEventsInPeriod();
   const cancelledEvents = getCancelledEventsInPeriod();
   const plannedRevenue = periodEvents.reduce((sum, e) => sum + (parseFloat(e.price) || 0) * (parseInt(e.spots) || 10), 0);
-  const realRevenue = periodEvents.reduce((sum, e) => {
-    const booked = e.altegio_booked_count != null ? e.altegio_booked_count : (parseInt(e.spots) || 10);
-    return sum + (parseFloat(e.price) || 0) * booked;
-  }, 0);
+  const cashFrom = formatDateLocal(periodStart);
+  const cashTo = formatDateLocal(periodEnd);
+  const [cash, setCash] = useState(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const totals = periodType === 'month'
+      ? api.getFinanceSummary(cashFrom.slice(0, 7), signal).then(({ data }) => data)
+      : getMoneyEntries(cashFrom, cashTo, signal).then(sumMoneyEntries);
+    totals.then(({ income, expense }) => {
+      if (!signal.aborted) setCash({ from: cashFrom, to: cashTo, income, expense, profit: income - expense });
+    }).catch(() => {
+      if (!signal.aborted) setCash(null);
+    });
+    return () => controller.abort();
+  }, [periodType, cashFrom, cashTo]);
+  const periodCash = cash?.from === cashFrom && cash.to === cashTo ? cash : null;
 
   const smmOnTime = getCompletedOnTime('smm');
   const smmLate = getCompletedLate('smm');
@@ -11449,10 +11536,12 @@ const StatsContent = ({ onClose, settings }) => {
                   <span className="text-xs text-secondary">плановий дохід</span>
                   <span className="text-sm font-bold">{plannedRevenue.toLocaleString()} ₴</span>
                 </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-xs text-secondary">реальний дохід</span>
-                  <span className="text-sm font-bold text-emerald-600">{realRevenue.toLocaleString()} ₴</span>
-                </div>
+                {Object.entries(CASH_STATS_LABELS).map(([key, label]) => (
+                  <div className="flex justify-between items-center" key={key}>
+                    <span className="text-xs text-secondary">{label}</span>
+                    <span className="text-sm font-bold">{formatCashStat(periodCash?.[key])}</span>
+                  </div>
+                ))}
               </div>
               {periodEvents.length > 0 && (
                 <div className="space-y-1.5">
