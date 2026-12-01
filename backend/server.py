@@ -8785,35 +8785,60 @@ def _finance_validate(direction: str, category: str, status: str, source: str):
         raise HTTPException(status_code=400, detail=f"source має бути одним з: {', '.join(FINANCE_SOURCES)}")
 
 
-async def _post_recurring_expense(rule: dict, today: date):
-    if not rule["active"] or rule["day_of_month"] > today.day:
-        return
-    due = today.replace(day=rule["day_of_month"])
-    month = due.isoformat()[:7]
-    # Mongo's unique _id is the rule/month pair, even if a journal date is later edited.
-    key = f"recurring:{rule['id']}:{month}"
+def _recurring_entry_filter(rule_id: str, month: str) -> dict:
     start, end = _finance_month_bounds(month)
-    existing = await db.cash_entries.find_one({
-        "recurring_id": rule["id"],
+    return {
+        "recurring_id": rule_id,
         "$or": [
             {"recurring_month": month},
             {"recurring_month": None, "date": {"$gte": start, "$lte": end}},
         ],
-    }, {"_id": 1})
-    if existing:
-        return
+    }
+
+
+def _recurring_entry_values(rule: dict, today: date) -> dict:
+    return {
+        "amount": rule["amount"],
+        "category": rule["category"],
+        "counterparty": rule.get("counterparty"),
+        "date": today.replace(day=rule["day_of_month"]).isoformat(),
+    }
+
+
+async def _post_recurring_expense(rule: dict, today: date) -> bool:
+    if not rule["active"] or rule["day_of_month"] > today.day:
+        return False
+    month = today.isoformat()[:7]
+    if await db.cash_entries.find_one(_recurring_entry_filter(rule["id"], month), {"_id": 1}):
+        return False
+    # The unique _id also prevents duplicate upserts across deployments.
+    key = f"recurring:{rule['id']}:{month}"
     entry = CashEntry(
-        date=due.isoformat(), direction="out", amount=rule["amount"],
-        source="recurring", status="confirmed", category=rule["category"],
-        counterparty=rule.get("counterparty"), comment=rule.get("comment") or rule["title"],
+        **_recurring_entry_values(rule, today),
+        direction="out", source="recurring", status="confirmed",
+        comment=rule.get("comment") or rule["title"],
     ).model_dump()
-    entry.update(recurring_id=rule["id"], recurring_month=month)
-    await db.cash_entries.update_one({"_id": key}, {"$setOnInsert": entry}, upsert=True)
+    entry.update(recurring_id=rule["id"], recurring_month=month, recurring_manually_edited=False)
+    result = await db.cash_entries.update_one({"_id": key}, {"$setOnInsert": entry}, upsert=True)
+    return result.upserted_id is not None
+
+
+async def _post_latest_recurring_expense(rule_id: str, today: date):
+    async def post_latest():
+        rule = await db.recurring_expenses.find_one({"_id": rule_id})
+        if rule:
+            await _post_recurring_expense(rule, today)
+        return True
+
+    return await _run_with_job_lock(f"recurring_expense:{rule_id}", 120, post_latest)
 
 
 async def _post_saved_recurring_expense(rule):
     try:
-        await _post_recurring_expense(rule, date.fromisoformat(_today_kyiv()))
+        completed = await _post_latest_recurring_expense(rule["id"], date.fromisoformat(_today_kyiv()))
+        if not completed:
+            recurring_retry_requested.set()
+            return {**rule, "posting_pending": True}
     except PyMongoError:
         # The rule is already durable. Let the worker retry without prompting a second POST.
         logging.exception("Відкладено нарахування постійної витрати %s", rule["id"])
@@ -8825,7 +8850,7 @@ async def _post_saved_recurring_expense(rule):
 async def _post_due_recurring_expenses(today: date):
     cursor = db.recurring_expenses.find({"active": True, "day_of_month": {"$lte": today.day}})
     async for rule in cursor:
-        await _post_recurring_expense(rule, today)
+        await _post_latest_recurring_expense(rule["id"], today)
 
 
 async def recurring_expenses_loop():
@@ -8868,16 +8893,74 @@ async def update_recurring_expense(rule_id: str, payload: RecurringExpenseUpdate
         raise HTTPException(status_code=422, detail="лише контрагента можна очистити")
     if "category" in changes:
         _finance_validate("out", changes["category"], "confirmed", "recurring")
-    if changes:
-        rule = await db.recurring_expenses.find_one_and_update(
-            {"_id": rule_id}, {"$set": changes}, projection={"_id": 0},
-            return_document=ReturnDocument.AFTER,
-        )
-    else:
-        rule = await db.recurring_expenses.find_one({"_id": rule_id}, {"_id": 0})
+    lock_name = f"recurring_expense:{rule_id}"
+    for _ in range(20):
+        owner = await _acquire_job_lock(lock_name, 120)
+        if owner:
+            try:
+                return await _patch_recurring_expense(rule_id, changes)
+            finally:
+                await _release_job_lock(lock_name, owner)
+        await asyncio.sleep(0.05)
+    raise HTTPException(status_code=409, detail="постійну витрату зараз оновлюють, повтори запит")
+
+
+async def _patch_recurring_expense(rule_id: str, changes: dict):
+    rule = await db.recurring_expenses.find_one({"_id": rule_id}, {"_id": 0})
     if rule is None:
         raise HTTPException(status_code=404, detail="постійну витрату не знайдено")
-    return await _post_saved_recurring_expense(rule)
+
+    today = date.fromisoformat(_today_kyiv())
+    month = today.isoformat()[:7]
+    entry = await db.cash_entries.find_one(_recurring_entry_filter(rule_id, month))
+    values = _recurring_entry_values({**rule, **changes}, today)
+    sync_entry = bool({"amount", "category", "counterparty", "day_of_month"} & changes.keys())
+    if "day_of_month" not in changes:
+        values.pop("date")
+    status, diverged = "не було", False
+
+    if entry:
+        status = "не чіпали"
+        diverged = entry.get("source") != "recurring" or entry.get("recurring_manually_edited", False)
+        diverged = diverged or not (entry.get("date") or "").startswith(month + "-")
+        if not diverged and "recurring_manually_edited" not in entry:
+            # Older journal edits did not have a flag. Preserve an unexplained difference.
+            previous_values = _recurring_entry_values(rule, today)
+            diverged = any(entry.get(field) != value for field, value in previous_values.items())
+            if sync_entry:
+                await db.cash_entries.update_one(
+                    {"_id": entry["_id"], "recurring_manually_edited": {"$exists": False}},
+                    {"$set": {"recurring_manually_edited": diverged}},
+                )
+
+    if changes:
+        result = await db.recurring_expenses.update_one({"_id": rule_id}, {"$set": changes})
+        if not result.matched_count:
+            raise HTTPException(status_code=404, detail="постійну витрату не знайдено")
+        rule.update(changes)
+
+    if entry and sync_entry and not diverged:
+        result = await db.cash_entries.update_one(
+            {"_id": entry["_id"], "source": "recurring", "recurring_manually_edited": False},
+            {"$set": values},
+        )
+        if result.matched_count:
+            status = "оновлено" if result.modified_count else "не чіпали"
+        else:
+            diverged = await db.cash_entries.find_one({"_id": entry["_id"]}, {"_id": 1}) is not None
+            if not diverged:
+                status = "не було"
+
+    response = {**rule, "journal_entry_status": status, "journal_entry_diverged": diverged}
+    if not entry:
+        try:
+            if await _post_recurring_expense(rule, today):
+                response["journal_entry_created"] = True
+        except PyMongoError:
+            logging.exception("Відкладено нарахування постійної витрати %s", rule_id)
+            recurring_retry_requested.set()
+            response["posting_pending"] = True
+    return response
 
 
 @api_router.delete("/finance/recurring/{rule_id}")
@@ -8991,6 +9074,8 @@ async def update_cash_entry(entry_id: str, payload: CashEntryUpdate):
     if "amount" in updates and updates["amount"] < 0:
         raise HTTPException(status_code=400, detail="сума не може бути відʼємною")
 
+    if existing.get("recurring_id") or existing.get("source") == "recurring":
+        updates["recurring_manually_edited"] = True
     await db.cash_entries.update_one({"id": entry_id}, {"$set": updates})
     return await db.cash_entries.find_one({"id": entry_id}, {"_id": 0})
 
