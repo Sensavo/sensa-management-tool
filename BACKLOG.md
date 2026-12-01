@@ -8,7 +8,7 @@
 
 ## F-001 · екран «гроші»: перебудова десктопа й мобайлу · [CODEX]
 
-**Status:** 🔵 in-review
+**Status:** assigned · у коді змін немає, роботу починати з нуля
 **Priority:** high
 **Executor:** CODEX
 
