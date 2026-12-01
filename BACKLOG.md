@@ -1,0 +1,47 @@
+# BACKLOG · Порядок (Sensa Management Tool)
+
+Задачі звідси їдуть в agent-hub. Формат заголовка:
+`## F-001 · назва · [AGENT]`. Виконавець береться з тега в заголовку
+або з рядка `**Executor:**`.
+
+---
+
+## F-001 · екран «гроші»: перебудова десктопа й мобайлу · [CODEX]
+
+**Status:** 🔵 in-review
+**Priority:** high
+**Executor:** CODEX
+
+ТЗ: `docs/TZ-money-screen.md`. Еталон: `docs/mockups/money-desktop.html`.
+Задача суто фронтова, `frontend/src/App.js`, бекенд не чіпати:
+`summary`, `entries`, `parse` уже є.
+
+Перевірка: нова збірка справді на проді (хеш `main.*.js` на
+https://app.sensa.events змінився), попап відкривається двома кнопками,
+теги завжди видимі, дата за замовчуванням сьогоднішня.
+
+---
+
+## F-002 · постійні витрати + добовий цикл · [CODEX]
+
+**Status:** open
+**Priority:** high
+**Executor:** CODEX
+
+ТЗ: `docs/TZ-recurring-expenses.md`. Лише `backend/server.py`,
+`frontend/` не чіпати—там паралельно йде F-001.
+
+Колекція `recurring_expenses`, CRUD `/api/finance/recurring`, добовий цикл
+із жорсткою ідемпотентністю за `recurring_id` + місяць, керування з бота.
+Зарплати—ті самі рекуренти з категорією «зарплата».
+
+---
+
+## F-003 · заміна planned_revenue у статистиці · [CODEX]
+
+**Status:** open
+**Priority:** med
+**Executor:** CODEX
+
+Пʼятий етап `docs/FINANCE-SPEC.md`. Статистика має рахувати дохід із
+`cash_entries`, а не з планових сум події. Братися лише після F-002, бо спирається на повний журнал. ТЗ буде окремо.
