@@ -24,7 +24,7 @@ https://app.sensa.events змінився), попап відкриваєтьс�
 
 ## F-002 · постійні витрати + добовий цикл · [CODEX]
 
-**Status:** open
+**Status:** 🔵 in-review · коміт 43a8bec, бекенд на проді відповідає
 **Priority:** high
 **Executor:** CODEX
 
@@ -39,9 +39,9 @@ https://app.sensa.events змінився), попап відкриваєтьс�
 
 ## F-003 · заміна planned_revenue у статистиці · [CODEX]
 
-**Status:** open
+**Status:** assigned
 **Priority:** med
 **Executor:** CODEX
 
 Пʼятий етап `docs/FINANCE-SPEC.md`. Статистика має рахувати дохід із
-`cash_entries`, а не з планових сум події. Братися лише після F-002, бо спирається на повний журнал. ТЗ буде окремо.
+`cash_entries`, а не з планових сум події. ТЗ: `docs/TZ-finance-stats.md`. Лише `backend/server.py`, `frontend/` не чіпати.
