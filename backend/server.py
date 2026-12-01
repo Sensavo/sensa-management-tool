@@ -4,7 +4,7 @@ from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ReturnDocument, UpdateOne
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 import os
 import re
 import json
@@ -14,8 +14,8 @@ import base64
 import hashlib
 import hmac
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List, Optional, Dict
+from pydantic import BaseModel, Field, ConfigDict, StringConstraints, ValidationError
+from typing import Annotated, List, Optional, Dict
 import uuid
 from datetime import datetime, timezone, timedelta, date
 import random
@@ -65,6 +65,7 @@ ALTEGIO_DEFAULT_STAFF_ID = int(os.environ.get("ALTEGIO_DEFAULT_STAFF_ID", "0"))
 # Background task for Altegio auto-sync
 altegio_sync_task = None
 early_bird_schedule_changed = asyncio.Event()
+recurring_retry_requested = asyncio.Event()
 
 # Telegram notifications
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
@@ -294,6 +295,7 @@ async def start_telegram_bot():
         telegram_app.add_handler(CommandHandler("start", telegram_start_command))
         telegram_app.add_handler(CommandHandler("help", telegram_help_command))
         telegram_app.add_handler(CommandHandler("link", telegram_link_command))
+        telegram_app.add_handler(CommandHandler("recurring", telegram_recurring_command))
         telegram_app.add_handler(CommandHandler("today", telegram_today_command))
         telegram_app.add_handler(CommandHandler("overdue", telegram_overdue_command))
         telegram_app.add_handler(CommandHandler("mute", telegram_mute_command))
@@ -301,6 +303,7 @@ async def start_telegram_bot():
         telegram_app.add_handler(CommandHandler("unlink", telegram_unlink_command))
         if CallbackQueryHandler:
             telegram_app.add_handler(CallbackQueryHandler(telegram_task_run_callback, pattern=r"^run:"))
+            telegram_app.add_handler(CallbackQueryHandler(telegram_recurring_callback, pattern=r"^rec:"))
             telegram_app.add_handler(CallbackQueryHandler(telegram_finance_callback, pattern=r"^fin:"))
         telegram_app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, telegram_voice_entry))
         telegram_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, telegram_text_command))
@@ -492,11 +495,15 @@ async def lifespan(app: FastAPI):
     telegram_overdue_cleanup_task = asyncio.create_task(telegram_overdue_cleanup_loop())
     asyncio.create_task(early_bird_tier_loop())
     asyncio.create_task(unpaid_bookings_loop())
+    recurring_task = asyncio.create_task(recurring_expenses_loop())
     asyncio.create_task(finance_sync_loop())
     asyncio.create_task(ai_executor_loop())
 
     yield
     
+    recurring_task.cancel()
+    await asyncio.gather(recurring_task, return_exceptions=True)
+
     # Shutdown: Cancel background task
     if altegio_sync_task:
         altegio_sync_task.cancel()
@@ -850,6 +857,35 @@ class CashEntry(BaseModel):
     comment: str = ""
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     created_by: Optional[str] = None
+
+
+RecurringTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+RecurringAmount = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+RecurringDay = Annotated[int, Field(ge=1, le=28)]
+
+
+class RecurringExpenseCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: RecurringTitle
+    amount: RecurringAmount
+    day_of_month: RecurringDay
+    category: str
+    counterparty: Optional[str] = None
+    active: bool = True
+    comment: str = ""
+
+
+class RecurringExpenseUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: Optional[RecurringTitle] = None
+    amount: Optional[RecurringAmount] = None
+    day_of_month: Optional[RecurringDay] = None
+    category: Optional[str] = None
+    counterparty: Optional[str] = None
+    active: Optional[bool] = None
+    comment: Optional[str] = None
 
 
 class CashEntryCreate(BaseModel):
@@ -2140,6 +2176,7 @@ async def _telegram_set_bot_commands():
             BotCommand("overdue", "протерміновані таски"),
             BotCommand("mute", "вимкнути сповіщення"),
             BotCommand("unmute", "увімкнути сповіщення"),
+            BotCommand("recurring", "постійні витрати"),
             BotCommand("unlink", "відвʼязати чат"),
             BotCommand("help", "підказка"),
         ])
@@ -8718,6 +8755,180 @@ def _finance_validate(direction: str, category: str, status: str, source: str):
         raise HTTPException(status_code=400, detail="status має бути \"confirmed\" або \"pending\"")
     if source not in FINANCE_SOURCES:
         raise HTTPException(status_code=400, detail=f"source має бути одним з: {', '.join(FINANCE_SOURCES)}")
+
+
+async def _post_recurring_expense(rule: dict, today: date):
+    if not rule["active"] or rule["day_of_month"] > today.day:
+        return
+    due = today.replace(day=rule["day_of_month"])
+    month = due.isoformat()[:7]
+    # Mongo's unique _id is the rule/month pair, even if a journal date is later edited.
+    key = f"recurring:{rule['id']}:{month}"
+    start, end = _finance_month_bounds(month)
+    existing = await db.cash_entries.find_one({
+        "recurring_id": rule["id"],
+        "$or": [
+            {"recurring_month": month},
+            {"recurring_month": None, "date": {"$gte": start, "$lte": end}},
+        ],
+    }, {"_id": 1})
+    if existing:
+        return
+    entry = CashEntry(
+        date=due.isoformat(), direction="out", amount=rule["amount"],
+        source="recurring", status="confirmed", category=rule["category"],
+        counterparty=rule.get("counterparty"), comment=rule.get("comment") or rule["title"],
+    ).model_dump()
+    entry.update(recurring_id=rule["id"], recurring_month=month)
+    await db.cash_entries.update_one({"_id": key}, {"$setOnInsert": entry}, upsert=True)
+
+
+async def _post_saved_recurring_expense(rule):
+    try:
+        await _post_recurring_expense(rule, date.fromisoformat(_today_kyiv()))
+    except PyMongoError:
+        # The rule is already durable. Let the worker retry without prompting a second POST.
+        logging.exception("Відкладено нарахування постійної витрати %s", rule["id"])
+        recurring_retry_requested.set()
+        return {**rule, "posting_pending": True}
+    return rule
+
+
+async def _post_due_recurring_expenses(today: date):
+    cursor = db.recurring_expenses.find({"active": True, "day_of_month": {"$lte": today.day}})
+    async for rule in cursor:
+        await _post_recurring_expense(rule, today)
+
+
+async def recurring_expenses_loop():
+    while True:
+        try:
+            recurring_retry_requested.clear()
+            await db.cash_entries.create_index("recurring_id", sparse=True, name="cash_recurring_rule")
+            await _post_due_recurring_expenses(date.fromisoformat(_today_kyiv()))
+            delay = _next_telegram_run_at(0, 1).timestamp() - datetime.now(timezone.utc).timestamp()
+        except Exception:
+            logging.exception("Не вдалося нарахувати постійні витрати")
+            delay = 300
+        try:
+            await asyncio.wait_for(recurring_retry_requested.wait(), timeout=max(1, delay))
+        except asyncio.TimeoutError:
+            pass
+
+
+@api_router.get("/finance/recurring")
+async def list_recurring_expenses():
+    rows = await db.recurring_expenses.find({}, {"_id": 0}).sort(
+        [("day_of_month", 1), ("title", 1), ("id", 1)]
+    ).to_list(None)
+    return {"entries": rows, "count": len(rows)}
+
+
+@api_router.post("/finance/recurring")
+async def create_recurring_expense(payload: RecurringExpenseCreate):
+    _finance_validate("out", payload.category, "confirmed", "recurring")
+    rule_id = str(uuid.uuid4())
+    rule = dict(payload.model_dump(), id=rule_id, created_at=datetime.now(timezone.utc).isoformat())
+    await db.recurring_expenses.insert_one(dict(rule, _id=rule_id))
+    return await _post_saved_recurring_expense(rule)
+
+
+@api_router.patch("/finance/recurring/{rule_id}")
+async def update_recurring_expense(rule_id: str, payload: RecurringExpenseUpdate):
+    changes = payload.model_dump(exclude_unset=True)
+    if any(value is None for key, value in changes.items() if key != "counterparty"):
+        raise HTTPException(status_code=422, detail="лише контрагента можна очистити")
+    if "category" in changes:
+        _finance_validate("out", changes["category"], "confirmed", "recurring")
+    if changes:
+        rule = await db.recurring_expenses.find_one_and_update(
+            {"_id": rule_id}, {"$set": changes}, projection={"_id": 0},
+            return_document=ReturnDocument.AFTER,
+        )
+    else:
+        rule = await db.recurring_expenses.find_one({"_id": rule_id}, {"_id": 0})
+    if rule is None:
+        raise HTTPException(status_code=404, detail="постійну витрату не знайдено")
+    return await _post_saved_recurring_expense(rule)
+
+
+@api_router.delete("/finance/recurring/{rule_id}")
+async def delete_recurring_expense(rule_id: str):
+    result = await db.recurring_expenses.delete_one({"_id": rule_id})
+    if not result.deleted_count:
+        raise HTTPException(status_code=404, detail="постійну витрату не знайдено")
+    return {"deleted": rule_id}
+
+
+_RECURRING_HELP = (
+    "Щоб додати постійну витрату, надішли назву, суму, число місяця й категорію через |. "
+    "Після категорії можна додати контрагента. Наприклад:\n"
+    "/recurring Оренда зали | 2400 | 5 | оренда\n"
+    "/recurring Зарплата Олі | 15000 | 10 | зарплата | Оля\n"
+    "Категорії: " + ", ".join(FINANCE_CATEGORIES_OUT)
+)
+
+
+async def _reply_recurring_list(message):
+    rules = (await list_recurring_expenses())["entries"]
+    # Split long lists to keep both the text and keyboard within Telegram limits.
+    for start in range(0, max(1, len(rules)), 10):
+        lines = ["Постійні витрати" if rules else "Постійних витрат поки немає."]
+        buttons = []
+        for index, rule in enumerate(rules[start:start + 10], start + 1):
+            active = rule["active"]
+            state = "увімкнено" if active else "вимкнено"
+            lines.append(f"{index}. {rule['title']} · {rule['amount']:.2f} ₴ · {rule['day_of_month']}-го · {state}")
+            action, label = ("off", "вимкнути") if active else ("on", "увімкнути")
+            buttons.append([InlineKeyboardButton(f"{index} · {label}", callback_data=f"rec:{action}:{rule['id']}")])
+        buttons.append([InlineKeyboardButton("додати витрату", callback_data="rec:add")])
+        await message.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons))
+
+
+async def telegram_recurring_command(update, context):
+    if not await _find_user_by_chat(update.effective_chat.id):
+        await update.message.reply_text("Спершу прив’яжи цей чат до Poriadok.")
+        return
+    if not context.args:
+        await _reply_recurring_list(update.message)
+        return
+    parts = [part.strip() for part in " ".join(context.args).split("|")]
+    if len(parts) not in (4, 5):
+        await update.message.reply_text(_RECURRING_HELP)
+        return
+    title, amount, day, category = parts[:4]
+    try:
+        rule = RecurringExpenseCreate(
+            title=title, amount=amount.replace(" ", "").replace(",", "."), day_of_month=day,
+            category=category.lower(), counterparty=parts[4] if len(parts) == 5 else None,
+        )
+        await create_recurring_expense(rule)
+    except (ValidationError, HTTPException):
+        await update.message.reply_text("Перевір назву, додатну суму, число від 1 до 28 і категорію.\n" + _RECURRING_HELP)
+        return
+    await _reply_recurring_list(update.message)
+
+
+async def telegram_recurring_callback(update, context):
+    query = update.callback_query
+    if not query.message or not await _find_user_by_chat(query.message.chat.id):
+        await query.answer("Спершу прив’яжи чат до Poriadok.")
+        return
+    if query.data == "rec:add":
+        await query.answer()
+        await query.message.reply_text(_RECURRING_HELP)
+        return
+    parts = query.data.split(":")
+    if len(parts) != 3 or parts[1] not in ("on", "off"):
+        await query.answer()
+        return
+    try:
+        await update_recurring_expense(parts[2], RecurringExpenseUpdate(active=parts[1] == "on"))
+    except HTTPException as error:
+        await query.answer(str(error.detail))
+        return
+    await query.answer("Збережено")
+    await _reply_recurring_list(query.message)
 
 
 @api_router.post("/finance/entries", response_model=CashEntry)
