@@ -10413,7 +10413,10 @@ const MONEY_STYLES = `
  .money-screen.mobile-review .page{padding:16px 14px calc(100px + env(safe-area-inset-bottom))}
  .money-screen.mobile-review .top{margin-bottom:16px}
  .money-screen.mobile-review .head{width:100%;align-items:flex-start;gap:10px}
- .money-screen.mobile-review .pick{flex-wrap:wrap;max-width:100%}
+ .money-screen.mobile-review .pick{display:grid;grid-template-columns:minmax(0,auto) 40px minmax(0,auto) 40px;gap:0;max-width:100%}
+ .money-screen.mobile-review .chip{max-width:100%;gap:4px;padding:0 10px}
+ .money-screen.mobile-review .chip .period-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .money-screen.mobile-review .chip svg{flex:none}
  .money-screen.mobile-review .chip,.money-screen.mobile-review .arw{height:44px}
  .money-screen.mobile-review .menu{max-width:calc(100vw - 36px)}
  .money-screen.mobile-review .acts{position:fixed;inset:auto 0 0;z-index:5;background:var(--coal);display:grid;
@@ -11039,7 +11042,7 @@ function MoneyPeriodPicker({ period, range, options, onScale, onChoose, onShift 
     <div className="drop">
       <button type="button" className="chip" aria-label={description} aria-expanded={menu === key}
         onClick={event => { trigger.current = event.currentTarget; setMenu(menu === key ? null : key); }}>
-        {label}<ChevronDown size={12} />
+        <span className="period-label">{label}</span><ChevronDown size={12} />
       </button>
       {menu === key && <div className="menu">
         {values.map(([id, title]) => <button type="button" key={id} aria-pressed={id === active}
