@@ -10239,216 +10239,175 @@ const SettingsContent = () => {
 // ==================== ГРОШІ ====================
 
 const MONEY_STYLES = `
-.money-screen{--coal:#0e0d0b;--surface:#1c1a16;--sand:#e6dac4;--sand2:#d8c9ae;--muted:#a99f8c;
-      --ink-muted:#4b4437;--moss:#2f3a22;--clay:#d9925c;--lime:#d4e040;color-scheme:dark;
-      background:var(--coal);color:var(--sand);font-family:Geist,system-ui,sans-serif;font-synthesis:none}
+
+.money-screen{
+  --coal:#0e0d0b; --inner:#1c1a16; --soft:#302c24; --soft-2:#3d372b;
+  --sand:#e6dac4; --muted:#b1a58f; --faint:#90836e;
+  --lime:#d4e040; --clay:#d9925c;
+}
 .money-screen *{box-sizing:border-box}
+.money-screen{margin:0;background:var(--coal);color:var(--sand);
+     font:500 16px/1.37 Geist,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+.money-screen button{font:inherit;border:0;background:none;color:inherit;cursor:pointer}
+.money-screen input,.money-screen textarea{font:inherit}
+.money-screen h1,.money-screen h2,.money-screen h3,.money-screen p{margin:0}
+.money-screen svg{display:block}
+.money-screen .n{font-variant-numeric:tabular-nums;font-weight:700;letter-spacing:-.04em}
+.money-screen .page{max-width:1180px;margin:0 auto;padding:28px 24px 80px}
 
-.money-screen button,.money-screen input{font:inherit}
-.money-screen button{cursor:pointer;border:0;color:inherit;background:none}
-.money-screen h1,.money-screen h2,.money-screen h3,.money-screen p,.money-screen dl,.money-screen dd,.money-screen dt{margin:0}
-.money-screen .mono{font-family:'Geist Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums}
+/* шапка */
+.money-screen .top{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-bottom:26px}
+.money-screen .head{display:flex;align-items:flex-end}
+.money-screen .date{font-size:14px;color:var(--muted);margin-bottom:6px}
+.money-screen h1{font-size:32px;line-height:38px;letter-spacing:-.035em;font-weight:700}
+.money-screen .acts{display:flex;gap:8px}
+.money-screen .btn{height:48px;padding:0 22px;border-radius:24px;font-size:16px;font-weight:600}
+.money-screen .btn-lime{background:var(--lime);color:var(--coal)}
+.money-screen .btn-soft{background:var(--inner)}
 
-.money-screen .money-layout{width:min(1240px,100% - 48px);margin:auto}
-.money-screen .site-header{display:flex;align-items:center;justify-content:space-between;gap:20px;min-height:100px}
-.money-screen .brand{font-size:30px;font-weight:700;letter-spacing:-1.5px}
-.money-screen .brand span{color:var(--lime)}
-.money-screen .period{display:flex;align-items:center;gap:16px;font-size:14px;color:var(--muted)}
-.money-screen .seg{display:flex;gap:4px;background:var(--surface);border-radius:999px;padding:5px}
-.money-screen .seg button{padding:8px 15px;border-radius:999px;font-size:14px;color:var(--muted)}
-.money-screen .seg button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
+/* період */
+.money-screen .pick{display:flex;align-items:center;gap:4px;margin:0 0 2px 18px}
+.money-screen .chip{height:40px;padding:0 14px;border-radius:20px;background:var(--inner);
+  font-size:15px;font-weight:600;display:inline-flex;align-items:center;gap:8px}
+.money-screen .chip:hover{background:var(--soft)}
+.money-screen .chip svg{opacity:.55}
+.money-screen .arw{width:40px;height:40px;border-radius:20px;color:var(--muted);display:grid;place-items:center}
+.money-screen .arw:hover{background:var(--inner);color:var(--sand)}
+.money-screen .arw[disabled]{opacity:.28;pointer-events:none}
+.money-screen .drop{position:relative}
+.money-screen .menu{position:absolute;top:46px;left:0;z-index:30;background:var(--inner);border-radius:24px;
+  padding:8px;min-width:208px;box-shadow:0 20px 44px -18px #000e}
+.money-screen .menu[hidden]{display:none}
+.money-screen .menu button{display:flex;align-items:center;gap:14px;width:100%;height:44px;padding:0 14px;
+  border-radius:16px;font-size:15px;font-weight:600;color:var(--muted)}
+.money-screen .menu button:hover,.money-screen .menu button[aria-pressed=true]{background:var(--soft);color:var(--sand)}
+.money-screen .menu .nm{flex:1;text-align:left}
+.money-screen .menu .pr{font-variant-numeric:tabular-nums;font-weight:700;letter-spacing:-.03em;color:var(--sand)}
+.money-screen .menu .pr.minus{color:var(--clay)}
 
-.money-screen .admin-sections{display:flex;gap:8px;margin:-8px 0 24px}
-.money-screen .admin-sections :is(a, span){display:inline-flex;align-items:center;min-height:44px;padding:10px 18px;
-  border-radius:999px;color:var(--muted);font-size:14px;text-decoration:none}
-.money-screen .admin-sections a[aria-current=page]{background:var(--sand);color:var(--coal)}
+/* числа */
+.money-screen .totals{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:28px}
+.money-screen .tot{background:var(--inner);border-radius:32px;padding:22px 24px 24px}
+.money-screen .tot .lb{font-size:14px;color:var(--muted);margin-bottom:10px}
+.money-screen .tot .v{font-size:40px;line-height:42px}
+.money-screen .tot .v.out{color:var(--clay)}
+.money-screen .tot .sub{font-size:14px;color:var(--faint);margin-top:8px}
+.money-screen .tot.hero{background:var(--sand);color:var(--coal)}
+.money-screen .tot.hero .lb{color:rgba(14,13,11,.55)}
+.money-screen .tot.hero .sub{color:rgba(14,13,11,.5)}
 
-.money-screen .list-surface{background:var(--sand);color:var(--coal);border-radius:36px;padding:32px}
-.money-screen .list-heading{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:26px}
-.money-screen h1{font-size:48px;line-height:1.05;font-weight:700;letter-spacing:-2px}
-.money-screen .month{display:inline-flex;align-items:center;gap:10px;margin-left:16px;vertical-align:middle;
-  font:17px 'Geist Mono',monospace;letter-spacing:0;color:var(--ink-muted)}
-.money-screen .month button{color:var(--ink-muted);padding:4px 8px;border-radius:999px}
-.money-screen .month button:hover{background:var(--sand2)}
-.money-screen .acts{display:flex;gap:10px}
-.money-screen .act{padding:14px 22px;border-radius:999px;font-size:15px;font-weight:600;min-height:52px}
-.money-screen .act-in{background:var(--moss);color:var(--sand)}
-.money-screen .act-in[data-active=true]{background:var(--lime);color:var(--coal)}
-.money-screen .act-out{background:var(--coal);color:var(--sand)}
-.money-screen .act-out[data-active=true]{background:var(--clay);color:var(--coal)}
+/* колонки */
+.money-screen .books{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.money-screen .sec{display:flex;align-items:center;gap:10px;padding:0 6px 10px}
+.money-screen .sec h2{font-size:18px;line-height:24px;letter-spacing:-.015em;font-weight:600}
+.money-screen .sec .sp{flex:1}
+.money-screen .sort{display:flex;gap:4px}
+.money-screen .sort button{height:34px;padding:0 13px;border-radius:17px;font-size:14px;font-weight:600;color:var(--muted)}
+.money-screen .sort button[aria-pressed=true]{background:var(--inner);color:var(--sand)}
+.money-screen .list{background:var(--inner);border-radius:32px;padding:0 20px}
+.money-screen .row{display:flex;align-items:center;gap:14px;min-height:62px;padding:12px 0;
+     box-shadow:inset 0 -1px 0 #262219}
+.money-screen .row:last-child{box-shadow:none}
+.money-screen .row .d{width:46px;font-size:14px;color:var(--faint);font-variant-numeric:tabular-nums}
+.money-screen .row .w{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.money-screen .row .w i{font-style:normal;color:var(--muted)}
+.money-screen .row .a{font-size:17px;white-space:nowrap}
+.money-screen .row .a.out{color:var(--clay)}
+.money-screen .foot{padding:14px 6px 0;font-size:14px;color:var(--faint)}
 
-.money-screen .score-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;
-  background:var(--surface);color:var(--sand);border-radius:24px;padding:24px 28px}
-.money-screen .score-strip dt{font-size:14px;color:var(--muted);margin-bottom:8px}
-.money-screen .score-strip dd{font:40px/1.1 'Geist Mono',monospace;letter-spacing:-1.5px;font-variant-numeric:tabular-nums}
-.money-screen .v-out{color:var(--clay)} .money-screen .v-profit{color:var(--lime)}
-
-/* ── попап запису ───────────────────────────────────────── */
-.money-screen .scrim{position:fixed;inset:0;background:rgba(5,5,4,.72);backdrop-filter:blur(3px);
-  display:flex;align-items:center;justify-content:center;z-index:40;padding:24px}
+/* попап запису */
+.money-screen .scrim{position:fixed;inset:0;background:rgba(5,5,4,.66);display:flex;align-items:center;
+       justify-content:center;padding:24px;z-index:40}
 .money-screen .scrim[hidden]{display:none}
-.money-screen .modal{width:min(560px,100%);background:var(--sand);color:var(--coal);
-  border-radius:32px;padding:20px 20px 22px}
-.money-screen .modal-top{display:flex;align-items:center;gap:12px;margin-bottom:14px}
-.money-screen .switch{display:flex;gap:2px;background:rgba(14,13,11,.07);border-radius:999px;padding:3px}
-.money-screen .switch button{padding:8px 16px;border-radius:999px;font-size:14px;font-weight:600;color:var(--ink-muted)}
-.money-screen .switch button[aria-pressed=true]{background:var(--coal);color:var(--sand)}
-.money-screen .modal-top .x{margin-left:auto;font-size:18px;line-height:1;color:var(--ink-muted);
-  width:36px;height:36px;border-radius:999px}
-.money-screen .modal-top .x:hover{background:var(--sand2)}
+.money-screen .modal{width:min(540px,100%);background:var(--inner);border-radius:28px;padding:18px}
+.money-screen .mtop{display:flex;align-items:center;gap:8px;margin-bottom:14px}
+.money-screen .seg{display:flex;gap:4px;padding:4px;background:var(--soft);border-radius:22px}
+.money-screen .seg button{height:36px;padding:0 16px;border-radius:18px;font-size:15px;font-weight:600;color:var(--muted)}
+.money-screen .seg button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
+.money-screen .x{width:36px;height:36px;border-radius:18px;color:var(--muted);display:grid;place-items:center}
+.money-screen .x:hover{background:var(--soft)}
+.money-screen .ml{margin-left:auto}
 
-.money-screen .composer{background:var(--sand2);border-radius:24px;padding:14px 14px 12px}
-.money-screen .composer textarea{display:block;width:100%;border:0;background:none;resize:none;outline:none;
-  color:var(--coal);font:17px/1.45 Geist,sans-serif;min-height:52px;padding:2px 4px 10px}
-.money-screen .composer textarea::placeholder{color:var(--ink-muted);opacity:.8}
-
-.money-screen .bar{display:flex;align-items:center;gap:8px}
-.money-screen .bar .sp{flex:1}
-.money-screen .ctl{display:inline-flex;align-items:center;gap:7px;height:38px;padding:0 14px;
-  border-radius:999px;background:var(--sand);border:1px solid rgba(14,13,11,.16);
-  color:var(--coal);font-size:14px;line-height:1}
-.money-screen .ctl:hover{background:#f2ebdc;border-color:rgba(14,13,11,.34)}
-.money-screen .ctl .g{font-size:14px;opacity:.75}
-.money-screen .ctl[aria-pressed=true]{background:#f4edde;border-color:var(--coal);box-shadow:inset 0 0 0 1px var(--coal);
-  color:var(--coal);font-weight:600}
-.money-screen .ctl[aria-pressed=true] .g{opacity:1}
-.money-screen .ctl svg{display:block}
-.money-screen .mic.on{background:var(--clay);border-color:var(--clay);color:#241a12}
-.money-screen .dates{display:inline-flex;align-items:center;gap:6px;padding-left:10px;
-  border-left:1px solid rgba(14,13,11,.16)}
+.money-screen .field{position:relative;background:var(--soft);border-radius:20px;padding:16px 16px 12px}
+.money-screen .field textarea{display:block;width:100%;background:none;border:0;outline:none;resize:none;
+  color:var(--sand);font:500 18px/1.45 Geist,Arial,sans-serif;min-height:104px;
+  padding:0 56px 12px 0}
+.money-screen .field textarea::placeholder{color:var(--faint)}
+.money-screen .mic{position:absolute;top:12px;right:12px;width:44px;height:44px;border-radius:22px;
+  background:var(--soft-2);color:var(--sand);display:grid;place-items:center}
+.money-screen .mic:hover{background:#4a4334}
+.money-screen .mic.on{background:var(--clay);color:var(--coal)}
+.money-screen .dates{display:flex;align-items:center;gap:4px}
+.money-screen .dates button{height:36px;padding:0 13px;border-radius:18px;font-size:14px;font-weight:600;color:var(--muted)}
+.money-screen .dates button:hover{background:var(--soft-2);color:var(--sand)}
+.money-screen .dates button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
+.money-screen .dates .cal{width:36px;padding:0;display:grid;place-items:center}
 .money-screen .datewrap{position:relative;display:inline-flex}
-.money-screen .datewrap input{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
-.money-screen .send{display:inline-flex;align-items:center;gap:8px;height:38px;padding:0 16px;border-radius:999px;
-  background:var(--coal);color:var(--sand);font-size:14px;font-weight:600}
-.money-screen .send:hover{opacity:.92}
+.money-screen .datewrap input{position:absolute;inset:0;opacity:0;cursor:pointer}
 
-.money-screen .tags-row{display:flex;align-items:flex-start;gap:10px;margin-top:14px;padding:0 4px}
-.money-screen .tags-row .cap{font-size:13px;color:var(--ink-muted);flex:none;padding-top:10px}
-.money-screen .tags{display:flex;flex-wrap:wrap;gap:6px}
-.money-screen .tags button{padding:8px 14px;border-radius:999px;font-size:14px;color:var(--coal);
-  background:none;border:1px solid rgba(14,13,11,.22)}
-.money-screen .tags button:hover{background:rgba(14,13,11,.07);border-color:rgba(14,13,11,.4)}
-.money-screen .tags button[aria-pressed=true]{background:var(--coal);border-color:var(--coal);color:var(--sand)}
+/* теги */
+.money-screen .tags{display:flex;gap:4px;margin-top:12px;align-items:center}
+.money-screen .tags.open{flex-wrap:wrap}
+.money-screen .tags button{height:40px;padding:0 15px;border-radius:20px;font-size:15px;font-weight:600;
+  background:var(--soft);color:var(--muted);white-space:nowrap;flex:none}
+.money-screen .tags button:hover{background:var(--soft-2);color:var(--sand)}
+.money-screen .tags button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
+.money-screen .tags .ico{width:40px;padding:0;display:grid;place-items:center;color:var(--muted)}
+.money-screen .tags .star{color:var(--lime);margin-right:-4px}
+.money-screen .save{width:100%;height:54px;margin-top:14px;border-radius:27px;background:var(--lime);
+  color:var(--coal);font-size:16px;font-weight:600}
 
-.money-screen .books{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:20px}
-.money-screen .book{background:var(--surface);border-radius:28px;padding:24px 24px 14px;min-width:0}
-.money-screen .book-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:6px}
-.money-screen .book-head h2{font-size:22px;font-weight:700;letter-spacing:-.6px}
-.money-screen .book-head .total{font:21px 'Geist Mono',monospace;font-variant-numeric:tabular-nums}
-.money-screen .sortbar{display:flex;align-items:center;gap:6px;padding:10px 12px 4px;
-  border-bottom:1px solid rgba(230,218,196,.09);margin-bottom:4px}
-.money-screen .sortbar span{font-size:13px;color:var(--ink-muted);margin-right:2px}
-.money-screen .sortbar button{font-size:13px;color:var(--muted);padding:7px 12px;border-radius:999px;min-height:36px}
-.money-screen .sortbar button:hover{background:#26231d;color:var(--sand)}
-.money-screen .sortbar button[aria-pressed=true]{background:#26231d;color:var(--sand)}
-.money-screen .sortbar button i{font-style:normal;opacity:.6;margin-left:4px}
-.money-screen .book-in .total{color:var(--lime)} .money-screen .book-out .total{color:var(--clay)}
-.money-screen table{border-collapse:separate;border-spacing:0 2px;width:100%;table-layout:fixed}
-.money-screen td{padding:14px 12px;vertical-align:middle;font-size:16px;line-height:1.35}
-.money-screen tr:hover td{background:#26231d}
-.money-screen td:first-child{border-radius:16px 0 0 16px}
-.money-screen td:last-child{border-radius:0 16px 16px 0}
-.money-screen .c-date{width:74px;font:14px 'Geist Mono',monospace;color:var(--muted)}
-.money-screen .c-sum{width:124px;text-align:right;font:19px 'Geist Mono',monospace;
-  font-variant-numeric:tabular-nums;white-space:nowrap}
-.money-screen .what{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.money-screen .what em{font-style:normal;color:var(--muted);font-size:14px}
-.money-screen .book-note{font-size:13px;color:var(--muted);line-height:1.6;padding:14px 12px 6px}
-.money-screen footer{padding:28px 4px 40px;font-size:12px;color:var(--muted)}
-.money-screen {
-  position:fixed;inset:0;z-index:50;overflow:auto;overscroll-behavior:contain;
-  font-size:16px;line-height:normal;font-weight:400;-webkit-font-smoothing:auto;
+
+.money-screen{position:fixed;inset:0;z-index:50;overflow:auto;overscroll-behavior:contain;color-scheme:dark}
+.money-screen:has(dialog[open]){overflow:hidden}
+.money-screen .scrim{margin:0;border:0;width:100%;height:100%;max-width:none;max-height:none;color:var(--sand)}
+.money-screen .scrim:not([open]){display:none}
+.money-screen .scrim::backdrop{background:transparent}
+.money-screen .modal{max-height:100%;overflow:auto}
+.money-screen .field .mic{color:#ace66c}
+.money-screen .mic-hint{position:absolute;right:5px;top:59px;font-size:10px;color:var(--muted)}
+.money-screen .field textarea{padding-right:78px}
+.money-screen .bar{display:flex;align-items:center;justify-content:space-between}
+.money-screen .receipt-clip{width:36px;height:36px;display:grid;place-items:center;border-radius:18px;color:var(--muted)}
+.money-screen .receipt-clip:hover{color:var(--sand);background:var(--soft-2)}
+.money-screen .receipt-total{display:grid;gap:4px;margin:0 78px 12px 0;font-size:14px;color:var(--muted)}
+.money-screen .receipt-total input{max-width:180px;width:100%;padding:6px 10px;border-radius:10px;background:var(--inner);color:var(--sand);font-weight:600}
+.money-screen .receipt-status,.money-screen .form-error,.money-screen .load-error{margin:12px 2px 0;font-size:14px;color:var(--muted)}
+.money-screen .form-error,.money-screen .load-error{color:var(--clay)}
+.money-screen .datewrap .cal{display:grid;place-items:center;width:36px;height:36px;color:var(--muted)}
+.money-screen .datewrap input{width:100%;height:100%}
+.money-screen button:focus-visible,.money-screen .datewrap:focus-within{outline:2px solid var(--sand);outline-offset:2px}
+.money-screen .grab{display:none}
+.money-screen .foot a{color:inherit}
+.money-screen .foot a:hover{text-decoration:underline}
+.money-screen .w{text-align:left}
+.money-screen .btn:disabled,.money-screen .save:disabled{cursor:default}
+.money-screen .tags{flex-wrap:wrap}
+.money-screen .tag-sizing{position:relative;height:0;overflow:hidden;visibility:hidden}
+.money-screen .tag-sizing .tags{margin:0;flex-wrap:nowrap}
+.money-screen .screen-nav{display:flex;justify-content:space-between;gap:8px;margin-top:26px}
+.money-screen .menu{max-height:55vh;overflow:auto}
+@media(max-width:540px){.money-screen .drop:nth-last-child(2) .menu{left:auto;right:0}}
+@media(max-width:760px){
+ .money-screen .page{padding:20px 16px 40px}
+ .money-screen .top,.money-screen .head{flex-wrap:wrap;gap:12px}
+ .money-screen .pick{margin:0;gap:2px}
+ .money-screen .top{align-items:flex-start}
+ .money-screen .totals{gap:4px;margin-bottom:20px}
+ .money-screen .tot{padding:14px 10px;border-radius:18px;min-width:0}
+ .money-screen .tot .v{font-size:clamp(15px,4.4vw,30px);line-height:1.12;overflow-wrap:anywhere}
+ .money-screen .tot .sub{font-size:12px}
+ .money-screen .books{grid-template-columns:minmax(0,1fr);gap:24px}
+ .money-screen .scrim{align-items:flex-end;padding:0}
+ .money-screen .modal{border-radius:28px 28px 0 0;padding:12px 16px max(20px,env(safe-area-inset-bottom))}
+ .money-screen .grab{display:block;width:40px;height:4px;border-radius:2px;background:var(--soft-2);margin:0 auto 14px}
+ .money-screen .modal .seg{flex:1}
+ .money-screen .modal .seg button{flex:1;padding:0 8px}
+ .money-screen .modal .mtop{gap:0}
+ .money-screen .modal .x{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .money-screen .modal .x:focus-visible{position:static;width:36px;height:36px;clip-path:none}
+ .money-screen .field textarea{min-height:88px;font-size:17px}
 }
-.money-screen:has(.scrim[open]) {overflow:hidden}
-.money-screen .brand {color:inherit;text-decoration:none}
-.money-screen button:focus-visible,.money-screen  a:focus-visible,.money-screen  .datewrap:focus-within {outline:2px solid currentColor;outline-offset:3px}
-.money-screen button:disabled {cursor:default}
-.money-screen .scrim {width:100%;height:100%;max-width:none;max-height:none;margin:0;border:0}
-.money-screen .scrim::backdrop {background:transparent}
-.money-screen .scrim:not([open]) {display:none}
-.money-screen .modal {max-height:100%;overflow:auto;color-scheme:light}
-.money-screen .grab {display:none}
-.money-screen .datewrap input {height:100%}
-.money-screen .datewrap input::-webkit-calendar-picker-indicator {position:absolute;inset:0;width:100%;height:100%;padding:0;cursor:pointer}
-.money-screen .ctl[data-selected=true] {background:#f4edde;border-color:var(--coal);box-shadow:inset 0 0 0 1px var(--coal);font-weight:600}
-.money-screen .ctl[data-selected=true] .g {opacity:1}
-.money-screen .datewrap:hover .ctl:not([data-selected=true]) {background:#f2ebdc;border-color:rgba(14,13,11,.34)}
-.money-screen .ctl.mic:disabled {background:var(--sand);border-color:rgba(14,13,11,.16);color:var(--ink-muted);opacity:.65}
-.money-screen .mic-group {position:relative;display:inline-flex;align-items:center}
-.money-screen .mic-hint {position:absolute;left:50%;top:100%;transform:translateX(-50%);
-  white-space:nowrap;font-size:10px;line-height:1.1;color:var(--ink-muted)}
-.money-screen .ctl {white-space:nowrap}
-.money-screen .entry {display:block;width:100%;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.money-screen button.book-note {text-align:left}
-.money-screen button.book-note:hover {color:var(--sand)}
-.money-screen .form-error {margin:12px 4px 0;font-size:13px;color:#712e14}
-.money-screen .load-error {margin:14px 0 0;color:var(--clay)}
-.money-screen .load-error button {text-decoration:underline;text-underline-offset:3px}
-
-@media (max-width: 940px) {
-  .money-screen .score-strip dd {font-size:clamp(20px, 4vw, 40px)}
-  .money-screen .month {margin-left:10px;font-size:15px;gap:4px}
-  .money-screen .c-sum {width:110px;font-size:17px}
-}
-
-@media (max-width: 760px) {
-  .money-screen .money-layout {width:min(100% - 32px, 520px)}
-  .money-screen .site-header {min-height:0;flex-direction:column;align-items:flex-start;gap:12px;padding:20px 0 14px}
-  .money-screen .brand {font-size:26px}
-  .money-screen .period {flex-direction:column;align-items:flex-start;gap:6px}
-  .money-screen .seg {gap:2px}
-  .money-screen .seg button {padding:8px 12px;white-space:nowrap}
-  .money-screen .admin-sections {gap:2px;margin:0 0 16px;overflow-x:auto;scrollbar-width:none}
-  .money-screen .admin-sections :is(a, span) {padding:8px 11px;white-space:nowrap}
-  .money-screen .list-surface {border-radius:28px;padding:16px}
-  .money-screen .list-heading {flex-direction:column;align-items:flex-start;gap:14px;margin-bottom:16px}
-  .money-screen h1 {font-size:36px}
-  .money-screen .month {gap:3px;font-size:13px}
-  .money-screen .month button {padding:4px 6px}
-  .money-screen .act {padding:10px 16px;min-height:44px}
-  .money-screen .score-strip {padding:14px 12px;gap:6px;border-radius:20px}
-  .money-screen .score-strip dt {font-size:12px}
-  .money-screen .score-strip dd {font-size:clamp(14px, 4.2vw, 23px);letter-spacing:-.65px}
-  .money-screen .books {grid-template-columns:minmax(0,1fr);gap:12px;margin-top:12px}
-  .money-screen .book {padding:18px 14px 12px;border-radius:24px}
-  .money-screen td {padding:12px 7px;font-size:14px}
-  .money-screen .c-date {width:49px;font-size:12px}
-  .money-screen .c-sum {width:92px;font-size:15px}
-  .money-screen .what em {font-size:12px}
-  .money-screen .scrim {align-items:flex-end;padding:0}
-  .money-screen .modal {width:100%;border-radius:28px 28px 0 0;padding:12px 16px max(20px, env(safe-area-inset-bottom));overscroll-behavior:contain}
-  .money-screen .grab {display:block;width:42px;height:4px;border-radius:99px;background:rgba(14,13,11,.2);margin:0 auto 14px}
-  .money-screen .modal-top {margin-bottom:12px}
-  .money-screen .composer {border-radius:22px}
-  .money-screen .composer textarea {font-size:16px;min-height:46px}
-  .money-screen .tags {gap:5px}
-  .money-screen .tags button {padding:8px 12px;font-size:13px}
-  .money-screen .tags-row {flex-direction:column;align-items:flex-start;gap:7px}
-  .money-screen .ctl {height:36px;font-size:13px;padding:0 12px;white-space:nowrap}
-  .money-screen .bar {flex-wrap:wrap}
-  .money-screen .bar .sp {display:none}
-  .money-screen .send {order:10;width:100%;height:44px;margin-top:10px;justify-content:center;font-size:15px}
-}
-
-@media (max-width: 365px) {
-  .money-screen .bar {column-gap:5px;row-gap:12px}
-  .money-screen .bar .ctl {padding:0 6px;font-size:12px}
-  .money-screen .dates {padding-left:5px;gap:4px}
-  .money-screen .month {margin-left:4px}
-}
-.money-screen .composer {position:relative}
-.money-screen .composer textarea {padding-right:78px;min-height:84px}
-.money-screen .mic-group {position:absolute;top:10px;right:14px;flex-direction:column}
-.money-screen .ctl.mic:disabled {width:40px;height:40px;padding:0;justify-content:center;background:var(--coal);opacity:1}
-.money-screen .ctl.mic:disabled svg {color:#ace66c;opacity:1}
-.money-screen .receipt-clip {margin-left:auto;width:42px;height:42px;border-radius:50%;display:grid;place-items:center;color:var(--coal)}
-.money-screen .receipt-clip:hover {background:var(--sand)}
-.money-screen .receipt-clip:disabled {opacity:.45}
-.money-screen .receipt-total {display:grid;gap:4px;margin:0 78px 10px 0;font-size:13px}
-.money-screen .receipt-total input {width:100%;max-width:180px;padding:6px 10px;border-radius:8px;background:var(--sand);color:var(--coal);font-size:18px}
-.money-screen .receipt-status {margin-top:12px;font-size:13px}
-.money-screen .modal > .send {margin:16px 0 0 auto;display:flex}
-
 `;
 
 const MONEY_CATEGORIES = {
@@ -10456,14 +10415,14 @@ const MONEY_CATEGORIES = {
   out: ["оренда", "майстер", "зарплата", "реклама", "матеріали", "підписки", "локація", "інше"],
 };
 const MONEY_DIRECTIONS = { in: "заробили", out: "витратили" };
-const MONEY_PERIODS = { week: "Тиждень", month: "Місяць", quarter: "Квартал", all: "Весь час" };
+const MONEY_PERIODS = { week: "тиждень", month: "місяць", quarter: "квартал", year: "рік", all: "весь час" };
 const MONEY_SORT_LABELS = { date: ["новіші", "старіші"], amount: ["більші", "менші"] };
 const MONEY_DATE_FORMAT = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Kyiv" });
 const MONEY_UPDATE_FORMAT = new Intl.DateTimeFormat("uk-UA", {
   timeZone: "Europe/Kyiv", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
 });
 const MONEY_NUMBER_FORMAT = new Intl.NumberFormat("uk-UA", {
-  minimumFractionDigits: 2, maximumFractionDigits: 2,
+  minimumFractionDigits: 0, maximumFractionDigits: 2,
 });
 const MONEY_ENTRY_LIMIT = 5000;
 const formatMoney = (value) => value == null ? "—" : MONEY_NUMBER_FORMAT.format(value);
@@ -10479,10 +10438,14 @@ const getMoneyPeriod = (period, anchor) => {
 
   let start = new Date(year, month, 1);
   let end = new Date(year, month + 1, 0);
-  let title = `${UK_MONTHS_NOMINATIVE[month]} ${year}`;
+  let title = UK_MONTHS_NOMINATIVE[month] + (year === Number(moneyToday().slice(0,4)) ? "" : ` ${year}`);
   if (period === "week") {
     start = shiftMoneyDay(anchor, -((anchor.getDay() + 6) % 7));
     end = shiftMoneyDay(start, 6);
+  } else if (period === "year") {
+    start = new Date(year, 0, 1);
+    end = new Date(year, 11, 31);
+    title = String(year);
   } else if (period === "quarter") {
     const firstMonth = month - month % 3;
     start = new Date(year, firstMonth, 1);
@@ -10532,12 +10495,15 @@ const sumMoneyEntries = (entries) => {
 };
 
 const getMoneyData = async ({ from, to, month }, signal) => {
-  const [entries, monthly] = await Promise.all([
+  const previousMonth = month && formatDateLocal(new Date(Number(month.slice(0, 4)), Number(month.slice(5)) - 2, 1, 12)).slice(0,7);
+  const [entries, monthly, previous] = await Promise.all([
     getMoneyEntries(from, to, signal),
     month ? api.getFinanceSummary(month, signal) : null,
+    previousMonth ? api.getFinanceSummary(previousMonth, signal).catch(() => null) : null,
   ]);
   const { income, expense } = monthly?.data ?? sumMoneyEntries(entries);
-  return { entries, income, expense, profit: (Math.round(income * 100) - Math.round(expense * 100)) / 100 };
+  return { entries, income, expense, previousIncome: previous?.data?.income,
+    previousLabel: previousMonth && UK_MONTHS_NOMINATIVE[Number(previousMonth.slice(5)) - 1], profit: (Math.round(income * 100) - Math.round(expense * 100)) / 100 };
 };
 
 const getMoneyEntryText = (entry, eventTitles) => {
@@ -10547,7 +10513,7 @@ const getMoneyEntryText = (entry, eventTitles) => {
   return entry.counterparty ? [entry.counterparty, event || entry.comment] : [event || entry.comment || category];
 };
 
-const MoneyBook = ({ direction, entries, total, eventTitles, onEdit, onSync, syncing, loading }) => {
+const MoneyBook = ({ direction, entries, eventTitles, onEdit, onSync, syncing, loading }) => {
   const [sort, setSort] = useState({ key: "date", date: 0, amount: 0 });
   const sorted = useMemo(() => entries.filter(entry => entry.direction === direction).sort((a, b) => {
     const difference = sort.key === "date" ? b.date.localeCompare(a.date) : b.amount - a.amount;
@@ -10559,47 +10525,34 @@ const MoneyBook = ({ direction, entries, total, eventTitles, onEdit, onSync, syn
   }));
 
   return (
-    <section className={`book book-${direction}`} aria-label={direction === "in" ? "доходи" : "витрати"}>
-      <div className="book-head">
-        <h2>{direction === "in" ? "доходи" : "витрати"}</h2>
-        <span className="total">{formatMoney(total)}</span>
+    <section className={`book book-${direction}`} aria-label={direction === "in" ? "дохід" : "витрати"}>
+      <div className="sec">
+        <h2>{direction === "in" ? "дохід" : "витрати"}</h2><span className="sp" />
+        <div className="sort">
+          {Object.entries(MONEY_SORT_LABELS).map(([key, labels]) => (
+            <button type="button" key={key} aria-pressed={sort.key === key} onClick={() => setSortKey(key)}>
+              {labels[sort[key]]}
+            </button>
+          ))}
+        </div>
       </div>
-      <div className="sortbar">
-        <span>спершу</span>
-        {Object.entries(MONEY_SORT_LABELS).map(([key, labels]) => (
-          <button type="button" key={key} aria-pressed={sort.key === key} onClick={() => setSortKey(key)}>
-            {labels[sort[key]]}
-          </button>
-        ))}
+      <div className="list">
+        {sorted.map(entry => {
+          const [title, detail] = getMoneyEntryText(entry, eventTitles);
+          const description = [detail, entry.status === "pending" ? "очікує підтвердження" : ""].filter(Boolean).join(" · ");
+          const content = <>{title}{description && <i> · {description}</i>}</>;
+          return <div className="row" key={entry.id}>
+            <time className="d" dateTime={entry.date}>{entry.date.slice(5).split("-").reverse().join(".")}</time>
+            {entry.source === "altegio" ? <span className="w">{content}</span> :
+              <button type="button" className="w" onClick={() => onEdit(entry)}>{content}</button>}
+            <span className={`a n ${direction}`}>{formatMoney(entry.amount)}</span>
+          </div>;
+        })}
+        {!sorted.length && <p className="row foot">{loading ? "завантажую…" : "за цей період записів немає"}</p>}
       </div>
-      {sorted.length ? (
-        <table aria-label={direction === "in" ? "операції доходів" : "операції витрат"}>
-          <tbody>
-            {sorted.map(entry => {
-              const [title, detail] = getMoneyEntryText(entry, eventTitles);
-              const description = [detail, entry.status === "pending" ? "очікує підтвердження" : ""].filter(Boolean).join(" · ");
-              const label = description ? `${title} · ${description}` : title;
-              const content = <>{title}{description && <> <em>· {description}</em></>}</>;
-              return (
-                <tr key={entry.id}>
-                  <td className="c-date"><time dateTime={entry.date}>{entry.date.slice(5).split("-").reverse().join(".")}</time></td>
-                  <td className="what">
-                    {entry.source === "altegio" ? <span title={label}>{content}</span> : (
-                      <button type="button" className="entry" title={label} onClick={() => onEdit(entry)}>
-                        {content}
-                      </button>
-                    )}
-                  </td>
-                  <td className="c-sum">{formatMoney(entry.amount)}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      ) : <p className="book-note" role={loading ? "status" : undefined}>{loading ? "завантажую…" : "за цей період записів немає"}</p>}
       {direction === "in"
-        ? <button type="button" className="book-note" aria-label="оновити оплати з Altegio" onClick={onSync} disabled={syncing}>{syncing ? "оновлюю оплати…" : "оплати через Altegio підтягуються самі"}</button>
-        : <p className="book-note">вносяться голосом або кнопкою «витратили»</p>}
+        ? <button type="button" className="foot" aria-label="оновити оплати з Altegio" onClick={onSync} disabled={syncing}>{syncing ? "оновлюю оплати…" : "оплати через Altegio підтягуються самі"}</button>
+        : <p className="foot">вносяться голосом або кнопкою «витратили»</p>}
     </section>
   );
 };
@@ -10682,6 +10635,9 @@ function suggestReceiptCategory(text, direction) {
 const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
   const [direction, setDirection] = useState(initialDirection);
   const [text, setText] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const [limit, setLimit] = useState(4);
+  const tagMeasure = useRef(null);
   const [category, setCategory] = useState(null);
   const [date, setDate] = useState(moneyToday);
   const [dateChoice, setDateChoice] = useState("default");
@@ -10710,6 +10666,30 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
 
   const tags = MONEY_CATEGORIES[direction];
   const selectedCategory = category ?? matchMoneyCategory(text, tags);
+
+  useEffect(() => {
+    const row = tagMeasure.current;
+    const measure = () => {
+      const widths = Array.from(row.children, el => el.getBoundingClientRect().width);
+      let count = Math.min(4, tags.length);
+      while (count > 1) {
+        const displayed = widths.slice(0, count);
+        const index = tags.indexOf(selectedCategory);
+        if (index >= count) displayed[count - 1] = widths[index];
+        const width = displayed.reduce((sum, size) => sum + size, 0) + (count - 1) * 4;
+        if (width + (count < tags.length ? 44 : 0) <= row.clientWidth) break;
+        count--;
+      }
+      setLimit(count);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    Array.from(row.children).forEach(el => observer.observe(el));
+    measure();
+    return () => observer.disconnect();
+  }, [tags, selectedCategory]);
+  const visibleTags = expanded ? tags : tags.slice(0, limit);
+  if (!expanded && selectedCategory && !visibleTags.includes(selectedCategory)) visibleTags[visibleTags.length - 1] = selectedCategory;
 
   const close = () => { if (!saveInProgress.current) onClose(); };
 
@@ -10808,16 +10788,16 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
       onClick={event => { if (event.target === event.currentTarget) close(); }}>
       <form className="modal" onSubmit={save} aria-busy={saving}>
         <div className="grab" aria-hidden="true" />
-        <div className="modal-top">
-          <div className="switch" aria-label="напрямок">
+        <div className="modal-top mtop">
+          <div className="switch seg" aria-label="напрямок">
             {Object.entries(MONEY_DIRECTIONS).map(([value, label]) => (
               <button type="button" key={value} aria-pressed={direction === value} disabled={saving || reading}
-                onClick={() => { setDirection(value); setCategory(receiptMode ? suggestReceiptCategory(text, value) : null); setError(""); }}>{label}</button>
+                onClick={() => { setExpanded(false); setDirection(value); setCategory(receiptMode ? suggestReceiptCategory(text, value) : null); setError(""); }}>{label}</button>
             ))}
           </div>
-          <button className="x" type="button" aria-label="закрити" onClick={close} disabled={saving}>✕</button>
+          <button className="x ml" type="button" aria-label="закрити" onClick={close} disabled={saving}>✕</button>
         </div>
-        <div className="composer">
+        <div className="composer field">
           {receiptMode && <label className="receipt-total">сума чека, ₴
             <input aria-label="сума чека" inputMode="decimal" value={receiptAmount} required
               disabled={saving || reading} onChange={event => setReceiptAmount(event.target.value)} />
@@ -10837,10 +10817,12 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
                   setDate(formatDateLocal(shiftMoneyDay(moneyLocalDate(moneyToday()), -1)));
                   setDateChoice("yesterday");
                 }}>вчора</button>
+              <button type="button" aria-pressed={dateChoice !== "yesterday"} disabled={saving}
+                onClick={() => { setDate(moneyToday()); setDateChoice("default"); }}>
+                {dateChoice === "calendar" && date !== moneyToday() ? moneyDateLabel(moneyLocalDate(date)) : "сьогодні"}
+              </button>
               <span className="datewrap">
-                <span className="ctl" data-selected={dateChoice !== "yesterday"}>
-                  <MoneyIcon name="date" />{moneyDateLabel(moneyLocalDate(date))}
-                </span>
+                <span className="cal" aria-hidden="true"><MoneyIcon name="date" /></span>
                 <input type="date" aria-label="обрати дату" value={date} disabled={saving}
                   onClick={event => {
                     if (typeof event.currentTarget.showPicker === "function") {
@@ -10863,21 +10845,25 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
               onClick={() => fileInput.current.click()}><Paperclip size={19} /></button>
           </div>
         </div>
-        <div className="tags-row">
-          <span className="cap">категорія</span>
-          <div className="tags">
-            {tags.map(tag => (
+        <div className="tag-sizing" aria-hidden="true"><div className="tags" ref={tagMeasure}>
+          {tags.map(tag => <button key={tag} type="button" tabIndex={-1} disabled>{tag}</button>)}
+        </div></div>
+        <div className={`tags ${expanded ? "open" : ""}`} aria-label="категорії">
+            {visibleTags.map(tag => (
               <button type="button" key={tag} aria-pressed={selectedCategory === tag} disabled={saving || reading}
                 onClick={() => { setCategory(tag); setError(""); }}>{tag}</button>
             ))}
-          </div>
+            {tags.length > limit && <button className="ico" type="button" aria-expanded={expanded}
+              aria-label={expanded ? "згорнути категорії" : "усі категорії"} onClick={() => setExpanded(value => !value)}>
+              <ChevronDown size={16} style={{transform: expanded ? "rotate(180deg)" : undefined}} />
+            </button>}
         </div>
         {(reading || receiptMode) && <p className="receipt-status" role="status">
           {reading ? "читаю чек…" : "перевір суму, позиції та категорію перед збереженням"}
         </p>}
         {error && <p role="alert" className="form-error">{error}</p>}
-            <button type="submit" className="send" data-testid="money-save-btn" disabled={saving || reading || (receiptMode ? !receiptAmount.trim() : !text.trim())}>
-              {saving ? "зберігаю…" : "зберегти"}<MoneyIcon name="save" />
+            <button type="submit" className="send save" data-testid="money-save-btn" disabled={saving || reading || (receiptMode ? !receiptAmount.trim() : !text.trim())}>
+              {saving ? "зберігаю…" : "зберегти"}
             </button>
       </form>
     </dialog>
@@ -10976,13 +10962,77 @@ const MoneyEntryEditor = ({ entry, events, onClose, onSaved }) => {
   );
 };
 
+function MoneyPeriodPicker({ period, range, options, onScale, onChoose, onShift }) {
+  const [menu, setMenu] = useState(null);
+  const [profits, setProfits] = useState({});
+  const picker = useRef(null);
+  const trigger = useRef(null);
+  useEffect(() => {
+    if (!menu) return;
+    const outside = event => { if (!picker.current?.contains(event.target)) setMenu(null); };
+    const escape = event => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setMenu(null);
+      trigger.current?.focus();
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [menu]);
+  useEffect(() => {
+    if (menu !== "period") return;
+    const controller = new AbortController();
+    setProfits({});
+    Promise.all(options.map(async ({ from, to, month }) => {
+      try {
+        const totals = month ? (await api.getFinanceSummary(month, controller.signal)).data
+          : sumMoneyEntries(await getMoneyEntries(from, to, controller.signal));
+        return [from, totals.income - totals.expense];
+      } catch { return [from, null]; }
+    })).then(rows => { if (!controller.signal.aborted) setProfits(Object.fromEntries(rows)); });
+    return () => controller.abort();
+  }, [menu, options]);
+  const dropdown = (key, label, description, values, active, choose) => (
+    <div className="drop">
+      <button type="button" className="chip" aria-label={description} aria-expanded={menu === key}
+        onClick={event => { trigger.current = event.currentTarget; setMenu(menu === key ? null : key); }}>
+        {label}<ChevronDown size={12} />
+      </button>
+      {menu === key && <div className="menu">
+        {values.map(([id, title]) => <button type="button" key={id} aria-pressed={id === active}
+          onClick={() => { choose(id); setMenu(null); trigger.current?.focus(); }}>
+          <span className="nm">{title}</span>
+          {key === "period" && <span className={`pr ${profits[id] < 0 ? "minus" : ""}`}>{formatMoney(profits[id])}</span>}
+        </button>)}
+      </div>}
+    </div>
+  );
+  return <div className="pick" ref={picker}>
+    {dropdown("scale", MONEY_PERIODS[period], "масштаб періоду", Object.entries(MONEY_PERIODS), period, onScale)}
+    {period !== "all" && <>
+      <button className="arw" aria-label="попередній період" onClick={() => { setMenu(null); onShift(-1); }}>‹</button>
+      {dropdown("period", range.title, "обраний період", options.map(option => [option.from, option.title]), range.from, onChoose)}
+      <button className="arw" aria-label="наступний період" disabled={range.from >= options[0].from}
+        onClick={() => { setMenu(null); onShift(1); }}>›</button>
+    </>}
+  </div>;
+}
+
+const offsetMoneyAnchor = (period, date, steps) => period === "week" ? shiftMoneyDay(date, steps * 7)
+  : new Date(date.getFullYear(), date.getMonth() + steps * ({ quarter: 3, year: 12 }[period] || 1), 1, 12);
+
 const MoneyContent = ({ onClose }) => {
   const { events } = useApp();
   const [period, setPeriod] = useState("month");
   const [anchor, setAnchor] = useState(() => moneyLocalDate(moneyToday()));
   const [version, setVersion] = useState(0);
   const [result, setResult] = useState(null);
-  const [activeDirection, setActiveDirection] = useState("out");
+
   const [composer, setComposer] = useState(null);
   const [editing, setEditing] = useState(null);
   const [syncing, setSyncing] = useState(false);
@@ -11017,10 +11067,16 @@ const MoneyContent = ({ onClose }) => {
   }, [composer, editing, onClose]);
 
   const refresh = () => setVersion(value => value + 1);
-  const shift = (step) => setAnchor(date => {
-    if (period === "week") return shiftMoneyDay(date, step * 7);
-    return new Date(date.getFullYear(), date.getMonth() + step * (period === "quarter" ? 3 : 1), 1, 12);
-  });
+  const todayKey = moneyToday();
+  const today = moneyLocalDate(todayKey);
+  const options = useMemo(() => {
+    const choices = Array.from({ length: 8 }, (_, index) =>
+      getMoneyPeriod(period, offsetMoneyAnchor(period, moneyLocalDate(todayKey), -index)));
+    if (range.from && !choices.some(choice => choice.from === range.from)) choices.push(range);
+    return choices;
+  }, [period, range, todayKey]);
+  const leadingExpense = entries.filter(entry => entry.direction === "out" && entry.status === "confirmed")
+    .reduce((largest, entry) => !largest || entry.amount > largest.amount ? entry : largest, null);
   const onSaved = (entry) => {
     setComposer(null);
     setEditing(null);
@@ -11045,69 +11101,47 @@ const MoneyContent = ({ onClose }) => {
   return (
     <div className="money-screen" data-testid="money-screen">
       <style>{MONEY_STYLES}</style>
-      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;600;700&family=Geist+Mono:wght@400;500&display=swap" />
-      <div className="money-layout">
-        <header className="site-header">
-          <Link className="brand" to="/">sensa<span>.garden</span></Link>
-          <div className="period">
-            <span>{range.label}</span>
-            <div className="seg" aria-label="період">
-              {Object.entries(MONEY_PERIODS).map(([value, label]) => (
-                <button type="button" key={value} aria-pressed={period === value} onClick={() => setPeriod(value)}>{label}</button>
-              ))}
-            </div>
-          </div>
-        </header>
-        <nav className="admin-sections" aria-label="розділи">
-          <Link to="/">сенса</Link>
-          <span aria-disabled="true">сенсай</span>
-          <span aria-disabled="true">гарден</span>
-          <Link to="/money" aria-current="page">гроші</Link>
-          <span aria-disabled="true">люди</span>
-        </nav>
-
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" />
+      <div className="page">
         <main aria-busy={loading}>
-          <section className="list-surface" aria-labelledby="money-title">
-            <div className="list-heading">
-              <h1 id="money-title">гроші
-                {period !== "all" && (
-                  <span className="month">
-                    <button type="button" aria-label="попередній період" onClick={() => shift(-1)}>‹</button>
-                    {range.title}
-                    <button type="button" aria-label="наступний період" onClick={() => shift(1)}>›</button>
-                  </span>
-                )}
-              </h1>
-              <div className="acts">
-                {Object.entries(MONEY_DIRECTIONS).map(([direction, label]) => (
-                  <button type="button" key={direction} className={`act act-${direction}`} aria-haspopup="dialog"
-                    data-active={activeDirection === direction}
-                    onClick={() => { setActiveDirection(direction); setComposer(direction); }}>{label}</button>
-                ))}
-              </div>
+          <header className="top">
+            <div className="head">
+              <div><div className="date">{today.toLocaleDateString("uk-UA", {weekday:"long", day:"numeric", month:"long"})}</div>
+                <h1>гроші</h1></div>
+              <MoneyPeriodPicker period={period} range={range} options={options}
+                onScale={value => { setPeriod(value); setAnchor(today); }}
+                onChoose={value => setAnchor(moneyLocalDate(value))}
+                onShift={steps => setAnchor(offsetMoneyAnchor(period, anchor, steps))} />
             </div>
-            <dl className="score-strip">
-              {[
-                ["дохід", current?.income],
-                ["витрати", current?.expense, "v-out"],
-                ["прибуток", current?.profit, "v-profit"],
-              ].map(([label, value, color]) => (
-                <div key={label}><dt>{label}</dt><dd className={color}>{formatMoney(value)}</dd></div>
-              ))}
-            </dl>
-          </section>
+            <div className="acts">
+              {Object.entries(MONEY_DIRECTIONS).map(([direction,label]) =>
+                <button type="button" key={direction} className={`btn act-${direction} ${direction === "out" ? "btn-lime" : "btn-soft"}`}
+                  aria-haspopup="dialog" onClick={() => setComposer(direction)}>{label}</button>)}
+            </div>
+          </header>
+          <dl className="score-strip totals">
+            {[
+              ["дохід", current?.income, "", current?.previousIncome != null && `${current.previousLabel}: ${formatMoney(current.previousIncome)}`],
+              ["витрати", current?.expense, "out", leadingExpense && `з них ${formatMoney(leadingExpense.amount)} ${leadingExpense.category}`],
+              ["прибуток", current?.profit, "hero", current?.income > 0 && `${Math.round(current.profit / current.income * 100)}% від доходу`],
+            ].map(([label, value, color, note]) => (
+              <div className={`tot ${color}`} key={label}><dt className="lb">{label}</dt><dd className={`v n ${color}`}>{formatMoney(value)}</dd>
+                {note && <div className="sub">{note}</div>}</div>
+            ))}
+          </dl>
           {current?.error && <p role="alert" className="load-error">{current.error} <button type="button" onClick={refresh}>спробувати ще раз</button></p>}
 
           <div className="books">
-            <MoneyBook direction="in" entries={entries} eventTitles={eventTitles} total={current?.income}
+            <MoneyBook direction="in" entries={entries} eventTitles={eventTitles}
               onEdit={setEditing} onSync={sync} syncing={syncing} loading={loading} />
-            <MoneyBook direction="out" entries={entries} eventTitles={eventTitles} total={current?.expense}
+            <MoneyBook direction="out" entries={entries} eventTitles={eventTitles}
               onEdit={setEditing} loading={loading} />
           </div>
         </main>
 
-        <footer>
-          приватний перегляд{current?.updatedAt && <> · дані оновлено {MONEY_UPDATE_FORMAT.format(current.updatedAt)}</>}
+        <footer className="foot screen-nav">
+          <Link to="/">до головної</Link><span>приватний перегляд{current?.updatedAt && <> · дані оновлено {MONEY_UPDATE_FORMAT.format(current.updatedAt)}</>}
+          </span>
         </footer>
       </div>
       {composer && <MoneyComposer initialDirection={composer}
