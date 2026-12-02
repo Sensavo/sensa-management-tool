@@ -11249,12 +11249,12 @@ const MoneyContent = ({ onClose }) => {
             </div>
           </header>
           {isPhone ? <div className="mobile-profit">
-            <span>прибуток</span><strong>{formatMoney(current?.profit)} <small>₴</small></strong>
+            <span>чистий рух коштів</span><strong>{formatMoney(current?.profit)} <small>₴</small></strong>
           </div> : <dl className="score-strip totals">
             {[
-              ["дохід", current?.income, "", current?.previousIncome != null && `${current.previousLabel}: ${formatMoney(current.previousIncome)}`],
+              ["надходження", current?.income, "", current?.previousIncome != null && `${current.previousLabel}: ${formatMoney(current.previousIncome)}`],
               ["витрати", current?.expense, "out", leadingExpense && `з них ${formatMoney(leadingExpense.amount)} ${leadingExpense.category}`],
-              ["прибуток", current?.profit, "hero", current?.income > 0 && `${Math.round(current.profit / current.income * 100)}% від доходу`],
+              ["чистий рух коштів", current?.profit, "hero", current?.income > 0 && `${Math.round(current.profit / current.income * 100)}% від надходжень`],
             ].map(([label, value, color, note]) => (
               <div className={`tot ${color}`} key={label}><dt className="lb">{label}</dt><dd className={`v n ${color}`}>{formatMoney(value)}</dd>
                 {note && <div className="sub">{note}</div>}</div>
