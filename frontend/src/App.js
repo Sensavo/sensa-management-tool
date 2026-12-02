@@ -10410,45 +10410,45 @@ const MONEY_STYLES = `
 }
 .money-screen .ledger-switch{display:none}
 @media(max-width:760px){
- .money-screen.mobile-review .page{max-width:520px;padding:20px 16px calc(86px + env(safe-area-inset-bottom))}
- .money-screen.mobile-review .top{margin-bottom:16px}
- .money-screen.mobile-review .head{width:100%;justify-content:space-between;align-items:center;flex-wrap:nowrap;gap:8px}
- .money-screen.mobile-review .head .date{display:none}
- .money-screen.mobile-review .chip{min-height:44px;height:auto;line-height:1.2;padding:8px 14px}
- .money-screen.mobile-review .mobile-period .menu{left:auto;right:0;width:min(265px,calc(100vw - 40px));max-height:65dvh}
- .money-screen.mobile-review .scale-label input{width:8.5em;max-width:60%;min-height:44px;background:var(--inner);color:var(--sand)}
- .money-screen.mobile-review .scale-label{padding:0 10px 6px;display:flex;align-items:center;justify-content:space-between;color:var(--muted)}
- .money-screen.mobile-review select{background:var(--inner);color:var(--sand);min-height:44px;padding:0 6px;font:inherit}
- .money-screen.mobile-review .acts{position:fixed;inset:auto 0 0;z-index:5;background:var(--coal);padding:8px 16px max(12px,env(safe-area-inset-bottom));justify-content:center}
- .money-screen.mobile-review .mobile-add{width:min(488px,100%);display:flex;align-items:center;justify-content:center;gap:8px}
- .money-screen.mobile-review .mobile-profit{padding:16px 18px 14px;background:var(--inner);border-radius:24px 24px 0 0}
- .money-screen.mobile-review .mobile-profit>span{color:var(--muted);font-size:14px}
- .money-screen.mobile-review .mobile-profit strong{display:block;font-size:clamp(30px,8vw,42px);line-height:1.15;letter-spacing:-.04em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
- .money-screen.mobile-review .mobile-profit small{color:var(--muted);font-size:.6em}
- .money-screen.mobile-review .ledger-switch{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:0 6px 6px;
+ .money-screen.money-phone .page{max-width:520px;padding:20px 16px calc(86px + env(safe-area-inset-bottom))}
+ .money-screen.money-phone .top{margin-bottom:16px}
+ .money-screen.money-phone .head{width:100%;justify-content:space-between;align-items:center;flex-wrap:nowrap;gap:8px}
+ .money-screen.money-phone .head .date{display:none}
+ .money-screen.money-phone .chip{min-height:44px;height:auto;line-height:1.2;padding:8px 14px}
+ .money-screen.money-phone .mobile-period .menu{left:auto;right:0;width:min(265px,calc(100vw - 40px));max-height:65dvh}
+ .money-screen.money-phone .scale-label input{width:8.5em;max-width:60%;min-height:44px;background:var(--inner);color:var(--sand)}
+ .money-screen.money-phone .scale-label{padding:0 10px 6px;display:flex;align-items:center;justify-content:space-between;color:var(--muted)}
+ .money-screen.money-phone select{background:var(--inner);color:var(--sand);min-height:44px;padding:0 6px;font:inherit}
+ .money-screen.money-phone .acts{position:fixed;inset:auto 0 0;z-index:5;background:var(--coal);padding:8px 16px max(12px,env(safe-area-inset-bottom));justify-content:center}
+ .money-screen.money-phone .mobile-add{width:min(488px,100%);display:flex;align-items:center;justify-content:center;gap:8px}
+ .money-screen.money-phone .mobile-profit{padding:16px 18px 14px;background:var(--inner);border-radius:24px 24px 0 0}
+ .money-screen.money-phone .mobile-profit>span{color:var(--muted);font-size:14px}
+ .money-screen.money-phone .mobile-profit strong{display:block;font-size:clamp(30px,8vw,42px);line-height:1.15;letter-spacing:-.04em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+ .money-screen.money-phone .mobile-profit small{color:var(--muted);font-size:.6em}
+ .money-screen.money-phone .ledger-switch{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:0 6px 6px;
    background:var(--inner);border-radius:0 0 24px 24px}
- .money-screen.mobile-review .ledger-switch button{min-width:0;padding:10px 12px;text-align:left;border-radius:16px;background:var(--soft);color:var(--sand)}
- .money-screen.mobile-review .ledger-switch button span{display:block;font-size:13px}
- .money-screen.mobile-review .ledger-switch button strong{font-size:17px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
- .money-screen.mobile-review .ledger-switch button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
- .money-screen.mobile-review .mobile-book-head{display:flex;align-items:center;justify-content:space-between;margin:16px 2px 6px;min-height:32px}
- .money-screen.mobile-review .mobile-book-head h2{font-size:18px}
- .money-screen.mobile-review .mobile-book-head select{background:transparent;color:var(--muted);font-size:14px}
- .money-screen.mobile-review .books[data-direction=in] .book-out,
- .money-screen.mobile-review .books[data-direction=out] .book-in{display:none}
- .money-screen.mobile-review .sec{padding:4px 0;justify-content:flex-end}
- .money-screen.mobile-review .sec h2,.money-screen.mobile-review .sec .sp{display:none}
- .money-screen.mobile-review .sort button{height:44px}
- .money-screen.mobile-review .list{padding:0 14px;border-radius:22px}
- .money-screen.mobile-review .row{gap:10px}
- .money-screen.mobile-review .row .w{white-space:normal;overflow-wrap:anywhere;line-height:1.3}
- .money-screen.mobile-review .row .w i{display:block;font-size:14px}
- .money-screen.mobile-review .row .d{width:36px;flex-shrink:0}
- .money-screen.mobile-review .modal .x{position:static;width:44px;height:44px;clip-path:none;margin-left:6px}
- .money-screen.mobile-review .modal{max-height:92dvh}
- .money-screen.mobile-review .receipt-clip,.money-screen.mobile-review .datewrap .cal{width:44px;height:44px}
- .money-screen.mobile-review .dates button{height:44px}
- .money-screen.mobile-review .receipt-total input{font-size:18px}
+ .money-screen.money-phone .ledger-switch button{min-width:0;padding:10px 12px;text-align:left;border-radius:16px;background:var(--soft);color:var(--sand)}
+ .money-screen.money-phone .ledger-switch button span{display:block;font-size:13px}
+ .money-screen.money-phone .ledger-switch button strong{font-size:17px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+ .money-screen.money-phone .ledger-switch button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
+ .money-screen.money-phone .mobile-book-head{display:flex;align-items:center;justify-content:space-between;margin:16px 2px 6px;min-height:32px}
+ .money-screen.money-phone .mobile-book-head h2{font-size:18px}
+ .money-screen.money-phone .mobile-book-head select{background:transparent;color:var(--muted);font-size:14px}
+ .money-screen.money-phone .books[data-direction=in] .book-out,
+ .money-screen.money-phone .books[data-direction=out] .book-in{display:none}
+ .money-screen.money-phone .sec{padding:4px 0;justify-content:flex-end}
+ .money-screen.money-phone .sec h2,.money-screen.money-phone .sec .sp{display:none}
+ .money-screen.money-phone .sort button{height:44px}
+ .money-screen.money-phone .list{padding:0 14px;border-radius:22px}
+ .money-screen.money-phone .row{gap:10px}
+ .money-screen.money-phone .row .w{white-space:normal;overflow-wrap:anywhere;line-height:1.3}
+ .money-screen.money-phone .row .w i{display:block;font-size:14px}
+ .money-screen.money-phone .row .d{width:36px;flex-shrink:0}
+ .money-screen.money-phone .modal .x{position:static;width:44px;height:44px;clip-path:none;margin-left:6px}
+ .money-screen.money-phone .modal{max-height:92dvh}
+ .money-screen.money-phone .receipt-clip,.money-screen.money-phone .datewrap .cal{width:44px;height:44px}
+ .money-screen.money-phone .dates button{height:44px}
+ .money-screen.money-phone .receipt-total input{font-size:18px}
  .money-screen .phone-entry{overscroll-behavior:contain;scroll-padding:12px}
  .money-screen .phone-entry .mtop{margin-bottom:14px}
  .money-screen .phone-entry .entry-amount-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 14px 12px;background:var(--soft);border-radius:20px}
@@ -10464,7 +10464,7 @@ const MONEY_STYLES = `
  .money-screen .phone-entry .entry-details label{min-width:0}
  .money-screen .phone-entry .entry-details :is(input,select){display:block;border:0;border-radius:12px;background:var(--soft);color:var(--sand);width:100%;min-width:0;min-height:44px;margin:4px 0 0;padding:0 8px;font:500 16px Geist,Arial,sans-serif}
  .money-screen .phone-entry .save:disabled{background:var(--soft-2);color:var(--muted)}
- .money-screen.mobile-review .foot.screen-nav{flex-wrap:wrap}
+ .money-screen.money-phone .foot.screen-nav{flex-wrap:wrap}
 }
 
 `;
@@ -11159,7 +11159,6 @@ const MoneyContent = ({ onClose }) => {
   const [result, setResult] = useState(null);
 
   const isPhone = useIsMobileLayout(761);
-  const mobileReview = new URLSearchParams(useLocation().search).get("mobile") === "1" && isPhone;
   const [ledger, setLedger] = useState("in");
   const [composer, setComposer] = useState(null);
   const [editing, setEditing] = useState(null);
@@ -11228,7 +11227,7 @@ const MoneyContent = ({ onClose }) => {
   };
 
   return (
-    <div className={`money-screen${mobileReview ? " mobile-review" : ""}`} data-testid="money-screen">
+    <div className={`money-screen${isPhone ? " money-phone" : ""}`} data-testid="money-screen">
       <style>{MONEY_STYLES}</style>
       <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" />
       <div className="page">
@@ -11237,19 +11236,19 @@ const MoneyContent = ({ onClose }) => {
             <div className="head">
               <div><div className="date">{today.toLocaleDateString("uk-UA", {weekday:"long", day:"numeric", month:"long"})}</div>
                 <h1>гроші</h1></div>
-              <MoneyPeriodPicker compact={mobileReview} period={period} range={range} options={options}
+              <MoneyPeriodPicker compact={isPhone} period={period} range={range} options={options}
                 onScale={value => { setPeriod(value); setAnchor(today); }}
                 onChoose={value => setAnchor(moneyLocalDate(value))}
                 onShift={steps => setAnchor(offsetMoneyAnchor(period, anchor, steps))} />
             </div>
             <div className="acts">
-              {mobileReview ? <button type="button" className="btn btn-lime mobile-add" aria-haspopup="dialog"
+              {isPhone ? <button type="button" className="btn btn-lime mobile-add" aria-haspopup="dialog"
                 onClick={() => setComposer(ledger)}><Plus size={18} />додати запис</button> : Object.entries(MONEY_DIRECTIONS).map(([direction,label]) =>
                 <button type="button" key={direction} className={`btn act-${direction} ${direction === "out" ? "btn-lime" : "btn-soft"}`}
                   aria-haspopup="dialog" onClick={() => setComposer(direction)}>{label}</button>)}
             </div>
           </header>
-          {mobileReview ? <div className="mobile-profit">
+          {isPhone ? <div className="mobile-profit">
             <span>прибуток</span><strong>{formatMoney(current?.profit)} <small>₴</small></strong>
           </div> : <dl className="score-strip totals">
             {[
@@ -11263,7 +11262,7 @@ const MoneyContent = ({ onClose }) => {
           </dl>}
           {current?.error && <p role="alert" className="load-error">{current.error} <button type="button" onClick={refresh}>спробувати ще раз</button></p>}
 
-          {mobileReview && <div className="ledger-switch" role="group" aria-label="операції">
+          {isPhone && <div className="ledger-switch" role="group" aria-label="операції">
             {Object.entries({in:"надходження", out:"витрати"}).map(([direction,label]) =>
               <button type="button" key={direction} aria-pressed={ledger === direction}
                 onClick={() => setLedger(direction)}>
@@ -11271,9 +11270,9 @@ const MoneyContent = ({ onClose }) => {
               </button>)}
           </div>}
           {(!current?.error || current.entries) && <div className="books" data-direction={ledger}>
-            <MoneyBook compact={mobileReview} direction="in" entries={entries} eventTitles={eventTitles}
+            <MoneyBook compact={isPhone} direction="in" entries={entries} eventTitles={eventTitles}
               onEdit={setEditing} onSync={sync} syncing={syncing} loading={loading} />
-            <MoneyBook compact={mobileReview} direction="out" entries={entries} eventTitles={eventTitles}
+            <MoneyBook compact={isPhone} direction="out" entries={entries} eventTitles={eventTitles}
               onEdit={setEditing} loading={loading} />
           </div>}
         </main>
@@ -11283,7 +11282,7 @@ const MoneyContent = ({ onClose }) => {
           </span>
         </footer>
       </div>
-      {composer && <MoneyComposer compact={mobileReview} initialDirection={composer}
+      {composer && <MoneyComposer compact={isPhone} initialDirection={composer}
         onClose={() => setComposer(null)} onSaved={onSaved} />}
       {editing && <MoneyEntryEditor entry={editing} events={events.filter(event => !event.cancelled)}
         onClose={() => setEditing(null)} onSaved={onSaved} />}
