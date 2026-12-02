@@ -10408,6 +10408,44 @@ const MONEY_STYLES = `
  .money-screen .modal .x:focus-visible{position:static;width:36px;height:36px;clip-path:none}
  .money-screen .field textarea{min-height:88px;font-size:17px}
 }
+.money-screen .ledger-switch{display:none}
+@media(max-width:760px){
+ .money-screen.mobile-review .page{padding:16px 14px calc(100px + env(safe-area-inset-bottom))}
+ .money-screen.mobile-review .top{margin-bottom:16px}
+ .money-screen.mobile-review .head{width:100%;align-items:flex-start;gap:10px}
+ .money-screen.mobile-review .pick{flex-wrap:wrap;max-width:100%}
+ .money-screen.mobile-review .chip,.money-screen.mobile-review .arw{height:44px}
+ .money-screen.mobile-review .menu{max-width:calc(100vw - 36px)}
+ .money-screen.mobile-review .acts{position:fixed;inset:auto 0 0;z-index:5;background:var(--coal);display:grid;
+   grid-template-columns:1fr 1fr;padding:8px 14px max(12px,env(safe-area-inset-bottom));gap:8px}
+ .money-screen.mobile-review .totals{grid-template-columns:1fr 1fr;gap:5px;margin-bottom:18px}
+ .money-screen.mobile-review .tot{padding:12px 14px;border-radius:18px}
+ .money-screen.mobile-review .tot .lb{margin-bottom:4px}
+ .money-screen.mobile-review .tot .v{font-size:clamp(21px,6vw,30px)}
+ .money-screen.mobile-review .tot.hero{grid-column:1/-1;display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+ .money-screen.mobile-review .tot.hero .lb{margin:0}
+ .money-screen.mobile-review .tot.hero .sub{margin:0}
+ .money-screen.mobile-review .ledger-switch{display:flex;background:var(--inner);padding:4px;border-radius:24px}
+ .money-screen.mobile-review .ledger-switch button{flex:1;min-height:44px;border-radius:22px;font-weight:600;color:var(--muted)}
+ .money-screen.mobile-review .ledger-switch button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
+ .money-screen.mobile-review .books[data-direction=in] .book-out,
+ .money-screen.mobile-review .books[data-direction=out] .book-in{display:none}
+ .money-screen.mobile-review .sec{padding:4px 0;justify-content:flex-end}
+ .money-screen.mobile-review .sec h2,.money-screen.mobile-review .sec .sp{display:none}
+ .money-screen.mobile-review .sort button{height:44px}
+ .money-screen.mobile-review .list{padding:0 14px;border-radius:22px}
+ .money-screen.mobile-review .row{gap:10px}
+ .money-screen.mobile-review .row .w{white-space:normal;overflow-wrap:anywhere;line-height:1.3}
+ .money-screen.mobile-review .row .w i{display:block;font-size:14px}
+ .money-screen.mobile-review .row .d{width:36px;flex-shrink:0}
+ .money-screen.mobile-review .modal .x{position:static;width:44px;height:44px;clip-path:none;margin-left:6px}
+ .money-screen.mobile-review .modal{max-height:92dvh}
+ .money-screen.mobile-review .receipt-clip,.money-screen.mobile-review .datewrap .cal{width:44px;height:44px}
+ .money-screen.mobile-review .dates button{height:44px}
+ .money-screen.mobile-review .receipt-total input{font-size:18px}
+ .money-screen.mobile-review .foot.screen-nav{flex-wrap:wrap}
+}
+
 `;
 
 const MONEY_CATEGORIES = {
@@ -11033,6 +11071,8 @@ const MoneyContent = ({ onClose }) => {
   const [version, setVersion] = useState(0);
   const [result, setResult] = useState(null);
 
+  const mobileReview = new URLSearchParams(useLocation().search).get("mobile") === "1";
+  const [ledger, setLedger] = useState("in");
   const [composer, setComposer] = useState(null);
   const [editing, setEditing] = useState(null);
   const [syncing, setSyncing] = useState(false);
@@ -11078,6 +11118,7 @@ const MoneyContent = ({ onClose }) => {
   const leadingExpense = entries.filter(entry => entry.direction === "out" && entry.status === "confirmed")
     .reduce((largest, entry) => !largest || entry.amount > largest.amount ? entry : largest, null);
   const onSaved = (entry) => {
+    if (entry?.direction) setLedger(entry.direction);
     setComposer(null);
     setEditing(null);
     if (entry && (entry.date < range.from || entry.date > range.to)) setAnchor(moneyLocalDate(entry.date));
@@ -11099,7 +11140,7 @@ const MoneyContent = ({ onClose }) => {
   };
 
   return (
-    <div className="money-screen" data-testid="money-screen">
+    <div className={`money-screen${mobileReview ? " mobile-review" : ""}`} data-testid="money-screen">
       <style>{MONEY_STYLES}</style>
       <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" />
       <div className="page">
@@ -11131,12 +11172,17 @@ const MoneyContent = ({ onClose }) => {
           </dl>
           {current?.error && <p role="alert" className="load-error">{current.error} <button type="button" onClick={refresh}>спробувати ще раз</button></p>}
 
-          <div className="books">
+          {mobileReview && <div className="ledger-switch" role="group" aria-label="операції">
+            {Object.entries({in:"надходження", out:"витрати"}).map(([direction,label]) =>
+              <button type="button" key={direction} aria-pressed={ledger === direction}
+                onClick={() => setLedger(direction)}>{label}</button>)}
+          </div>}
+          {(!current?.error || current.entries) && <div className="books" data-direction={ledger}>
             <MoneyBook direction="in" entries={entries} eventTitles={eventTitles}
               onEdit={setEditing} onSync={sync} syncing={syncing} loading={loading} />
             <MoneyBook direction="out" entries={entries} eventTitles={eventTitles}
               onEdit={setEditing} loading={loading} />
-          </div>
+          </div>}
         </main>
 
         <footer className="foot screen-nav">
