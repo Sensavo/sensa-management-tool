@@ -10,58 +10,57 @@
 :root{
   --coal:#0e0d0b; --inner:#1c1a16; --soft:#302c24; --soft-2:#3d372b;
   --sand:#e6dac4; --muted:#b1a58f; --faint:#90836e;
-  --lime:#d4e040; --clay:#d9925c; --moss:#2f3a22;
+  --lime:#d4e040; --clay:#d9925c;
 }
 *{box-sizing:border-box}
 body{margin:0;background:var(--coal);color:var(--sand);
      font:500 16px/1.37 Geist,Arial,sans-serif;-webkit-font-smoothing:antialiased}
 button{font:inherit;border:0;background:none;color:inherit;cursor:pointer}
 input,textarea{font:inherit}
-h1,h2,p{margin:0}
+h1,h2,h3,p{margin:0}
+svg{display:block}
 .n{font-variant-numeric:tabular-nums;font-weight:700;letter-spacing:-.04em}
-
 .page{max-width:1180px;margin:0 auto;padding:28px 24px 80px}
 
 /* шапка */
 .top{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-bottom:26px}
+.head{display:flex;align-items:flex-end}
 .date{font-size:14px;color:var(--muted);margin-bottom:6px}
 h1{font-size:32px;line-height:38px;letter-spacing:-.035em;font-weight:700}
 .acts{display:flex;gap:8px}
 .btn{height:48px;padding:0 22px;border-radius:24px;font-size:16px;font-weight:600}
 .btn-lime{background:var(--lime);color:var(--coal)}
-.btn-soft{background:var(--inner);color:var(--sand)}
+.btn-soft{background:var(--inner)}
 
 /* період */
-.pick{display:flex;align-items:center;gap:6px;margin-left:18px}
-.pick .chip{height:40px;padding:0 14px;border-radius:20px;background:var(--inner);color:var(--sand);
-  font-size:15px;font-weight:600;display:inline-flex;align-items:center;gap:7px}
-.pick .chip:hover{background:var(--soft)}
-.pick .chip svg{opacity:.6}
-.pick .arw{width:40px;height:40px;border-radius:20px;color:var(--muted);display:grid;place-items:center;font-size:17px}
-.pick .arw:hover{background:var(--inner);color:var(--sand)}
-.pick .arw[disabled]{opacity:.3;pointer-events:none}
+.pick{display:flex;align-items:center;gap:4px;margin:0 0 2px 18px}
+.chip{height:40px;padding:0 14px;border-radius:20px;background:var(--inner);
+  font-size:15px;font-weight:600;display:inline-flex;align-items:center;gap:8px}
+.chip:hover{background:var(--soft)}
+.chip svg{opacity:.55}
+.arw{width:40px;height:40px;border-radius:20px;color:var(--muted);display:grid;place-items:center}
+.arw:hover{background:var(--inner);color:var(--sand)}
+.arw[disabled]{opacity:.28;pointer-events:none}
 .drop{position:relative}
 .menu{position:absolute;top:46px;left:0;z-index:30;background:var(--inner);border-radius:24px;
-  padding:8px;min-width:200px;box-shadow:0 18px 40px -16px #000d}
+  padding:8px;min-width:208px;box-shadow:0 20px 44px -18px #000e}
 .menu[hidden]{display:none}
-.menu button{display:flex;align-items:center;gap:12px;width:100%;height:44px;padding:0 14px;
-  border-radius:16px;font-size:15px;font-weight:600;color:var(--muted);text-align:left}
-.menu button:hover{background:var(--soft);color:var(--sand)}
-.menu button[aria-pressed=true]{background:var(--soft);color:var(--sand)}
-.menu .nm{flex:1}
+.menu button{display:flex;align-items:center;gap:14px;width:100%;height:44px;padding:0 14px;
+  border-radius:16px;font-size:15px;font-weight:600;color:var(--muted)}
+.menu button:hover,.menu button[aria-pressed=true]{background:var(--soft);color:var(--sand)}
+.menu .nm{flex:1;text-align:left}
 .menu .pr{font-variant-numeric:tabular-nums;font-weight:700;letter-spacing:-.03em;color:var(--sand)}
 .menu .pr.minus{color:var(--clay)}
-.menu .pr.zero{color:var(--faint)}
 
 /* числа */
 .totals{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:28px}
 .tot{background:var(--inner);border-radius:32px;padding:22px 24px 24px}
 .tot .lb{font-size:14px;color:var(--muted);margin-bottom:10px}
 .tot .v{font-size:40px;line-height:42px}
-.tot.hero{background:var(--sand);color:var(--coal)}
-.tot.hero .lb{color:rgba(14,13,11,.55)}
 .tot .v.out{color:var(--clay)}
 .tot .sub{font-size:14px;color:var(--faint);margin-top:8px}
+.tot.hero{background:var(--sand);color:var(--coal)}
+.tot.hero .lb{color:rgba(14,13,11,.55)}
 .tot.hero .sub{color:rgba(14,13,11,.5)}
 
 /* колонки */
@@ -77,86 +76,112 @@ h1{font-size:32px;line-height:38px;letter-spacing:-.035em;font-weight:700}
      box-shadow:inset 0 -1px 0 #262219}
 .row:last-child{box-shadow:none}
 .row .d{width:46px;font-size:14px;color:var(--faint);font-variant-numeric:tabular-nums}
-.row .w{flex:1;min-width:0;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .w{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row .w i{font-style:normal;color:var(--muted)}
 .row .a{font-size:17px;white-space:nowrap}
 .row .a.out{color:var(--clay)}
 .foot{padding:14px 6px 0;font-size:14px;color:var(--faint)}
 
-/* попап */
+/* попап запису */
 .scrim{position:fixed;inset:0;background:rgba(5,5,4,.66);display:flex;align-items:center;
        justify-content:center;padding:24px;z-index:40}
 .scrim[hidden]{display:none}
-.modal{width:min(520px,100%);background:var(--inner);border-radius:28px;padding:18px 18px 20px}
+.modal{width:min(540px,100%);background:var(--inner);border-radius:28px;padding:18px}
 .mtop{display:flex;align-items:center;gap:8px;margin-bottom:14px}
 .seg{display:flex;gap:4px;padding:4px;background:var(--soft);border-radius:22px}
 .seg button{height:36px;padding:0 16px;border-radius:18px;font-size:15px;font-weight:600;color:var(--muted)}
 .seg button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
-.mtop .x{margin-left:auto;width:36px;height:36px;border-radius:18px;color:var(--muted);font-size:17px}
-.mtop .x:hover{background:var(--soft)}
+.x{width:36px;height:36px;border-radius:18px;color:var(--muted);display:grid;place-items:center}
+.x:hover{background:var(--soft)}
+.ml{margin-left:auto}
 
-.field{background:var(--soft);border-radius:16px;padding:14px 16px 10px}
+.field{position:relative;background:var(--soft);border-radius:20px;padding:16px 16px 12px}
 .field textarea{display:block;width:100%;background:none;border:0;outline:none;resize:none;
-  color:var(--sand);font:500 17px/1.4 Geist,Arial,sans-serif;min-height:46px;padding:0 0 8px}
+  color:var(--sand);font:500 18px/1.45 Geist,Arial,sans-serif;min-height:104px;
+  padding:0 56px 12px 0}
 .field textarea::placeholder{color:var(--faint)}
-.bar{display:flex;align-items:center;gap:6px}
-.bar button{height:40px;padding:0 14px;border-radius:20px;font-size:14px;font-weight:600;color:var(--muted)}
-.bar button:hover{background:var(--soft-2)}
-.bar button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
-.bar .mic{width:40px;padding:0;display:grid;place-items:center;color:var(--sand)}
-.bar .mic.on{background:var(--clay);color:var(--coal)}
-.bar .sp{flex:1}
+.mic{position:absolute;top:12px;right:12px;width:44px;height:44px;border-radius:22px;
+  background:var(--soft-2);color:var(--sand);display:grid;place-items:center}
+.mic:hover{background:#4a4334}
+.mic.on{background:var(--clay);color:var(--coal)}
+.dates{display:flex;align-items:center;gap:4px}
+.dates button{height:36px;padding:0 13px;border-radius:18px;font-size:14px;font-weight:600;color:var(--muted)}
+.dates button:hover{background:var(--soft-2);color:var(--sand)}
+.dates button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
+.dates .cal{width:36px;padding:0;display:grid;place-items:center}
 .datewrap{position:relative;display:inline-flex}
 .datewrap input{position:absolute;inset:0;opacity:0;cursor:pointer}
 
-.tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:12px}
+/* теги */
+.tags{display:flex;gap:4px;margin-top:12px;align-items:center}
+.tags.open{flex-wrap:wrap}
 .tags button{height:40px;padding:0 15px;border-radius:20px;font-size:15px;font-weight:600;
-  background:var(--soft);color:var(--muted)}
+  background:var(--soft);color:var(--muted);white-space:nowrap;flex:none}
 .tags button:hover{background:var(--soft-2);color:var(--sand)}
 .tags button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
+.tags .ico{width:40px;padding:0;display:grid;place-items:center;color:var(--muted)}
+.tags .star{color:var(--lime);margin-right:-4px}
 .save{width:100%;height:54px;margin-top:14px;border-radius:27px;background:var(--lime);
   color:var(--coal);font-size:16px;font-weight:600}
+
+/* попап тегів */
+.tagedit{width:min(420px,100%);max-height:86vh;overflow:auto;background:var(--inner);border-radius:28px;padding:18px}
+.tagedit h3{font-size:18px;font-weight:600;letter-spacing:-.015em}
+.tagedit .hint{font-size:14px;color:var(--faint);margin:8px 2px 14px;line-height:1.45}
+.tagrow{display:flex;align-items:center;gap:10px;height:52px;padding:0 6px 0 10px;
+  border-radius:16px}
+.tagrow:hover{background:var(--soft)}
+.tagrow .nm{flex:1;font-size:16px}
+.tagrow .st{width:36px;height:36px;border-radius:18px;display:grid;place-items:center;color:var(--faint)}
+.tagrow .st.on{color:var(--lime)}
+.tagrow .st:hover{background:var(--soft-2)}
+.tagrow .del{width:36px;height:36px;border-radius:18px;display:grid;place-items:center;color:var(--faint)}
+.tagrow .del:hover{background:var(--soft-2);color:var(--clay)}
+.addtag{display:flex;gap:8px;margin-top:10px}
+.addtag input{flex:1;height:48px;border:0;border-radius:24px;background:var(--soft);
+  color:var(--sand);padding:0 18px;outline:none;font-size:16px}
+.addtag input::placeholder{color:var(--faint)}
+.addtag button{height:48px;padding:0 20px;border-radius:24px;background:var(--sand);
+  color:var(--coal);font-weight:600}
 
 /* телефон */
 .phones{margin-top:56px;display:flex;gap:36px;align-items:flex-start}
 .phones .legend{max-width:320px;color:var(--muted);font-size:15px;line-height:1.55;padding-top:10px}
 .phones .legend h2{font-size:18px;color:var(--sand);font-weight:600;margin-bottom:10px}
 .phone{flex:none;width:380px;border-radius:40px;background:#000;padding:8px}
-.screen{position:relative;height:620px;border-radius:34px;background:var(--coal);overflow:hidden;
+.screen{position:relative;height:640px;border-radius:34px;background:var(--coal);overflow:hidden;
   display:flex;flex-direction:column;justify-content:flex-end}
 .bg{position:absolute;inset:0;padding:20px 16px;opacity:.4}
 .bg h3{font-size:32px;font-weight:700;letter-spacing:-.035em;margin-bottom:14px}
 .bg .l{display:flex;justify-content:space-between;padding:14px 0;font-size:16px}
-.bg .l b{font-variant-numeric:tabular-nums}
 .sheet{position:relative;background:var(--inner);border-radius:28px 28px 0 0;padding:12px 16px 20px}
 .grab{width:40px;height:4px;border-radius:2px;background:var(--soft-2);margin:0 auto 14px}
 .sheet .seg{width:100%}
 .sheet .seg button{flex:1}
+.sheet .field textarea{min-height:88px;font-size:17px}
 </style>
 </head>
 <body>
 <div class="page">
 
   <div class="top">
-    <div style="display:flex;align-items:flex-end;gap:0">
+    <div class="head">
       <div>
         <div class="date">середа, 2 грудня</div>
         <h1>гроші</h1>
       </div>
       <div class="pick">
         <span class="drop">
-          <button class="chip" id="scale-btn">місяць
-            <svg width="11" height="7" viewBox="0 0 11 7" fill="none"><path d="M1 1l4.5 4.5L10 1"
-              stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </button>
+          <button class="chip" id="scale-btn"><span>місяць</span>
+            <svg width="11" height="7" viewBox="0 0 11 7"><path d="M1 1l4.5 4.5L10 1" stroke="currentColor"
+              stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
           <div class="menu" id="scale-menu" hidden></div>
         </span>
         <button class="arw" id="prev">‹</button>
         <span class="drop">
-          <button class="chip" id="period-btn">грудень
-            <svg width="11" height="7" viewBox="0 0 11 7" fill="none"><path d="M1 1l4.5 4.5L10 1"
-              stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </button>
+          <button class="chip" id="period-btn"><span>грудень</span>
+            <svg width="11" height="7" viewBox="0 0 11 7"><path d="M1 1l4.5 4.5L10 1" stroke="currentColor"
+              stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
           <div class="menu" id="period-menu" hidden></div>
         </span>
         <button class="arw" id="next" disabled>›</button>
@@ -192,7 +217,6 @@ h1{font-size:32px;line-height:38px;letter-spacing:-.035em;font-weight:700}
       </div>
       <div class="foot">оплати з altegio підтягуються самі</div>
     </section>
-
     <section>
       <div class="sec"><h2>витрати</h2><span class="sp"></span>
         <div class="sort"><button aria-pressed="true" data-sort="date">новіші</button><button data-sort="sum">більші</button></div>
@@ -212,8 +236,8 @@ h1{font-size:32px;line-height:38px;letter-spacing:-.035em;font-weight:700}
   <section class="phones">
     <div class="legend">
       <h2>на телефоні</h2>
-      <p>той самий попап шторкою знизу. Поле, під ним голос, «вчора» й дата,
-      далі теги—порядок однаковий на обох екранах.</p>
+      <p>той самий попап шторкою знизу: велике поле, мікрофон угорі справа,
+      дата внизу зліва, теги під полем.</p>
     </div>
     <div class="phone">
       <div class="screen">
@@ -228,20 +252,12 @@ h1{font-size:32px;line-height:38px;letter-spacing:-.035em;font-weight:700}
           <div class="mtop">
             <div class="seg"><button>заробили</button><button aria-pressed="true">витратили</button></div>
           </div>
-          <div class="field">
+          <div class="field" data-entry>
             <textarea placeholder="скажи або напиши">2 400 оренда зали</textarea>
-            <div class="bar">
-              <button class="mic" aria-label="записати голосом"><svg width="15" height="18" viewBox="0 0 15 18" fill="none" aria-hidden="true"><rect x="4.75" y="1" width="5.5" height="9" rx="2.75" fill="currentColor"/><path d="M2 8.4a5.5 5.5 0 0 0 11 0" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/><path d="M7.5 13.9V17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
-              <button>вчора</button>
-              <span class="datewrap"><button aria-pressed="true"><span class="lb">2 грудня</span></button>
-                <input type="date" value="2026-12-02"></span>
-            </div>
+            <button class="mic" aria-label="записати голосом"></button>
+            <div class="dates"></div>
           </div>
-          <div class="tags">
-            <button aria-pressed="true">оренда</button><button>декор</button>
-            <button>їжа та напої</button><button>побутові</button>
-            <button>майстер</button><button>зарплата</button><button>інше</button>
-          </div>
+          <div class="tags"></div>
           <button class="save">зберегти</button>
         </div>
       </div>
@@ -256,163 +272,228 @@ h1{font-size:32px;line-height:38px;letter-spacing:-.035em;font-weight:700}
         <button data-dir="in">заробили</button>
         <button data-dir="out" aria-pressed="true">витратили</button>
       </div>
-      <button class="x" id="close">✕</button>
+      <button class="x ml" id="close">✕</button>
     </div>
-
-    <div class="field">
-      <textarea id="txt" placeholder="скажи або напиши: оренда 2400">2 400 оренда зали на грудень</textarea>
-      <div class="bar">
-        <button class="mic" title="записати голосом"><svg width="15" height="18" viewBox="0 0 15 18" fill="none" aria-hidden="true"><rect x="4.75" y="1" width="5.5" height="9" rx="2.75" fill="currentColor"/><path d="M2 8.4a5.5 5.5 0 0 0 11 0" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/><path d="M7.5 13.9V17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
-        <button data-day="yesterday">вчора</button>
-        <span class="datewrap">
-          <button aria-pressed="true" id="chip"><span class="lb">2 грудня</span></button>
-          <input type="date" value="2026-12-02" aria-label="інша дата">
-        </span>
-        <span class="sp"></span>
-      </div>
+    <div class="field" data-entry>
+      <textarea placeholder="скажи або напиши: оренда 2400">2 400 оренда зали на грудень</textarea>
+      <button class="mic" aria-label="записати голосом"></button>
+      <div class="dates"></div>
     </div>
-
-    <div class="tags">
-      <button aria-pressed="true">оренда</button><button>декор</button>
-      <button>їжа та напої</button><button>побутові</button>
-      <button>майстер</button><button>зарплата</button><button>інше</button>
-    </div>
-
+    <div class="tags"></div>
     <button class="save">зберегти</button>
   </div>
 </div>
 
+<div class="scrim" id="tagscrim" hidden>
+  <div class="tagedit" role="dialog" aria-modal="true" aria-label="теги">
+    <div class="mtop"><h3>теги витрат</h3><button class="x ml" id="tagclose">✕</button></div>
+    <p class="hint">зірочка тримає тег у видимому рядку—він не ховається під «ще».
+    Якщо зірочок більше, ніж вміщує рядок, теги стануть у кілька рядів.</p>
+    <div id="taglist" style="max-height:44vh;overflow:auto"></div>
+    <div class="addtag">
+      <input id="newtag" placeholder="новий тег">
+      <button id="addtag">додати</button>
+    </div>
+  </div>
+</div>
+
 <script>
-const MONTHS=['січня','лютого','березня','квітня','травня','червня','липня','серпня',
-              'вересня','жовтня','листопада','грудня'];
-const scrim=document.getElementById('scrim');
+/* ───── іконки ───── */
+const ICON={
+  mic:'<svg width="16" height="19" viewBox="0 0 16 19" fill="none"><rect x="5" y="1" width="6" height="9.6" rx="3" fill="currentColor"/><path d="M2 9a6 6 0 0 0 12 0" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M8 15v3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+  cal:'<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="1.5" y="3" width="13" height="11.5" rx="3" stroke="currentColor" stroke-width="1.5"/><path d="M1.5 7h13M5 1.4v2.6M11 1.4v2.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+  chev:'<svg width="13" height="8" viewBox="0 0 13 8" fill="none"><path d="M1.5 1.5L6.5 6.5l5-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  gear:'<svg width="17" height="17" viewBox="0 0 17 17" fill="none"><circle cx="8.5" cy="8.5" r="2.6" stroke="currentColor" stroke-width="1.5"/><path d="M8.5 1.2v1.9M8.5 13.9v1.9M1.2 8.5h1.9M13.9 8.5h1.9M3.4 3.4l1.3 1.3M12.3 12.3l1.3 1.3M13.6 3.4l-1.3 1.3M4.7 12.3l-1.3 1.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+  star:'<svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 1.6l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.4 4.2 13.4l.7-4.3-3.1-3 4.3-.6L8 1.6z" fill="currentColor"/></svg>',
+  starOff:'<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 2.4l1.7 3.5 3.8.5-2.7 2.7.6 3.8L8 11.1l-3.4 1.8.6-3.8-2.7-2.7 3.8-.5L8 2.4z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>',
+  trash:'<svg width="15" height="16" viewBox="0 0 15 16" fill="none"><path d="M2.5 4h10M6 2h3M4 4l.6 9.2a1 1 0 0 0 1 .8h3.8a1 1 0 0 0 1-.8L11 4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
+};
+
+/* ───── періоди ───── */
+const MONTHS_FULL=['січень','лютий','березень','квітень','травень','червень',
+  'липень','серпень','вересень','жовтень','листопад','грудень'];
+const MONTHS_GEN=['січня','лютого','березня','квітня','травня','червня','липня','серпня',
+  'вересня','жовтня','листопада','грудня'];
+const SCALES={week:'тиждень',month:'місяць',quarter:'квартал',year:'рік'};
+const DEMO=[6600,18150,1512,-3400,9820,4100,15300,2750];
+const d2=n=>String(n).padStart(2,'0');
+const money=v=>(v<0?'−':'')+Math.abs(v).toLocaleString('uk-UA');
+
+function periods(scale){
+  const now=new Date(), out=[];
+  if(scale==='week'){
+    const mon=new Date(now); mon.setDate(mon.getDate()-((mon.getDay()+6)%7));
+    for(let i=0;i<8;i++){const a=new Date(mon);a.setDate(a.getDate()-i*7);
+      const b=new Date(a);b.setDate(b.getDate()+6);
+      out.push(`${a.getDate()}.${d2(a.getMonth()+1)}—${b.getDate()}.${d2(b.getMonth()+1)}`);}
+  } else if(scale==='month'){
+    for(let i=0;i<8;i++){const a=new Date(now.getFullYear(),now.getMonth()-i,1);
+      out.push(MONTHS_FULL[a.getMonth()]+(a.getFullYear()!==now.getFullYear()?' '+a.getFullYear():''));}
+  } else if(scale==='quarter'){
+    const q=Math.floor(now.getMonth()/3);
+    for(let i=0;i<6;i++){const t=q-i,y=now.getFullYear()+Math.floor(t/4),qq=((t%4)+4)%4;
+      out.push(`${qq+1} квартал`+(y!==now.getFullYear()?' '+y:''));}
+  } else {for(let i=0;i<5;i++)out.push(String(now.getFullYear()-i));}
+  return out;
+}
+let scale='month', index=0, list=periods(scale);
+const $=id=>document.getElementById(id);
+function paintPeriod(){
+  $('period-btn').firstElementChild.textContent=list[index];
+  $('scale-btn').firstElementChild.textContent=SCALES[scale];
+  $('next').disabled=index===0; $('prev').disabled=index>=list.length-1;
+  const pm=$('period-menu'); pm.innerHTML='';
+  list.forEach((label,i)=>{
+    const v=DEMO[i%DEMO.length], b=document.createElement('button');
+    b.setAttribute('aria-pressed',String(i===index));
+    b.innerHTML='<span class="nm"></span><span class="pr'+(v<0?' minus':'')+'"></span>';
+    b.querySelector('.nm').textContent=label;
+    b.querySelector('.pr').textContent=money(v);
+    b.onclick=()=>{index=i;pm.hidden=true;paintPeriod()};
+    pm.appendChild(b);
+  });
+  const sm=$('scale-menu'); sm.innerHTML='';
+  Object.entries(SCALES).forEach(([k,name])=>{
+    const b=document.createElement('button');
+    b.innerHTML='<span class="nm"></span>'; b.querySelector('.nm').textContent=name;
+    b.setAttribute('aria-pressed',String(k===scale));
+    b.onclick=()=>{scale=k;list=periods(k);index=0;sm.hidden=true;paintPeriod()};
+    sm.appendChild(b);
+  });
+}
+$('scale-btn').onclick=e=>{e.stopPropagation();$('period-menu').hidden=true;$('scale-menu').hidden=!$('scale-menu').hidden};
+$('period-btn').onclick=e=>{e.stopPropagation();$('scale-menu').hidden=true;$('period-menu').hidden=!$('period-menu').hidden};
+document.addEventListener('click',()=>{$('scale-menu').hidden=true;$('period-menu').hidden=true});
+$('prev').onclick=()=>{index=Math.min(index+1,list.length-1);paintPeriod()};
+$('next').onclick=()=>{index=Math.max(index-1,0);paintPeriod()};
+paintPeriod();
+
+/* ───── поле запису: мікрофон і дата ───── */
+document.querySelectorAll('[data-entry]').forEach(field=>{
+  field.querySelector('.mic').innerHTML=ICON.mic;
+  const d=field.querySelector('.dates');
+  d.innerHTML='<button data-day="y">вчора</button>'+
+    '<button data-day="t" aria-pressed="true"><span class="lb">сьогодні</span></button>'+
+    '<span class="datewrap"><button class="cal" aria-label="інша дата">'+ICON.cal+'</button>'+
+    '<input type="date"></span>';
+  const yest=d.querySelector('[data-day=y]'), today=d.querySelector('[data-day=t]');
+  const input=d.querySelector('input');
+  const lbl=x=>x.getDate()+' '+MONTHS_GEN[x.getMonth()];
+  const now=new Date();
+  input.value=now.toISOString().slice(0,10);
+  const set=(text,who)=>{today.querySelector('.lb').textContent=text;
+    today.setAttribute('aria-pressed',String(who!=='y'));
+    yest.setAttribute('aria-pressed',String(who==='y'));};
+  yest.onclick=()=>{const x=new Date();x.setDate(x.getDate()-1);
+    input.value=x.toISOString().slice(0,10);set(lbl(x),'y')};
+  today.onclick=()=>{const x=new Date();input.value=x.toISOString().slice(0,10);set('сьогодні','t')};
+  input.onchange=()=>{const x=new Date(input.value+'T12:00');
+    const isToday=x.toDateString()===new Date().toDateString();
+    set(isToday?'сьогодні':lbl(x),'t')};
+  const mic=field.querySelector('.mic'), ta=field.querySelector('textarea');
+  mic.onclick=()=>{mic.classList.toggle('on');
+    ta.placeholder=mic.classList.contains('on')?'слухаю…':'скажи або напиши: оренда 2400'};
+});
+
+/* ───── теги ───── */
+let TAGS=[
+  {name:'оренда',star:true},{name:'декор',star:true},{name:'їжа та напої',star:false},
+  {name:'побутові',star:false},{name:'майстер',star:true},{name:'зарплата',star:false},
+  {name:'реклама',star:false},{name:'матеріали',star:false},{name:'підписки',star:false},
+];
+let picked='оренда';
+const VISIBLE=4;
+
+function renderTags(box){
+  const open=box.classList.contains('open');
+  box.innerHTML='';
+  const starred=TAGS.filter(t=>t.star);
+  const rest=TAGS.filter(t=>!t.star);
+  const shown=open?TAGS:[...starred,...rest].slice(0,Math.max(VISIBLE,starred.length));
+  shown.forEach(t=>{
+    const b=document.createElement('button');
+    b.textContent=t.name;
+    b.setAttribute('aria-pressed',String(t.name===picked));
+    b.onclick=()=>{picked=t.name;renderAllTags()};
+    box.appendChild(b);
+  });
+  if(open){
+    const other=document.createElement('button');
+    other.textContent='інше';
+    other.setAttribute('aria-pressed',String(picked==='інше'));
+    other.onclick=()=>{picked='інше';renderAllTags()};
+    box.appendChild(other);
+    const gear=document.createElement('button');
+    gear.className='ico'; gear.innerHTML=ICON.gear; gear.setAttribute('aria-label','налаштувати теги');
+    gear.onclick=()=>{$('tagscrim').hidden=false;renderTagList()};
+    box.appendChild(gear);
+  } else {
+    const more=document.createElement('button');
+    more.className='ico'; more.innerHTML=ICON.chev; more.setAttribute('aria-label','ще теги');
+    more.onclick=()=>{box.classList.add('open');renderTags(box)};
+    box.appendChild(more);
+  }
+}
+const renderAllTags=()=>document.querySelectorAll('.tags').forEach(renderTags);
+
+function renderTagList(){
+  const box=$('taglist'); box.innerHTML='';
+  TAGS.forEach((t,i)=>{
+    const row=document.createElement('div');
+    row.className='tagrow';
+    row.innerHTML='<button class="st'+(t.star?' on':'')+'" aria-label="важливий">'+
+      (t.star?ICON.star:ICON.starOff)+'</button><span class="nm"></span>'+
+      '<button class="del" aria-label="видалити">'+ICON.trash+'</button>';
+    row.querySelector('.nm').textContent=t.name;
+    row.querySelector('.st').onclick=()=>{TAGS[i].star=!TAGS[i].star;renderTagList();renderAllTags()};
+    row.querySelector('.del').onclick=()=>{TAGS.splice(i,1);renderTagList();renderAllTags()};
+    box.appendChild(row);
+  });
+}
+$('addtag').onclick=()=>{
+  const v=$('newtag').value.trim();
+  if(!v)return;
+  TAGS.push({name:v,star:false}); $('newtag').value='';
+  renderTagList(); renderAllTags();
+};
+$('tagclose').onclick=()=>{$('tagscrim').hidden=true};
+$('tagscrim').addEventListener('click',e=>{if(e.target===$('tagscrim'))$('tagscrim').hidden=true});
+renderAllTags();
+
+/* ───── попап ───── */
+const scrim=$('scrim');
 const shut=()=>{scrim.hidden=true;document.body.style.overflow=''};
-const open=()=>{scrim.hidden=false;document.body.style.overflow='hidden';
-                scrim.querySelector('textarea').focus()};
-document.getElementById('close').addEventListener('click',shut);
+const openModal=()=>{scrim.hidden=false;document.body.style.overflow='hidden';
+  scrim.querySelector('textarea').focus()};
+$('close').onclick=shut;
 scrim.addEventListener('click',e=>{if(e.target===scrim)shut()});
-document.addEventListener('keydown',e=>{if(e.key==='Escape')shut()});
-document.querySelectorAll('.acts .btn').forEach(b=>b.addEventListener('click',()=>{
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){shut();$('tagscrim').hidden=true}});
+document.querySelectorAll('.acts .btn').forEach(b=>b.onclick=()=>{
   scrim.querySelectorAll('.seg button').forEach(x=>
     x.setAttribute('aria-pressed',String(x.dataset.dir===b.dataset.dir)));
-  open();
-}));
-document.querySelectorAll('.seg, .tags').forEach(row=>
-  row.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{
-    row.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
-  })));
-document.querySelectorAll('.bar').forEach(bar=>{
-  const yest=bar.querySelector('[data-day=yesterday]');
-  const chip=bar.querySelector('.datewrap button');
-  const field=bar.querySelector('.datewrap input');
-  const lbl=d=>d.getDate()+' '+MONTHS[d.getMonth()];
-  const set=(d,viaY)=>{chip.querySelector('.lb').textContent=lbl(d);
-    field.value=d.toISOString().slice(0,10);
-    chip.setAttribute('aria-pressed',String(!viaY));
-    if(yest)yest.setAttribute('aria-pressed',String(!!viaY));};
-  set(new Date(),false);
-  if(yest)yest.addEventListener('click',()=>{const d=new Date();d.setDate(d.getDate()-1);set(d,true)});
-  field.addEventListener('change',()=>set(new Date(field.value+'T12:00'),false));
-  const mic=bar.querySelector('.mic');
-  mic.addEventListener('click',()=>{mic.classList.toggle('on');
-    const t=bar.closest('.field').querySelector('textarea');
-    t.placeholder=mic.classList.contains('on')?'слухаю…':'скажи або напиши: оренда 2400';});
+  openModal();
 });
+document.querySelectorAll('.seg').forEach(row=>row.querySelectorAll('button').forEach(b=>
+  b.onclick=()=>row.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)))));
+
+/* ───── сортування ───── */
 document.querySelectorAll('.sort').forEach(sort=>{
   const list=sort.closest('section').querySelector('.list');
   const st={date:'desc',sum:'desc'};
   const L={date:{desc:'новіші',asc:'старіші'},sum:{desc:'більші',asc:'менші'}};
   const paint=()=>sort.querySelectorAll('button').forEach(b=>b.textContent=L[b.dataset.sort][st[b.dataset.sort]]);
-  sort.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{
+  sort.querySelectorAll('button').forEach(b=>b.onclick=()=>{
     const k=b.dataset.sort;
     if(b.getAttribute('aria-pressed')==='true')st[k]=st[k]==='desc'?'asc':'desc';
     sort.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
     const val=r=>k==='date'
       ?(([d,m])=>+m*100+ +d)(r.querySelector('.d').textContent.split('.'))
       :parseFloat(r.querySelector('.a').textContent.replace(/\s| /g,''));
-    [...list.querySelectorAll('.row')]
-      .sort((a,b2)=>st[k]==='desc'?val(b2)-val(a):val(a)-val(b2))
+    [...list.querySelectorAll('.row')].sort((a,b2)=>st[k]==='desc'?val(b2)-val(a):val(a)-val(b2))
       .forEach(r=>list.appendChild(r));
     paint();
-  }));
+  });
 });
-
-// ── періоди: тиждень від понеділка, місяць від 1-го, квартал, рік
-const MONTHS_FULL=['січень','лютий','березень','квітень','травень','червень',
-  'липень','серпень','вересень','жовтень','листопад','грудень'];
-const SCALES={week:'тиждень',month:'місяць',quarter:'квартал',year:'рік'};
-const d2=n=>String(n).padStart(2,'0');
-const money=v=>(v<0?'−':'')+Math.abs(v).toLocaleString('uk-UA');
-
-// демо-прибутки, щоб було видно сенс списку
-const DEMO=[6600,18150,1512,-3400,9820,4100,15300,2750];
-
-function periods(scale){
-  const now=new Date(), out=[];
-  if(scale==='week'){
-    const mon=new Date(now); mon.setDate(mon.getDate()-((mon.getDay()+6)%7));
-    for(let i=0;i<8;i++){
-      const x=new Date(mon); x.setDate(x.getDate()-i*7);
-      const y=new Date(x); y.setDate(y.getDate()+6);
-      out.push(`${x.getDate()}.${d2(x.getMonth()+1)}—${y.getDate()}.${d2(y.getMonth()+1)}`);
-    }
-  } else if(scale==='month'){
-    for(let i=0;i<8;i++){
-      const x=new Date(now.getFullYear(),now.getMonth()-i,1);
-      out.push(MONTHS_FULL[x.getMonth()]+(x.getFullYear()!==now.getFullYear()?' '+x.getFullYear():''));
-    }
-  } else if(scale==='quarter'){
-    const q=Math.floor(now.getMonth()/3);
-    for(let i=0;i<6;i++){
-      const t=q-i, y=now.getFullYear()+Math.floor(t/4), qq=((t%4)+4)%4;
-      out.push(`${qq+1} квартал`+(y!==now.getFullYear()?' '+y:''));
-    }
-  } else {
-    for(let i=0;i<5;i++) out.push(String(now.getFullYear()-i));
-  }
-  return out;
-}
-
-let scale='month', index=0, list=periods(scale);
-const scaleBtn=document.getElementById('scale-btn');
-const scaleMenu=document.getElementById('scale-menu');
-const periodBtn=document.getElementById('period-btn');
-const periodMenu=document.getElementById('period-menu');
-const prev=document.getElementById('prev'), next=document.getElementById('next');
-const setLabel=(btn,text)=>btn.firstChild.textContent=text+' ';
-
-function paint(){
-  setLabel(periodBtn,list[index]);
-  setLabel(scaleBtn,SCALES[scale]);
-  next.disabled=index===0;
-  prev.disabled=index>=list.length-1;
-  periodMenu.innerHTML='';
-  list.forEach((label,i)=>{
-    const v=DEMO[i%DEMO.length];
-    const b=document.createElement('button');
-    b.setAttribute('aria-pressed',String(i===index));
-    b.innerHTML=`<span class="nm"></span><span class="pr ${v<0?'minus':v?'':'zero'}"></span>`;
-    b.querySelector('.nm').textContent=label;
-    b.querySelector('.pr').textContent=money(v);
-    b.addEventListener('click',()=>{index=i;periodMenu.hidden=true;paint()});
-    periodMenu.appendChild(b);
-  });
-  scaleMenu.innerHTML='';
-  Object.entries(SCALES).forEach(([key,name])=>{
-    const b=document.createElement('button');
-    b.textContent=name;
-    b.setAttribute('aria-pressed',String(key===scale));
-    b.addEventListener('click',()=>{scale=key;list=periods(key);index=0;scaleMenu.hidden=true;paint()});
-    scaleMenu.appendChild(b);
-  });
-}
-const toggle=(menu,other)=>{other.hidden=true;menu.hidden=!menu.hidden};
-scaleBtn.addEventListener('click',e=>{e.stopPropagation();toggle(scaleMenu,periodMenu)});
-periodBtn.addEventListener('click',e=>{e.stopPropagation();toggle(periodMenu,scaleMenu)});
-document.addEventListener('click',()=>{scaleMenu.hidden=true;periodMenu.hidden=true});
-prev.addEventListener('click',()=>{index=Math.min(index+1,list.length-1);paint()});
-next.addEventListener('click',()=>{index=Math.max(index-1,0);paint()});
-paint();
 </script>
 </body>
 </html>
