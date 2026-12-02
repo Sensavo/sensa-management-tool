@@ -10410,27 +10410,30 @@ const MONEY_STYLES = `
 }
 .money-screen .ledger-switch{display:none}
 @media(max-width:760px){
- .money-screen.mobile-review .page{padding:16px 14px calc(100px + env(safe-area-inset-bottom))}
+ .money-screen.mobile-review .page{max-width:520px;padding:20px 16px calc(86px + env(safe-area-inset-bottom))}
  .money-screen.mobile-review .top{margin-bottom:16px}
- .money-screen.mobile-review .head{width:100%;align-items:flex-start;gap:10px}
- .money-screen.mobile-review .pick{display:grid;grid-template-columns:minmax(0,auto) 40px minmax(0,auto) 40px;gap:0;max-width:100%}
- .money-screen.mobile-review .chip{max-width:100%;gap:4px;padding:0 10px}
- .money-screen.mobile-review .chip .period-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
- .money-screen.mobile-review .chip svg{flex:none}
- .money-screen.mobile-review .chip,.money-screen.mobile-review .arw{height:44px}
- .money-screen.mobile-review .menu{max-width:calc(100vw - 36px)}
- .money-screen.mobile-review .acts{position:fixed;inset:auto 0 0;z-index:5;background:var(--coal);display:grid;
-   grid-template-columns:1fr 1fr;padding:8px 14px max(12px,env(safe-area-inset-bottom));gap:8px}
- .money-screen.mobile-review .totals{grid-template-columns:1fr 1fr;gap:5px;margin-bottom:18px}
- .money-screen.mobile-review .tot{padding:12px 14px;border-radius:18px}
- .money-screen.mobile-review .tot .lb{margin-bottom:4px}
- .money-screen.mobile-review .tot .v{font-size:clamp(21px,6vw,30px)}
- .money-screen.mobile-review .tot.hero{grid-column:1/-1;display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
- .money-screen.mobile-review .tot.hero .lb{margin:0}
- .money-screen.mobile-review .tot.hero .sub{margin:0}
- .money-screen.mobile-review .ledger-switch{display:flex;background:var(--inner);padding:4px;border-radius:24px}
- .money-screen.mobile-review .ledger-switch button{flex:1;min-height:44px;border-radius:22px;font-weight:600;color:var(--muted)}
+ .money-screen.mobile-review .head{width:100%;justify-content:space-between;align-items:center;flex-wrap:nowrap;gap:8px}
+ .money-screen.mobile-review .head .date{display:none}
+ .money-screen.mobile-review .chip{min-height:44px;height:auto;line-height:1.2;padding:8px 14px}
+ .money-screen.mobile-review .mobile-period .menu{left:auto;right:0;width:min(265px,calc(100vw - 40px));max-height:65dvh}
+ .money-screen.mobile-review .scale-label input{width:8.5em;max-width:60%;min-height:44px;background:var(--inner);color:var(--sand)}
+ .money-screen.mobile-review .scale-label{padding:0 10px 6px;display:flex;align-items:center;justify-content:space-between;color:var(--muted)}
+ .money-screen.mobile-review select{background:var(--inner);color:var(--sand);min-height:44px;padding:0 6px;font:inherit}
+ .money-screen.mobile-review .acts{position:fixed;inset:auto 0 0;z-index:5;background:var(--coal);padding:8px 16px max(12px,env(safe-area-inset-bottom));justify-content:center}
+ .money-screen.mobile-review .mobile-add{width:min(488px,100%);display:flex;align-items:center;justify-content:center;gap:8px}
+ .money-screen.mobile-review .mobile-profit{padding:16px 18px 14px;background:var(--inner);border-radius:24px 24px 0 0}
+ .money-screen.mobile-review .mobile-profit>span{color:var(--muted);font-size:14px}
+ .money-screen.mobile-review .mobile-profit strong{display:block;font-size:clamp(30px,8vw,42px);line-height:1.15;letter-spacing:-.04em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+ .money-screen.mobile-review .mobile-profit small{color:var(--muted);font-size:.6em}
+ .money-screen.mobile-review .ledger-switch{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:0 6px 6px;
+   background:var(--inner);border-radius:0 0 24px 24px}
+ .money-screen.mobile-review .ledger-switch button{min-width:0;padding:10px 12px;text-align:left;border-radius:16px;background:var(--soft);color:var(--sand)}
+ .money-screen.mobile-review .ledger-switch button span{display:block;font-size:13px}
+ .money-screen.mobile-review .ledger-switch button strong{font-size:17px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
  .money-screen.mobile-review .ledger-switch button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
+ .money-screen.mobile-review .mobile-book-head{display:flex;align-items:center;justify-content:space-between;margin:16px 2px 6px;min-height:32px}
+ .money-screen.mobile-review .mobile-book-head h2{font-size:18px}
+ .money-screen.mobile-review .mobile-book-head select{background:transparent;color:var(--muted);font-size:14px}
  .money-screen.mobile-review .books[data-direction=in] .book-out,
  .money-screen.mobile-review .books[data-direction=out] .book-in{display:none}
  .money-screen.mobile-review .sec{padding:4px 0;justify-content:flex-end}
@@ -10554,7 +10557,7 @@ const getMoneyEntryText = (entry, eventTitles) => {
   return entry.counterparty ? [entry.counterparty, event || entry.comment] : [event || entry.comment || category];
 };
 
-const MoneyBook = ({ direction, entries, eventTitles, onEdit, onSync, syncing, loading }) => {
+const MoneyBook = ({ compact, direction, entries, eventTitles, onEdit, onSync, syncing, loading }) => {
   const [sort, setSort] = useState({ key: "date", date: 0, amount: 0 });
   const sorted = useMemo(() => entries.filter(entry => entry.direction === direction).sort((a, b) => {
     const difference = sort.key === "date" ? b.date.localeCompare(a.date) : b.amount - a.amount;
@@ -10567,7 +10570,14 @@ const MoneyBook = ({ direction, entries, eventTitles, onEdit, onSync, syncing, l
 
   return (
     <section className={`book book-${direction}`} aria-label={direction === "in" ? "дохід" : "витрати"}>
-      <div className="sec">
+      {compact ? <div className="mobile-book-head"><h2>операції</h2>
+        {sorted.length > 1 && <select aria-label="сортування операцій" value={sort.key + sort[sort.key]}
+          onChange={event => { const value = event.target.value; const key = value.slice(0,-1);
+            setSort(previous => ({ ...previous, key, [key]: Number(value.slice(-1)) })); }}>
+          {Object.entries(MONEY_SORT_LABELS).flatMap(([key,labels]) => labels.map((label,index) =>
+            <option key={key + index} value={key + index}>{label}</option>))}
+        </select>}
+      </div> : <div className="sec">
         <h2>{direction === "in" ? "дохід" : "витрати"}</h2><span className="sp" />
         <div className="sort">
           {Object.entries(MONEY_SORT_LABELS).map(([key, labels]) => (
@@ -10576,7 +10586,7 @@ const MoneyBook = ({ direction, entries, eventTitles, onEdit, onSync, syncing, l
             </button>
           ))}
         </div>
-      </div>
+      </div>}
       <div className="list">
         {sorted.map(entry => {
           const [title, detail] = getMoneyEntryText(entry, eventTitles);
@@ -10593,7 +10603,7 @@ const MoneyBook = ({ direction, entries, eventTitles, onEdit, onSync, syncing, l
       </div>
       {direction === "in"
         ? <button type="button" className="foot" aria-label="оновити оплати з Altegio" onClick={onSync} disabled={syncing}>{syncing ? "оновлюю оплати…" : "оплати через Altegio підтягуються самі"}</button>
-        : <p className="foot">вносяться голосом або кнопкою «витратили»</p>}
+        : !compact && <p className="foot">вносяться голосом або кнопкою «витратили»</p>}
     </section>
   );
 };
@@ -11003,7 +11013,7 @@ const MoneyEntryEditor = ({ entry, events, onClose, onSaved }) => {
   );
 };
 
-function MoneyPeriodPicker({ period, range, options, onScale, onChoose, onShift }) {
+function MoneyPeriodPicker({ compact, period, range, options, onScale, onChoose, onShift }) {
   const [menu, setMenu] = useState(null);
   const [profits, setProfits] = useState({});
   const picker = useRef(null);
@@ -11026,7 +11036,7 @@ function MoneyPeriodPicker({ period, range, options, onScale, onChoose, onShift 
     };
   }, [menu]);
   useEffect(() => {
-    if (menu !== "period") return;
+    if (menu !== "period" || period === "all") return;
     const controller = new AbortController();
     setProfits({});
     Promise.all(options.map(async ({ from, to, month }) => {
@@ -11037,7 +11047,7 @@ function MoneyPeriodPicker({ period, range, options, onScale, onChoose, onShift 
       } catch { return [from, null]; }
     })).then(rows => { if (!controller.signal.aborted) setProfits(Object.fromEntries(rows)); });
     return () => controller.abort();
-  }, [menu, options]);
+  }, [menu, options, period]);
   const dropdown = (key, label, description, values, active, choose) => (
     <div className="drop">
       <button type="button" className="chip" aria-label={description} aria-expanded={menu === key}
@@ -11053,6 +11063,30 @@ function MoneyPeriodPicker({ period, range, options, onScale, onChoose, onShift 
       </div>}
     </div>
   );
+  if (compact) return <div className="mobile-period drop" ref={picker}>
+    <button type="button" className="chip" aria-label={`період: ${range.title}`} aria-expanded={Boolean(menu)}
+      onClick={event => { trigger.current = event.currentTarget; setMenu(menu ? null : "period"); }}>
+      {range.title}<ChevronDown size={14} />
+    </button>
+    {menu && <div className="menu">
+      <label className="scale-label">показати за
+        <select value={period} onChange={event => onScale(event.target.value)}>
+          {Object.entries(MONEY_PERIODS).map(([id,label]) => <option value={id} key={id}>{label}</option>)}
+        </select>
+      </label>
+      {period !== "all" && options.map(item => <button type="button" key={item.from} aria-pressed={range.from === item.from}
+        onClick={() => { onChoose(item.from); setMenu(null); trigger.current?.focus(); }}>
+        <span className="nm">{item.title}</span><span className={`pr ${profits[item.from] < 0 ? "minus" : ""}`}>{formatMoney(profits[item.from])}</span>
+      </button>)}
+      {period !== "all" && <label className="scale-label">інша дата
+        <input type="date" aria-label="перейти до дати" max={moneyToday()} onChange={event => {
+          const value = event.target.value;
+          if (!value || value > moneyToday()) return;
+          onChoose(value); setMenu(null); trigger.current?.focus();
+        }} />
+      </label>}
+    </div>}
+  </div>;
   return <div className="pick" ref={picker}>
     {dropdown("scale", MONEY_PERIODS[period], "масштаб періоду", Object.entries(MONEY_PERIODS), period, onScale)}
     {period !== "all" && <>
@@ -11074,7 +11108,8 @@ const MoneyContent = ({ onClose }) => {
   const [version, setVersion] = useState(0);
   const [result, setResult] = useState(null);
 
-  const mobileReview = new URLSearchParams(useLocation().search).get("mobile") === "1";
+  const isPhone = useIsMobileLayout(761);
+  const mobileReview = new URLSearchParams(useLocation().search).get("mobile") === "1" && isPhone;
   const [ledger, setLedger] = useState("in");
   const [composer, setComposer] = useState(null);
   const [editing, setEditing] = useState(null);
@@ -11152,18 +11187,21 @@ const MoneyContent = ({ onClose }) => {
             <div className="head">
               <div><div className="date">{today.toLocaleDateString("uk-UA", {weekday:"long", day:"numeric", month:"long"})}</div>
                 <h1>гроші</h1></div>
-              <MoneyPeriodPicker period={period} range={range} options={options}
+              <MoneyPeriodPicker compact={mobileReview} period={period} range={range} options={options}
                 onScale={value => { setPeriod(value); setAnchor(today); }}
                 onChoose={value => setAnchor(moneyLocalDate(value))}
                 onShift={steps => setAnchor(offsetMoneyAnchor(period, anchor, steps))} />
             </div>
             <div className="acts">
-              {Object.entries(MONEY_DIRECTIONS).map(([direction,label]) =>
+              {mobileReview ? <button type="button" className="btn btn-lime mobile-add" aria-haspopup="dialog"
+                onClick={() => setComposer(ledger)}><Plus size={18} />додати запис</button> : Object.entries(MONEY_DIRECTIONS).map(([direction,label]) =>
                 <button type="button" key={direction} className={`btn act-${direction} ${direction === "out" ? "btn-lime" : "btn-soft"}`}
                   aria-haspopup="dialog" onClick={() => setComposer(direction)}>{label}</button>)}
             </div>
           </header>
-          <dl className="score-strip totals">
+          {mobileReview ? <div className="mobile-profit">
+            <span>прибуток</span><strong>{formatMoney(current?.profit)} <small>₴</small></strong>
+          </div> : <dl className="score-strip totals">
             {[
               ["дохід", current?.income, "", current?.previousIncome != null && `${current.previousLabel}: ${formatMoney(current.previousIncome)}`],
               ["витрати", current?.expense, "out", leadingExpense && `з них ${formatMoney(leadingExpense.amount)} ${leadingExpense.category}`],
@@ -11172,18 +11210,20 @@ const MoneyContent = ({ onClose }) => {
               <div className={`tot ${color}`} key={label}><dt className="lb">{label}</dt><dd className={`v n ${color}`}>{formatMoney(value)}</dd>
                 {note && <div className="sub">{note}</div>}</div>
             ))}
-          </dl>
+          </dl>}
           {current?.error && <p role="alert" className="load-error">{current.error} <button type="button" onClick={refresh}>спробувати ще раз</button></p>}
 
           {mobileReview && <div className="ledger-switch" role="group" aria-label="операції">
             {Object.entries({in:"надходження", out:"витрати"}).map(([direction,label]) =>
               <button type="button" key={direction} aria-pressed={ledger === direction}
-                onClick={() => setLedger(direction)}>{label}</button>)}
+                onClick={() => setLedger(direction)}>
+                <span>{label}</span><strong>{formatMoney(direction === "in" ? current?.income : current?.expense)} ₴</strong>
+              </button>)}
           </div>}
           {(!current?.error || current.entries) && <div className="books" data-direction={ledger}>
-            <MoneyBook direction="in" entries={entries} eventTitles={eventTitles}
+            <MoneyBook compact={mobileReview} direction="in" entries={entries} eventTitles={eventTitles}
               onEdit={setEditing} onSync={sync} syncing={syncing} loading={loading} />
-            <MoneyBook direction="out" entries={entries} eventTitles={eventTitles}
+            <MoneyBook compact={mobileReview} direction="out" entries={entries} eventTitles={eventTitles}
               onEdit={setEditing} loading={loading} />
           </div>}
         </main>
@@ -12306,9 +12346,9 @@ const AccessGate = ({ onUnlock }) => {
 
 // true на телефоні/планшеті (<1024px) — для сторінок поза ResponsiveWrapper,
 // які мають самі ставити клас .m-ui і мобільну розмітку.
-const useIsMobileLayout = () => {
-  const [m, setM] = useState(() => window.innerWidth < 1024);
-  useEffect(() => { const h = () => setM(window.innerWidth < 1024); window.addEventListener('resize', h); return () => window.removeEventListener('resize', h); }, []);
+const useIsMobileLayout = (breakpoint = 1024) => {
+  const [m, setM] = useState(() => window.innerWidth < breakpoint);
+  useEffect(() => { const h = () => setM(window.innerWidth < breakpoint); window.addEventListener('resize', h); return () => window.removeEventListener('resize', h); }, [breakpoint]);
   return m;
 };
 
