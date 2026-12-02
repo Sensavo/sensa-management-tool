@@ -10449,6 +10449,21 @@ const MONEY_STYLES = `
  .money-screen.mobile-review .receipt-clip,.money-screen.mobile-review .datewrap .cal{width:44px;height:44px}
  .money-screen.mobile-review .dates button{height:44px}
  .money-screen.mobile-review .receipt-total input{font-size:18px}
+ .money-screen .phone-entry{overscroll-behavior:contain;scroll-padding:12px}
+ .money-screen .phone-entry .mtop{margin-bottom:14px}
+ .money-screen .phone-entry .entry-amount-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 14px 12px;background:var(--soft);border-radius:20px}
+ .money-screen .phone-entry label{display:block;font-size:13px;font-weight:500;color:var(--muted)}
+ .money-screen .phone-entry .entry-amount{min-width:0;flex:1}
+ .money-screen .phone-entry .entry-amount input{display:block;width:100%;min-height:44px;border:0;background:none;color:var(--sand);font:600 32px/1.2 Geist,Arial,sans-serif;letter-spacing:-.045em}
+ .money-screen .phone-entry .entry-amount input::placeholder{color:var(--faint)}
+ .money-screen .phone-entry .entry-photo{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 12px;background:var(--sand);color:var(--coal);font-size:14px;font-weight:600;border-radius:22px}
+ .money-screen .phone-entry .entry-note{margin-top:8px;padding:12px 14px}
+ .money-screen .phone-entry .entry-note textarea{min-height:48px;padding:6px 44px 0 0;font-size:17px;line-height:1.35}
+ .money-screen .phone-entry .entry-note .mic{width:32px;height:32px;top:12px;right:12px}
+ .money-screen .phone-entry .entry-details{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0 0}
+ .money-screen .phone-entry .entry-details label{min-width:0}
+ .money-screen .phone-entry .entry-details :is(input,select){display:block;border:0;border-radius:12px;background:var(--soft);color:var(--sand);width:100%;min-width:0;min-height:44px;margin:4px 0 0;padding:0 8px;font:500 16px Geist,Arial,sans-serif}
+ .money-screen .phone-entry .save:disabled{background:var(--soft-2);color:var(--muted)}
  .money-screen.mobile-review .foot.screen-nav{flex-wrap:wrap}
 }
 
@@ -10683,7 +10698,7 @@ function suggestReceiptCategory(text, direction) {
   return "інше";
 }
 
-const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
+const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
   const [direction, setDirection] = useState(initialDirection);
   const [text, setText] = useState("");
   const [expanded, setExpanded] = useState(false);
@@ -10694,11 +10709,16 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
   const [dateChoice, setDateChoice] = useState("default");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [manualAmount, setManualAmount] = useState("");
   const [receiptAmount, setReceiptAmount] = useState(null);
   const [reading, setReading] = useState(false);
   const receiptJob = useRef(null);
   const fileInput = useRef(null);
   const receiptMode = receiptAmount !== null;
+  const amountText = receiptAmount ?? manualAmount;
+  const hasAmount = receiptMode || compact;
+  const numericAmount = /^\d+(?:[.,]\d{1,2})?$/.test(amountText.trim()) ? Number(amountText.trim().replace(",", ".")) : 0;
+  const canSave = hasAmount ? numericAmount > 0 : Boolean(text.trim());
   const dialogRef = useRef(null);
   const textareaRef = useRef(null);
   const saveInProgress = useRef(false);
@@ -10720,6 +10740,7 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
 
   useEffect(() => {
     const row = tagMeasure.current;
+    if (!row) return;
     const measure = () => {
       const widths = Array.from(row.children, el => el.getBoundingClientRect().width);
       let count = Math.min(4, tags.length);
@@ -10738,7 +10759,7 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
     Array.from(row.children).forEach(el => observer.observe(el));
     measure();
     return () => observer.disconnect();
-  }, [tags, selectedCategory]);
+  }, [tags, selectedCategory, compact]);
   const visibleTags = expanded ? tags : tags.slice(0, limit);
   if (!expanded && selectedCategory && !visibleTags.includes(selectedCategory)) visibleTags[visibleTags.length - 1] = selectedCategory;
 
@@ -10781,7 +10802,7 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
       const raw = await Promise.race([recognize(), failure]);
       if (!raw) throw new Error("фото без читабельного тексту");
       const draft = parseReceiptLines(raw);
-      setReceiptAmount(draft.amount);
+      setReceiptAmount(compact ? draft.amount.replace(".", ",") : draft.amount);
       setText(previous => receiptMode ? draft.items : [previous.trim(), draft.items].filter(Boolean).join("\n"));
       setCategory(previous => (!receiptMode && previous) || suggestReceiptCategory(draft.items, direction));
     } catch {
@@ -10797,14 +10818,14 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
 
   const save = async (event) => {
     event.preventDefault();
-    if (reading || saveInProgress.current || (!receiptMode && !text.trim())) return;
+    if (reading || saveInProgress.current || !canSave) return;
     saveInProgress.current = true;
     setSaving(true);
     setError("");
     try {
-      const data = receiptMode ? {
-        amount: /^\d+(?:[.,]\d{1,2})?$/.test(receiptAmount.trim()) ? Number(receiptAmount.replace(",", ".")) : 0,
-        category: selectedCategory, comment: text.trim(),
+      const data = hasAmount ? {
+        amount: numericAmount,
+        category: selectedCategory || suggestReceiptCategory(text, direction), comment: text.trim(),
       } : (await api.parseFinanceEntry(text.trim())).data;
       if (!Number.isFinite(data.amount) || data.amount <= 0) {
         setError(receiptMode ? "перевір суму чека" : "вкажи суму в тексті");
@@ -10819,7 +10840,7 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
         counterparty: data.counterparty || null,
         event_id: data.event_id || null,
         comment: data.comment || "",
-        raw_text: text.trim(),
+        raw_text: compact && hasAmount ? [text.trim(), amountText.trim()].filter(Boolean).join(" · ") : text.trim(),
         confidence: data.confidence,
         source: "manual",
         status: "confirmed",
@@ -10837,17 +10858,47 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
     <dialog ref={dialogRef} className="scrim" aria-label="запис про гроші"
       onCancel={event => { event.preventDefault(); close(); }}
       onClick={event => { if (event.target === event.currentTarget) close(); }}>
-      <form className="modal" onSubmit={save} aria-busy={saving}>
+      <form className={compact ? "modal phone-entry" : "modal"} onSubmit={save} aria-busy={saving}>
         <div className="grab" aria-hidden="true" />
         <div className="modal-top mtop">
           <div className="switch seg" aria-label="напрямок">
             {Object.entries(MONEY_DIRECTIONS).map(([value, label]) => (
               <button type="button" key={value} aria-pressed={direction === value} disabled={saving || reading}
-                onClick={() => { setExpanded(false); setDirection(value); setCategory(receiptMode ? suggestReceiptCategory(text, value) : null); setError(""); }}>{label}</button>
+                onClick={() => { setExpanded(false); setDirection(value); setCategory(receiptMode ? suggestReceiptCategory(text, value) : null); setError(""); }}>{compact ? (value === "out" ? "витрата" : "надходження") : label}</button>
             ))}
           </div>
           <button className="x ml" type="button" aria-label="закрити" onClick={close} disabled={saving}>✕</button>
         </div>
+        <input ref={fileInput} type="file" hidden accept="image/png,image/jpeg,image/webp" onChange={readReceipt} />
+        {compact ? <>
+          <div className="entry-amount-row">
+            <label className="entry-amount">сума, ₴
+              <input aria-label="сума, гривні" required inputMode="decimal" autoComplete="off" placeholder="0,00"
+                value={amountText} disabled={saving || reading}
+                onChange={event => { (receiptMode ? setReceiptAmount : setManualAmount)(event.target.value); setError(""); }} />
+            </label>
+            <button className="entry-photo" type="button" disabled={reading || saving}
+              onClick={() => fileInput.current.click()}><Paperclip size={18} aria-hidden="true" />
+              {reading ? "читаю чек…" : receiptMode ? "замінити фото" : "фото чека"}
+            </button>
+          </div>
+          <div className="entry-note field">
+            <label htmlFor="phone-entry-note">{receiptMode ? "позиції чека" : direction === "out" ? "на що витратили" : "за що отримали"}</label>
+            <textarea id="phone-entry-note" ref={textareaRef} rows={receiptMode ? 3 : 2} value={text}
+              readOnly={saving || reading} placeholder={direction === "out" ? "наприклад, оренда зали" : "наприклад, квитки на подію"}
+              onChange={event => { setText(event.target.value); setError(""); }} />
+            <button type="button" className="mic" disabled aria-label="голос поки через бота" title="голос поки через бота"><MoneyIcon name="mic" /></button>
+          </div>
+          <div className="entry-details">
+            <label>категорія<select value={selectedCategory || ""} disabled={saving || reading}
+              onChange={event => setCategory(event.target.value || null)}>
+              <option value="">автоматично</option>
+              {tags.map(tag => <option key={tag}>{tag}</option>)}
+            </select></label>
+            <label>дата<input type="date" aria-label="дата запису" value={date} disabled={saving || reading}
+              onChange={event => { if (event.target.value) setDate(event.target.value); }} /></label>
+          </div>
+        </> : <>
         <div className="composer field">
           {receiptMode && <label className="receipt-total">сума чека, ₴
             <input aria-label="сума чека" inputMode="decimal" value={receiptAmount} required
@@ -10889,8 +10940,6 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
               </span>
             </span>
             <span className="sp" />
-            <input ref={fileInput} type="file" hidden accept="image/png,image/jpeg,image/webp"
-              onChange={readReceipt} />
             <button type="button" className="receipt-clip" aria-label="додати фото чека"
               title="додати фото чека" disabled={saving || reading}
               onClick={() => fileInput.current.click()}><Paperclip size={19} /></button>
@@ -10909,12 +10958,13 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
               <ChevronDown size={16} style={{transform: expanded ? "rotate(180deg)" : undefined}} />
             </button>}
         </div>
+        </>}
         {(reading || receiptMode) && <p className="receipt-status" role="status">
           {reading ? "читаю чек…" : "перевір суму, позиції та категорію перед збереженням"}
         </p>}
         {error && <p role="alert" className="form-error">{error}</p>}
-            <button type="submit" className="send save" data-testid="money-save-btn" disabled={saving || reading || (receiptMode ? !receiptAmount.trim() : !text.trim())}>
-              {saving ? "зберігаю…" : "зберегти"}
+            <button type="submit" className="send save" data-testid="money-save-btn" disabled={saving || reading || !canSave}>
+              {saving ? "зберігаю…" : compact ? (direction === "out" ? "зберегти витрату" : "зберегти надходження") : "зберегти"}
             </button>
       </form>
     </dialog>
@@ -11233,7 +11283,7 @@ const MoneyContent = ({ onClose }) => {
           </span>
         </footer>
       </div>
-      {composer && <MoneyComposer initialDirection={composer}
+      {composer && <MoneyComposer compact={mobileReview} initialDirection={composer}
         onClose={() => setComposer(null)} onSaved={onSaved} />}
       {editing && <MoneyEntryEditor entry={editing} events={events.filter(event => !event.cancelled)}
         onClose={() => setEditing(null)} onSaved={onSaved} />}
