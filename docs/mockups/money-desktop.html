@@ -32,17 +32,26 @@ h1{font-size:32px;line-height:38px;letter-spacing:-.035em;font-weight:700}
 .btn-soft{background:var(--inner);color:var(--sand)}
 
 /* період */
-.period{display:flex;align-items:center;gap:8px;margin-bottom:18px}
-.scale{display:inline-flex;gap:4px;padding:4px;background:var(--inner);border-radius:24px;flex:none}
-.scale button{height:40px;padding:0 16px;border-radius:20px;font-size:14px;font-weight:600;color:var(--muted)}
-.scale button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
-.strip{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;padding:4px;
-  background:var(--inner);border-radius:24px;min-width:0}
-.strip::-webkit-scrollbar{display:none}
-.strip button{height:40px;padding:0 15px;border-radius:20px;font-size:14px;font-weight:600;
-  color:var(--muted);white-space:nowrap;flex:none}
-.strip button[aria-pressed=true]{background:var(--soft);color:var(--sand)}
-.strip button:last-child[aria-pressed=true]{background:var(--sand);color:var(--coal)}
+.pick{display:flex;align-items:center;gap:6px;margin-left:18px}
+.pick .chip{height:40px;padding:0 14px;border-radius:20px;background:var(--inner);color:var(--sand);
+  font-size:15px;font-weight:600;display:inline-flex;align-items:center;gap:7px}
+.pick .chip:hover{background:var(--soft)}
+.pick .chip svg{opacity:.6}
+.pick .arw{width:40px;height:40px;border-radius:20px;color:var(--muted);display:grid;place-items:center;font-size:17px}
+.pick .arw:hover{background:var(--inner);color:var(--sand)}
+.pick .arw[disabled]{opacity:.3;pointer-events:none}
+.drop{position:relative}
+.menu{position:absolute;top:46px;left:0;z-index:30;background:var(--inner);border-radius:24px;
+  padding:8px;min-width:200px;box-shadow:0 18px 40px -16px #000d}
+.menu[hidden]{display:none}
+.menu button{display:flex;align-items:center;gap:12px;width:100%;height:44px;padding:0 14px;
+  border-radius:16px;font-size:15px;font-weight:600;color:var(--muted);text-align:left}
+.menu button:hover{background:var(--soft);color:var(--sand)}
+.menu button[aria-pressed=true]{background:var(--soft);color:var(--sand)}
+.menu .nm{flex:1}
+.menu .pr{font-variant-numeric:tabular-nums;font-weight:700;letter-spacing:-.03em;color:var(--sand)}
+.menu .pr.minus{color:var(--clay)}
+.menu .pr.zero{color:var(--faint)}
 
 /* числа */
 .totals{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:28px}
@@ -129,24 +138,34 @@ h1{font-size:32px;line-height:38px;letter-spacing:-.035em;font-weight:700}
 <div class="page">
 
   <div class="top">
-    <div>
-      <div class="date">середа, 2 грудня</div>
-      <h1>гроші</h1>
+    <div style="display:flex;align-items:flex-end;gap:0">
+      <div>
+        <div class="date">середа, 2 грудня</div>
+        <h1>гроші</h1>
+      </div>
+      <div class="pick">
+        <span class="drop">
+          <button class="chip" id="scale-btn">місяць
+            <svg width="11" height="7" viewBox="0 0 11 7" fill="none"><path d="M1 1l4.5 4.5L10 1"
+              stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <div class="menu" id="scale-menu" hidden></div>
+        </span>
+        <button class="arw" id="prev">‹</button>
+        <span class="drop">
+          <button class="chip" id="period-btn">грудень
+            <svg width="11" height="7" viewBox="0 0 11 7" fill="none"><path d="M1 1l4.5 4.5L10 1"
+              stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <div class="menu" id="period-menu" hidden></div>
+        </span>
+        <button class="arw" id="next" disabled>›</button>
+      </div>
     </div>
     <div class="acts">
       <button class="btn btn-soft" data-dir="in">заробили</button>
       <button class="btn btn-lime" data-dir="out">витратили</button>
     </div>
-  </div>
-
-  <div class="period">
-    <div class="scale" id="scale">
-      <button data-scale="week">тиждень</button>
-      <button data-scale="month" aria-pressed="true">місяць</button>
-      <button data-scale="quarter">квартал</button>
-      <button data-scale="year">рік</button>
-    </div>
-    <div class="strip" id="strip"></div>
   </div>
 
   <div class="totals">
@@ -319,56 +338,81 @@ document.querySelectorAll('.sort').forEach(sort=>{
 });
 
 // ── періоди: тиждень від понеділка, місяць від 1-го, квартал, рік
-const MONTHS_SHORT=['січ','лют','бер','кві','тра','чер','лип','сер','вер','жов','лис','гру'];
-const strip=document.getElementById('strip');
+const MONTHS_FULL=['січень','лютий','березень','квітень','травень','червень',
+  'липень','серпень','вересень','жовтень','листопад','грудень'];
+const SCALES={week:'тиждень',month:'місяць',quarter:'квартал',year:'рік'};
 const d2=n=>String(n).padStart(2,'0');
+const money=v=>(v<0?'−':'')+Math.abs(v).toLocaleString('uk-UA');
+
+// демо-прибутки, щоб було видно сенс списку
+const DEMO=[6600,18150,1512,-3400,9820,4100,15300,2750];
 
 function periods(scale){
   const now=new Date(), out=[];
   if(scale==='week'){
     const mon=new Date(now); mon.setDate(mon.getDate()-((mon.getDay()+6)%7));
-    for(let i=7;i>=0;i--){
-      const a=new Date(mon); a.setDate(a.getDate()-i*7);
-      const b=new Date(a); b.setDate(b.getDate()+6);
-      out.push({label:`${a.getDate()}.${d2(a.getMonth()+1)}—${b.getDate()}.${d2(b.getMonth()+1)}`});
+    for(let i=0;i<8;i++){
+      const x=new Date(mon); x.setDate(x.getDate()-i*7);
+      const y=new Date(x); y.setDate(y.getDate()+6);
+      out.push(`${x.getDate()}.${d2(x.getMonth()+1)}—${y.getDate()}.${d2(y.getMonth()+1)}`);
     }
   } else if(scale==='month'){
-    for(let i=7;i>=0;i--){
-      const a=new Date(now.getFullYear(),now.getMonth()-i,1);
-      out.push({label:MONTHS_SHORT[a.getMonth()]+(a.getFullYear()!==now.getFullYear()?' '+String(a.getFullYear()).slice(2):'')});
+    for(let i=0;i<8;i++){
+      const x=new Date(now.getFullYear(),now.getMonth()-i,1);
+      out.push(MONTHS_FULL[x.getMonth()]+(x.getFullYear()!==now.getFullYear()?' '+x.getFullYear():''));
     }
   } else if(scale==='quarter'){
     const q=Math.floor(now.getMonth()/3);
-    for(let i=5;i>=0;i--){
+    for(let i=0;i<6;i++){
       const t=q-i, y=now.getFullYear()+Math.floor(t/4), qq=((t%4)+4)%4;
-      out.push({label:`${qq+1} кв`+(y!==now.getFullYear()?" '"+String(y).slice(2):'')});
+      out.push(`${qq+1} квартал`+(y!==now.getFullYear()?' '+y:''));
     }
   } else {
-    for(let i=4;i>=0;i--) out.push({label:String(now.getFullYear()-i)});
+    for(let i=0;i<5;i++) out.push(String(now.getFullYear()-i));
   }
   return out;
 }
 
-function renderStrip(scale){
-  const list=periods(scale);
-  strip.innerHTML='';
-  list.forEach((p,i)=>{
-    const b=document.createElement('button');
-    b.textContent=p.label;
-    if(i===list.length-1)b.setAttribute('aria-pressed','true');
-    b.addEventListener('click',()=>{
-      strip.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
-    });
-    strip.appendChild(b);
-  });
-  strip.scrollLeft=strip.scrollWidth;
-}
+let scale='month', index=0, list=periods(scale);
+const scaleBtn=document.getElementById('scale-btn');
+const scaleMenu=document.getElementById('scale-menu');
+const periodBtn=document.getElementById('period-btn');
+const periodMenu=document.getElementById('period-menu');
+const prev=document.getElementById('prev'), next=document.getElementById('next');
+const setLabel=(btn,text)=>btn.firstChild.textContent=text+' ';
 
-document.querySelectorAll('#scale button').forEach(b=>b.addEventListener('click',()=>{
-  document.querySelectorAll('#scale button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
-  renderStrip(b.dataset.scale);
-}));
-renderStrip('month');
+function paint(){
+  setLabel(periodBtn,list[index]);
+  setLabel(scaleBtn,SCALES[scale]);
+  next.disabled=index===0;
+  prev.disabled=index>=list.length-1;
+  periodMenu.innerHTML='';
+  list.forEach((label,i)=>{
+    const v=DEMO[i%DEMO.length];
+    const b=document.createElement('button');
+    b.setAttribute('aria-pressed',String(i===index));
+    b.innerHTML=`<span class="nm"></span><span class="pr ${v<0?'minus':v?'':'zero'}"></span>`;
+    b.querySelector('.nm').textContent=label;
+    b.querySelector('.pr').textContent=money(v);
+    b.addEventListener('click',()=>{index=i;periodMenu.hidden=true;paint()});
+    periodMenu.appendChild(b);
+  });
+  scaleMenu.innerHTML='';
+  Object.entries(SCALES).forEach(([key,name])=>{
+    const b=document.createElement('button');
+    b.textContent=name;
+    b.setAttribute('aria-pressed',String(key===scale));
+    b.addEventListener('click',()=>{scale=key;list=periods(key);index=0;scaleMenu.hidden=true;paint()});
+    scaleMenu.appendChild(b);
+  });
+}
+const toggle=(menu,other)=>{other.hidden=true;menu.hidden=!menu.hidden};
+scaleBtn.addEventListener('click',e=>{e.stopPropagation();toggle(scaleMenu,periodMenu)});
+periodBtn.addEventListener('click',e=>{e.stopPropagation();toggle(periodMenu,scaleMenu)});
+document.addEventListener('click',()=>{scaleMenu.hidden=true;periodMenu.hidden=true});
+prev.addEventListener('click',()=>{index=Math.min(index+1,list.length-1);paint()});
+next.addEventListener('click',()=>{index=Math.max(index-1,0);paint()});
+paint();
 </script>
 </body>
 </html>
