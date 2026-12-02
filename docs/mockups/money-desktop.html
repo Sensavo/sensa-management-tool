@@ -31,10 +31,18 @@ h1{font-size:32px;line-height:38px;letter-spacing:-.035em;font-weight:700}
 .btn-lime{background:var(--lime);color:var(--coal)}
 .btn-soft{background:var(--inner);color:var(--sand)}
 
-/* місяць */
-.months{display:inline-flex;gap:4px;padding:4px;background:var(--inner);border-radius:24px;margin-bottom:8px}
-.months button{height:40px;padding:0 16px;border-radius:20px;font-size:14px;font-weight:600;color:var(--muted)}
-.months button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
+/* період */
+.period{display:flex;align-items:center;gap:8px;margin-bottom:18px}
+.scale{display:inline-flex;gap:4px;padding:4px;background:var(--inner);border-radius:24px;flex:none}
+.scale button{height:40px;padding:0 16px;border-radius:20px;font-size:14px;font-weight:600;color:var(--muted)}
+.scale button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
+.strip{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;padding:4px;
+  background:var(--inner);border-radius:24px;min-width:0}
+.strip::-webkit-scrollbar{display:none}
+.strip button{height:40px;padding:0 15px;border-radius:20px;font-size:14px;font-weight:600;
+  color:var(--muted);white-space:nowrap;flex:none}
+.strip button[aria-pressed=true]{background:var(--soft);color:var(--sand)}
+.strip button:last-child[aria-pressed=true]{background:var(--sand);color:var(--coal)}
 
 /* числа */
 .totals{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:28px}
@@ -86,7 +94,7 @@ h1{font-size:32px;line-height:38px;letter-spacing:-.035em;font-weight:700}
 .bar button{height:40px;padding:0 14px;border-radius:20px;font-size:14px;font-weight:600;color:var(--muted)}
 .bar button:hover{background:var(--soft-2)}
 .bar button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
-.bar .mic{width:40px;padding:0;display:grid;place-items:center}
+.bar .mic{width:40px;padding:0;display:grid;place-items:center;color:var(--sand)}
 .bar .mic.on{background:var(--clay);color:var(--coal)}
 .bar .sp{flex:1}
 .datewrap{position:relative;display:inline-flex}
@@ -131,9 +139,14 @@ h1{font-size:32px;line-height:38px;letter-spacing:-.035em;font-weight:700}
     </div>
   </div>
 
-  <div class="months">
-    <button>вересень</button><button>жовтень</button>
-    <button>листопад</button><button aria-pressed="true">грудень</button>
+  <div class="period">
+    <div class="scale" id="scale">
+      <button data-scale="week">тиждень</button>
+      <button data-scale="month" aria-pressed="true">місяць</button>
+      <button data-scale="quarter">квартал</button>
+      <button data-scale="year">рік</button>
+    </div>
+    <div class="strip" id="strip"></div>
   </div>
 
   <div class="totals">
@@ -199,7 +212,7 @@ h1{font-size:32px;line-height:38px;letter-spacing:-.035em;font-weight:700}
           <div class="field">
             <textarea placeholder="скажи або напиши">2 400 оренда зали</textarea>
             <div class="bar">
-              <button class="mic">◉</button>
+              <button class="mic" aria-label="записати голосом"><svg width="15" height="18" viewBox="0 0 15 18" fill="none" aria-hidden="true"><rect x="4.75" y="1" width="5.5" height="9" rx="2.75" fill="currentColor"/><path d="M2 8.4a5.5 5.5 0 0 0 11 0" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/><path d="M7.5 13.9V17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
               <button>вчора</button>
               <span class="datewrap"><button aria-pressed="true"><span class="lb">2 грудня</span></button>
                 <input type="date" value="2026-12-02"></span>
@@ -230,7 +243,7 @@ h1{font-size:32px;line-height:38px;letter-spacing:-.035em;font-weight:700}
     <div class="field">
       <textarea id="txt" placeholder="скажи або напиши: оренда 2400">2 400 оренда зали на грудень</textarea>
       <div class="bar">
-        <button class="mic" title="голос">◉</button>
+        <button class="mic" title="записати голосом"><svg width="15" height="18" viewBox="0 0 15 18" fill="none" aria-hidden="true"><rect x="4.75" y="1" width="5.5" height="9" rx="2.75" fill="currentColor"/><path d="M2 8.4a5.5 5.5 0 0 0 11 0" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/><path d="M7.5 13.9V17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
         <button data-day="yesterday">вчора</button>
         <span class="datewrap">
           <button aria-pressed="true" id="chip"><span class="lb">2 грудня</span></button>
@@ -265,7 +278,7 @@ document.querySelectorAll('.acts .btn').forEach(b=>b.addEventListener('click',()
     x.setAttribute('aria-pressed',String(x.dataset.dir===b.dataset.dir)));
   open();
 }));
-document.querySelectorAll('.seg, .tags, .months').forEach(row=>
+document.querySelectorAll('.seg, .tags').forEach(row=>
   row.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{
     row.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
   })));
@@ -304,6 +317,58 @@ document.querySelectorAll('.sort').forEach(sort=>{
     paint();
   }));
 });
+
+// ── періоди: тиждень від понеділка, місяць від 1-го, квартал, рік
+const MONTHS_SHORT=['січ','лют','бер','кві','тра','чер','лип','сер','вер','жов','лис','гру'];
+const strip=document.getElementById('strip');
+const d2=n=>String(n).padStart(2,'0');
+
+function periods(scale){
+  const now=new Date(), out=[];
+  if(scale==='week'){
+    const mon=new Date(now); mon.setDate(mon.getDate()-((mon.getDay()+6)%7));
+    for(let i=7;i>=0;i--){
+      const a=new Date(mon); a.setDate(a.getDate()-i*7);
+      const b=new Date(a); b.setDate(b.getDate()+6);
+      out.push({label:`${a.getDate()}.${d2(a.getMonth()+1)}—${b.getDate()}.${d2(b.getMonth()+1)}`});
+    }
+  } else if(scale==='month'){
+    for(let i=7;i>=0;i--){
+      const a=new Date(now.getFullYear(),now.getMonth()-i,1);
+      out.push({label:MONTHS_SHORT[a.getMonth()]+(a.getFullYear()!==now.getFullYear()?' '+String(a.getFullYear()).slice(2):'')});
+    }
+  } else if(scale==='quarter'){
+    const q=Math.floor(now.getMonth()/3);
+    for(let i=5;i>=0;i--){
+      const t=q-i, y=now.getFullYear()+Math.floor(t/4), qq=((t%4)+4)%4;
+      out.push({label:`${qq+1} кв`+(y!==now.getFullYear()?" '"+String(y).slice(2):'')});
+    }
+  } else {
+    for(let i=4;i>=0;i--) out.push({label:String(now.getFullYear()-i)});
+  }
+  return out;
+}
+
+function renderStrip(scale){
+  const list=periods(scale);
+  strip.innerHTML='';
+  list.forEach((p,i)=>{
+    const b=document.createElement('button');
+    b.textContent=p.label;
+    if(i===list.length-1)b.setAttribute('aria-pressed','true');
+    b.addEventListener('click',()=>{
+      strip.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+    });
+    strip.appendChild(b);
+  });
+  strip.scrollLeft=strip.scrollWidth;
+}
+
+document.querySelectorAll('#scale button').forEach(b=>b.addEventListener('click',()=>{
+  document.querySelectorAll('#scale button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+  renderStrip(b.dataset.scale);
+}));
+renderStrip('month');
 </script>
 </body>
 </html>
