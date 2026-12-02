@@ -80,7 +80,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { uk } from "date-fns/locale";
-import { MoreHorizontal, Search, ArrowUpRight } from "lucide-react";
+import { MoreHorizontal, Search, ArrowUpRight, Paperclip } from "lucide-react";
 
 // Garden-тема (затверджена 10.11 для головної) — на всьому застосунку, мобайл і десктоп.
 // Клас на <html>, щоб тема діставала й до шторок і діалогів, які рендеряться в портал поза маршрутом.
@@ -10436,6 +10436,19 @@ const MONEY_STYLES = `
   .money-screen .dates {padding-left:5px;gap:4px}
   .money-screen .month {margin-left:4px}
 }
+.money-screen .composer {position:relative}
+.money-screen .composer textarea {padding-right:78px;min-height:84px}
+.money-screen .mic-group {position:absolute;top:10px;right:14px;flex-direction:column}
+.money-screen .ctl.mic:disabled {width:40px;height:40px;padding:0;justify-content:center;background:var(--coal);opacity:1}
+.money-screen .ctl.mic:disabled svg {color:#ace66c;opacity:1}
+.money-screen .receipt-clip {margin-left:auto;width:42px;height:42px;border-radius:50%;display:grid;place-items:center;color:var(--coal)}
+.money-screen .receipt-clip:hover {background:var(--sand)}
+.money-screen .receipt-clip:disabled {opacity:.45}
+.money-screen .receipt-total {display:grid;gap:4px;margin:0 78px 10px 0;font-size:13px}
+.money-screen .receipt-total input {width:100%;max-width:180px;padding:6px 10px;border-radius:8px;background:var(--sand);color:var(--coal);font-size:18px}
+.money-screen .receipt-status {margin-top:12px;font-size:13px}
+.money-screen .modal > .send {margin:16px 0 0 auto;display:flex}
+
 `;
 
 const MONEY_CATEGORIES = {
@@ -10616,6 +10629,56 @@ const matchMoneyCategory = (text, tags) => {
   return tags.find(tag => phrase.includes(` ${tag} `));
 };
 
+const receiptLibrary = "https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist";
+let receiptLibraryLoad;
+function loadReceiptLibrary() {
+  if (!receiptLibraryLoad) {
+    receiptLibraryLoad = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = receiptLibrary + "/tesseract.min.js";
+      script.integrity = "sha384-r1ru3tcf6FhnCFR4B7pIFG+BhFF9LlFtz/P1y4pblWn3AGs9y3lBx5SKLNf4+rED";
+      script.crossOrigin = "anonymous";
+      script.onload = () => resolve(window.Tesseract);
+      script.onerror = () => {
+        script.remove();
+        receiptLibraryLoad = undefined;
+        reject(new Error("не вдалося завантажити розпізнавання"));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return receiptLibraryLoad;
+}
+
+function parseReceiptLines(rawText) {
+  const lines = rawText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const totalLabel = /^(загальна сума|сума до сплати|разом до сплати|до сплати|grand total|разом|всього|усього|total|сума)(?=[\s:=₴]|$)[\s:=₴]*/iu;
+  const moneyValue = /^(\d{1,3}(?:[.,\s]\d{3})+|\d+)(?:[.,](\d{2}))?(?:\s*(?:грн\.?|₴|uah))?$/iu;
+  const totals = [];
+  lines.forEach((line, index) => {
+    const label = line.match(totalLabel);
+    if (!label) return;
+    const value = (line.slice(label[0].length) || lines[index + 1] || "").match(moneyValue);
+    if (value) totals.push({ index, amount: value[1].replace(/\D/g, "") + "." + (value[2] || "00"),
+      priority: /до сплати|grand total/iu.test(label[1]) ? 1 : 0 });
+  });
+  totals.sort((a, b) => b.priority - a.priority || b.index - a.index);
+  const total = totals[0];
+  const conflicting = totals.some(candidate => candidate.priority === total.priority && candidate.amount !== total.amount);
+  const items = (total ? lines.slice(0, total.index) : lines)
+    .filter(line => !/^(?:(?:товарний|фіскальний|касовий) чек(?:\s*№.*)?|(?:сума знижки|пдв|знижка|підсумок|решта|картка|готівка|оплата|subtotal|tax)(?:\s|:).*)$/iu.test(line));
+  return { amount: conflicting ? "" : total?.amount || "", items: items.join("\n") };
+}
+
+function suggestReceiptCategory(text, direction) {
+  const tags = MONEY_CATEGORIES[direction];
+  const matched = matchMoneyCategory(text, tags);
+  if (matched) return matched;
+  if (direction === "out" && /папір|папер|фарб|клей|скотч|картон|серветк|тканин|олівц/iu.test(text)) return "матеріали";
+  if (direction === "in" && /квит(ок|к[аиів])/iu.test(text)) return "квитки";
+  return "інше";
+}
+
 const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
   const [direction, setDirection] = useState(initialDirection);
   const [text, setText] = useState("");
@@ -10624,6 +10687,11 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
   const [dateChoice, setDateChoice] = useState("default");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [receiptAmount, setReceiptAmount] = useState(null);
+  const [reading, setReading] = useState(false);
+  const receiptJob = useRef(null);
+  const fileInput = useRef(null);
+  const receiptMode = receiptAmount !== null;
   const dialogRef = useRef(null);
   const textareaRef = useRef(null);
   const saveInProgress = useRef(false);
@@ -10634,6 +10702,7 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
     dialog.showModal();
     if (window.matchMedia("(min-width: 761px)").matches) textareaRef.current.focus();
     return () => {
+      receiptJob.current?.abort();
       dialog.close();
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
@@ -10644,16 +10713,70 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
 
   const close = () => { if (!saveInProgress.current) onClose(); };
 
+  const readReceipt = async event => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (!file || receiptJob.current || saveInProgress.current) return;
+    if (file.size > 15 * 1024 * 1024) {
+      setError("обери фото до 15 МБ");
+      return;
+    }
+    const job = new AbortController();
+    receiptJob.current = job;
+    setReading(true);
+    setError("");
+    let worker;
+    let timer;
+    let failRecognition;
+    try {
+      const failure = new Promise((_, reject) => {
+        failRecognition = reject;
+        job.signal.addEventListener("abort", () => reject(new Error("скасовано")), { once: true });
+        timer = setTimeout(() => reject(new Error("час вичерпано")), 120000);
+      });
+      const recognize = async () => {
+        const library = await loadReceiptLibrary();
+        if (job.signal.aborted) return;
+        worker = await library.createWorker("ukr", 1, {
+          workerPath: receiptLibrary + "/worker.min.js",
+          corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@6.0.0",
+          langPath: "https://cdn.jsdelivr.net/npm/@tesseract.js-data/ukr@1.0.0/4.0.0_best_int",
+          errorHandler: failRecognition,
+        });
+        if (job.signal.aborted) { worker.terminate(); return; }
+        const result = await worker.recognize(file);
+        return result.data.text.trim();
+      };
+      const raw = await Promise.race([recognize(), failure]);
+      if (!raw) throw new Error("фото без читабельного тексту");
+      const draft = parseReceiptLines(raw);
+      setReceiptAmount(draft.amount);
+      setText(previous => receiptMode ? draft.items : [previous.trim(), draft.items].filter(Boolean).join("\n"));
+      setCategory(previous => (!receiptMode && previous) || suggestReceiptCategory(draft.items, direction));
+    } catch {
+      if (!job.signal.aborted) setError("не вдалося прочитати чек. спробуй чіткіше фото або введи запис вручну");
+    } finally {
+      clearTimeout(timer);
+      worker?.terminate();
+      if (!job.signal.aborted) setReading(false);
+      job.abort();
+      receiptJob.current = null;
+    }
+  };
+
   const save = async (event) => {
     event.preventDefault();
-    if (saveInProgress.current || !text.trim()) return;
+    if (reading || saveInProgress.current || (!receiptMode && !text.trim())) return;
     saveInProgress.current = true;
     setSaving(true);
     setError("");
     try {
-      const { data } = await api.parseFinanceEntry(text.trim());
+      const data = receiptMode ? {
+        amount: /^\d+(?:[.,]\d{1,2})?$/.test(receiptAmount.trim()) ? Number(receiptAmount.replace(",", ".")) : 0,
+        category: selectedCategory, comment: text.trim(),
+      } : (await api.parseFinanceEntry(text.trim())).data;
       if (!Number.isFinite(data.amount) || data.amount <= 0) {
-        setError("вкажи суму в тексті");
+        setError(receiptMode ? "перевір суму чека" : "вкажи суму в тексті");
         return;
       }
       const categoryFromApi = tags.includes(data.category) ? data.category : "інше";
@@ -10688,22 +10811,26 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
         <div className="modal-top">
           <div className="switch" aria-label="напрямок">
             {Object.entries(MONEY_DIRECTIONS).map(([value, label]) => (
-              <button type="button" key={value} aria-pressed={direction === value} disabled={saving}
-                onClick={() => { setDirection(value); setCategory(null); setError(""); }}>{label}</button>
+              <button type="button" key={value} aria-pressed={direction === value} disabled={saving || reading}
+                onClick={() => { setDirection(value); setCategory(receiptMode ? suggestReceiptCategory(text, value) : null); setError(""); }}>{label}</button>
             ))}
           </div>
           <button className="x" type="button" aria-label="закрити" onClick={close} disabled={saving}>✕</button>
         </div>
         <div className="composer">
-          <textarea ref={textareaRef} rows={2} aria-label="запис про гроші" placeholder="скажи або напиши: оренда 2400"
-            value={text} readOnly={saving} onChange={event => { setText(event.target.value); setError(""); }} />
-          <div className="bar">
+          {receiptMode && <label className="receipt-total">сума чека, ₴
+            <input aria-label="сума чека" inputMode="decimal" value={receiptAmount} required
+              disabled={saving || reading} onChange={event => setReceiptAmount(event.target.value)} />
+          </label>}
+          <textarea ref={textareaRef} rows={receiptMode ? 4 : 2} aria-label={receiptMode ? "позиції чека" : "запис про гроші"} placeholder="скажи або напиши: оренда 2400"
+            value={text} readOnly={saving || reading} onChange={event => { setText(event.target.value); setError(""); }} />
             <span className="mic-group">
-              <button type="button" className="ctl mic" disabled aria-describedby="money-mic-hint">
-                <MoneyIcon name="mic" />голос
+              <button type="button" className="ctl mic" disabled aria-label="голос" aria-describedby="money-mic-hint">
+                <MoneyIcon name="mic" />
               </button>
               <span id="money-mic-hint" className="mic-hint">поки через бота</span>
             </span>
+          <div className="bar">
             <span className="dates">
               <button type="button" className="ctl" aria-pressed={dateChoice === "yesterday"} disabled={saving}
                 onClick={() => {
@@ -10729,21 +10856,29 @@ const MoneyComposer = ({ initialDirection, onClose, onSaved }) => {
               </span>
             </span>
             <span className="sp" />
-            <button type="submit" className="send" data-testid="money-save-btn" disabled={saving || !text.trim()}>
-              {saving ? "зберігаю…" : "зберегти"}<MoneyIcon name="save" />
-            </button>
+            <input ref={fileInput} type="file" hidden accept="image/png,image/jpeg,image/webp"
+              onChange={readReceipt} />
+            <button type="button" className="receipt-clip" aria-label="додати фото чека"
+              title="додати фото чека" disabled={saving || reading}
+              onClick={() => fileInput.current.click()}><Paperclip size={19} /></button>
           </div>
         </div>
         <div className="tags-row">
           <span className="cap">категорія</span>
           <div className="tags">
             {tags.map(tag => (
-              <button type="button" key={tag} aria-pressed={selectedCategory === tag} disabled={saving}
+              <button type="button" key={tag} aria-pressed={selectedCategory === tag} disabled={saving || reading}
                 onClick={() => { setCategory(tag); setError(""); }}>{tag}</button>
             ))}
           </div>
         </div>
+        {(reading || receiptMode) && <p className="receipt-status" role="status">
+          {reading ? "читаю чек…" : "перевір суму, позиції та категорію перед збереженням"}
+        </p>}
         {error && <p role="alert" className="form-error">{error}</p>}
+            <button type="submit" className="send" data-testid="money-save-btn" disabled={saving || reading || (receiptMode ? !receiptAmount.trim() : !text.trim())}>
+              {saving ? "зберігаю…" : "зберегти"}<MoneyIcon name="save" />
+            </button>
       </form>
     </dialog>
   );
