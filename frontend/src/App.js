@@ -196,7 +196,7 @@ const TeamworkTaskFields = ({ task, setTask }) => {
             });
           }}
         />
-        <span className="teamwork-label">teamwork</span>
+        <span className="teamwork-label">спільне завдання</span>
         <span className="teamwork-hint">додати в Google Calendar</span>
       </label>
       {teamwork && (
@@ -7823,6 +7823,56 @@ const DayOffDialog = ({ open, onOpenChange, mobile = false }) => {
   );
 };
 
+const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave }) => {
+  const today = formatDateLocal(new Date());
+  const days = [["сьогодні", 0], ["завтра", 1], ["+3д", 3], ["+1 тиж", 7]];
+  const otherDate = !days.some(([, offset]) => shiftDateLocal(today, offset) === task.date);
+  const update = (field, value) => setTask(previous => ({ ...previous, [field]: value }));
+  return (
+    <div className="dsk-new-task">
+      <DialogTitle>нове завдання</DialogTitle>
+      <label className="task-field">назва
+        <input autoFocus value={task.title} placeholder="що треба зробити?" onChange={e => update("title", e.target.value)} data-testid="new-task-title" />
+      </label>
+      <fieldset><legend>коли</legend>
+        <div className="task-days">
+          {days.map(([label, offset]) => {
+            const date = shiftDateLocal(today, offset);
+            return <button key={offset} type="button" aria-pressed={task.date === date} onClick={() => update("date", date)}
+              data-testid={`new-task-date-${label}`}>{label}</button>;
+          })}
+          <button type="button" aria-pressed={otherDate} onClick={onCalendar} data-testid="new-task-date-custom"><CalendarIcon size={16} />{otherDate ? formatDateUkrainian(task.date) : "інша"}</button>
+        </div>
+      </fieldset>
+      <div className="task-assignment">
+        <label className="task-field">виконавець
+          <select value={task.assignee} onChange={e => update("assignee", e.target.value)}>
+            {ASSIGNEE_OPTIONS.map(role => <option key={role.id} value={role.id}>{role.label}</option>)}
+          </select>
+        </label>
+        <label className="task-field">подія
+          <select value={task.event_id || ""} onChange={e => update("event_id", e.target.value)}>
+            <option value="">без події</option>
+            {events.filter(e => !e.cancelled).sort((a, b) => new Date(a.date) - new Date(b.date)).map(e =>
+              <option key={e.id} value={e.id}>{formatDateUkrainian(e.date)} — {e.title}</option>)}
+          </select>
+        </label>
+      </div>
+      <TeamworkTaskFields task={task} setTask={setTask} />
+      <details className="task-appearance">
+        <summary>іконка й колір</summary>
+        <div className="task-icons">{TASK_ICONS.map(({ value, Icon }) =>
+          <button type="button" key={value} aria-label={value} aria-pressed={task.icon === value}
+            onClick={() => update("icon", value)} data-testid={`new-task-icon-${value}`}><Icon size={18} /></button>)}</div>
+        <div className="task-colors">{["manager","red","purple","smm","blue","orange","pink","teal"].map(color =>
+          <button type="button" key={color} aria-label={color} aria-pressed={task.color === color}
+            onClick={() => update("color", color)} data-testid={`new-task-color-${color}`}><i style={{ background: M_TASK_COLOR_MAP[color] }} /></button>)}</div>
+      </details>
+      <button type="button" className="task-create" disabled={!task.title.trim()} onClick={onSave} data-testid="new-task-create">створити завдання</button>
+    </div>
+  );
+};
+
 const DesktopDashboard = () => {
   const { events, settings, standaloneTasks, smmTasksDefinition, allTaskDefs, refreshEvents, refreshStandaloneTasks } = useApp();
   const { pushUndo } = useUndo();
@@ -8817,166 +8867,9 @@ const DesktopDashboard = () => {
 
       {/* Dialogs */}
       <Dialog open={showTaskDialog} onOpenChange={setShowTaskDialog}>
-        <DialogContent className="dsk-task-dialog sm:max-w-[420px] !p-5 sm:!p-6">
-          {(() => {
-            const PALETTE = [
-              {c:'manager',bg:'#1A1717'}, {c:'red',bg:'#FF8370'}, {c:'purple',bg:'#9333EA'},
-              {c:'smm',bg:'#059669'}, {c:'blue',bg:'#3B82F6'}, {c:'orange',bg:'#C4703D'},
-              {c:'pink',bg:'#FF8370'}, {c:'teal',bg:'#14B8A6'},
-            ];
-            const COLOR_MAP = Object.fromEntries(PALETTE.map(p => [p.c, p.bg]));
-            const selectedHex = COLOR_MAP[newTask.color] || '#1A1717';
-            const today = new Date();
-            const dt = (offset) => { const d = new Date(today); d.setDate(d.getDate() + offset); return formatDateLocal(d); };
-            const dateChips = [
-              { label: "сьогодні", value: dt(0) },
-              { label: "завтра",  value: dt(1) },
-              { label: "+3д",     value: dt(3) },
-              { label: "+1 тиж",  value: dt(7) },
-            ];
-            const isCustomDate = !dateChips.some(c => c.value === newTask.date);
-            return (
-              <>
-                {/* Header inline: title + assignee chip + event chip */}
-                <div className="flex items-baseline gap-2 mb-4 pr-10 flex-wrap">
-                  <DialogTitle className="text-[20px] font-semibold tracking-tight">нове завдання</DialogTitle>
-                  <span className="relative inline-flex items-center text-[11px] font-medium text-[#1A1717]/55">
-                    <span className="w-1.5 h-1.5 rounded-full mr-1.5" style={{ background: selectedHex }} />
-                    <select
-                      value={newTask.assignee || "manager"}
-                      onChange={(e) => {
-                        const a = e.target.value;
-                        setNewTask({ ...newTask, assignee: a });
-                        setDialogColumnName(a === "smm" ? "SMM" : a === "marketer" ? "Marketer" : "Manager");
-                      }}
-                      className="appearance-none bg-transparent cursor-pointer outline-none border-none pr-3.5 text-[11px] uppercase tracking-wider"
-                    >
-                      <option value="manager">Manager</option>
-                      <option value="smm">SMM</option>
-                      <option value="marketer">Marketer</option>
-                    </select>
-                    <ChevronDown className="w-3 h-3 absolute right-0 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  </span>
-                  <span className="relative inline-flex items-center text-[11px] font-medium text-[#1A1717]/55 max-w-[180px]">
-                    <span className="mr-1 opacity-50">·</span>
-                    <select
-                      value={newTask.event_id || ""}
-                      onChange={(e) => setNewTask({ ...newTask, event_id: e.target.value })}
-                      className="appearance-none bg-transparent cursor-pointer outline-none border-none pr-3.5 text-[11px] uppercase tracking-wider truncate"
-                    >
-                      <option value="">— без події</option>
-                      {[...events]
-                        .filter(e => !e.cancelled)
-                        .sort((a, b) => new Date(a.date) - new Date(b.date))
-                        .map(ev => {
-                          const d = new Date(ev.date);
-                          return <option key={ev.id} value={ev.id}>{`${d.getDate()} ${UK_MONTHS_NOMINATIVE[d.getMonth()]} — ${ev.title}`}</option>;
-                        })}
-                    </select>
-                    <ChevronDown className="w-3 h-3 absolute right-0 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  </span>
-                </div>
-
-                {/* Title input */}
-                <Input
-                  autoFocus
-                  placeholder="що треба зробити?"
-                  value={newTask.title}
-                  onChange={(e) => setNewTask({ ...newTask, title: e.target.value })}
-                  onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && newTask.title?.trim()) handleCreateTask(); }}
-                  className="w-full h-12 px-4 rounded-xl bg-[#F1EEE7] border-2 border-transparent text-[15px] placeholder:text-[#1A1717]/35 focus:outline-none focus:border-[#1A1717] transition-colors"
-                  data-testid="new-task-title"
-                />
-
-                {/* Date chips — single row */}
-                <div className="mt-3 flex gap-1.5 overflow-x-auto pb-0.5 -mx-1 px-1 scrollbar-hide">
-                  {dateChips.map(chip => {
-                    const sel = newTask.date === chip.value;
-                    return (
-                      <button
-                        key={chip.value}
-                        type="button"
-                        onClick={() => setNewTask({ ...newTask, date: chip.value })}
-                        className={`shrink-0 h-9 px-3.5 rounded-full text-[12.5px] font-medium transition-colors ${
-                          sel ? 'bg-[#1A1717] text-[#F6F5F1]' : 'bg-[#F1EEE7] text-[#1A1717] ring-1 ring-black/8 hover:ring-black/25'
-                        }`}
-                        data-testid={`new-task-date-${chip.label}`}
-                      >{chip.label}</button>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    onClick={() => setShowTaskCalendar(true)}
-                    className={`shrink-0 h-9 px-3.5 rounded-full text-[12.5px] font-medium transition-colors inline-flex items-center gap-1.5 ${
-                      isCustomDate ? 'bg-[#1A1717] text-[#F6F5F1]' : 'bg-[#F1EEE7] text-[#1A1717] ring-1 ring-black/8 hover:ring-black/25'
-                    }`}
-                    data-testid="new-task-date-custom"
-                  >
-                    <CalendarIcon className="w-3 h-3" />
-                    {isCustomDate ? formatDateUkrainian(newTask.date) : 'інша'}
-                  </button>
-                </div>
-
-                {/* Icons (left, big grid) + colors (right, tight vertical strip) */}
-                <div className="mt-4 p-3 rounded-2xl bg-[#F1EEE7] ring-1 ring-black/[0.06] flex gap-3">
-                  <div className="flex-1 grid grid-cols-7 gap-1.5">
-                    {CUSTOM_TASK_ICONS.map(opt => {
-                      const sel = newTask.icon === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          onClick={() => setNewTask({ ...newTask, icon: opt.value })}
-                          className="aspect-square rounded-xl flex items-center justify-center transition-colors active:scale-95"
-                          style={{
-                            background: sel ? selectedHex : 'transparent',
-                            color: sel ? '#FFFFFF' : '#1A1717',
-                            boxShadow: sel ? `0 4px 10px ${selectedHex}40` : 'none',
-                          }}
-                          data-testid={`new-task-icon-${opt.value}`}
-                        ><opt.Icon className="w-4 h-4" /></button>
-                      );
-                    })}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5 self-center pl-3 border-l border-black/[0.06]">
-                    {PALETTE.map(({c,bg}) => {
-                      const sel = newTask.color === c || (c === 'manager' && (!newTask.color || newTask.color === 'standard'));
-                      return (
-                        <button
-                          key={c}
-                          type="button"
-                          onClick={() => setNewTask({...newTask, color: c})}
-                          className="rounded-full transition-colors active:scale-95 flex items-center justify-center"
-                          style={{ width: 18, height: 18 }}
-                          aria-label={c}
-                          data-testid={`new-task-color-${c}`}
-                        >
-                          <span className="rounded-full block"
-                            style={{
-                              width: sel ? 12 : 14, height: sel ? 12 : 14, background: bg,
-                              boxShadow: sel ? `0 0 0 2px #FFFFFF, 0 0 0 3.5px ${bg}` : 'none',
-                            }} />
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* (Event picker is now in the header chip-row) */}
-                <TeamworkTaskFields task={newTask} setTask={setNewTask} />
-
-                {/* CTA */}
-                <button
-                  onClick={handleCreateTask}
-                  disabled={!newTask.title?.trim()}
-                  className="mt-4 w-full h-12 rounded-full bg-[#1A1717] text-[#F6F5F1] font-medium text-[14px] transition-colors hover:bg-[#2a2424] disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2 active:scale-[0.98]"
-                  data-testid="new-task-create"
-                >
-                  створити <ChevronRight className="w-4 h-4" />
-                </button>
-              </>
-            );
-          })()}
+        <DialogContent className="dsk-task-dialog dsk-create-dialog">
+          <DesktopNewTaskFields task={newTask} setTask={setNewTask} events={events}
+            onCalendar={() => setShowTaskCalendar(true)} onSave={handleCreateTask} />
         </DialogContent>
       </Dialog>
 
@@ -9261,148 +9154,9 @@ const DesktopDashboard = () => {
       </FullscreenModal>
 
       <Dialog open={showSMMTaskDialog} onOpenChange={setShowSMMTaskDialog}>
-        <DialogContent className="dsk-task-dialog sm:max-w-[420px] !p-5 sm:!p-6">
-          {(() => {
-            const PALETTE = [
-              {c:'manager',bg:'#1A1717'}, {c:'red',bg:'#FF8370'}, {c:'purple',bg:'#9333EA'},
-              {c:'smm',bg:'#059669'}, {c:'blue',bg:'#3B82F6'}, {c:'orange',bg:'#C4703D'},
-              {c:'pink',bg:'#FF8370'}, {c:'teal',bg:'#14B8A6'},
-            ];
-            const COLOR_MAP = Object.fromEntries(PALETTE.map(p => [p.c, p.bg]));
-            const selectedHex = COLOR_MAP[newSMMTask.color] || '#1A1717';
-            const today = new Date();
-            const dt = (offset) => { const d = new Date(today); d.setDate(d.getDate() + offset); return formatDateLocal(d); };
-            const dateChips = [
-              { label: "сьогодні", value: dt(0) },
-              { label: "завтра",  value: dt(1) },
-              { label: "+3д",     value: dt(3) },
-              { label: "+1 тиж",  value: dt(7) },
-            ];
-            const isCustomDate = !dateChips.some(c => c.value === newSMMTask.date);
-            return (
-              <>
-                <div className="flex items-baseline gap-2 mb-4 pr-10 flex-wrap">
-                  <DialogTitle className="text-[20px] font-semibold tracking-tight">нове завдання</DialogTitle>
-                  <span className="relative inline-flex items-center text-[11px] font-medium text-[#1A1717]/55">
-                    <span className="w-1.5 h-1.5 rounded-full mr-1.5" style={{ background: selectedHex }} />
-                    <select
-                      value={newSMMTask.assignee || "smm"}
-                      onChange={(e) => {
-                        const a = e.target.value;
-                        setNewSMMTask({ ...newSMMTask, assignee: a });
-                        setDialogColumnName(a === "smm" ? "SMM" : a === "marketer" ? "Marketer" : "Manager");
-                      }}
-                      className="appearance-none bg-transparent cursor-pointer outline-none border-none pr-3.5 text-[11px] uppercase tracking-wider"
-                    >
-                      <option value="manager">Manager</option>
-                      <option value="smm">SMM</option>
-                      <option value="marketer">Marketer</option>
-                    </select>
-                    <ChevronDown className="w-3 h-3 absolute right-0 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  </span>
-                  <span className="relative inline-flex items-center text-[11px] font-medium text-[#1A1717]/55 max-w-[180px]">
-                    <span className="mr-1 opacity-50">·</span>
-                    <select
-                      value={newSMMTask.event_id || ""}
-                      onChange={(e) => setNewSMMTask({ ...newSMMTask, event_id: e.target.value })}
-                      className="appearance-none bg-transparent cursor-pointer outline-none border-none pr-3.5 text-[11px] uppercase tracking-wider truncate"
-                    >
-                      <option value="">— без події</option>
-                      {[...events]
-                        .filter(e => !e.cancelled)
-                        .sort((a, b) => new Date(a.date) - new Date(b.date))
-                        .map(ev => {
-                          const d = new Date(ev.date);
-                          return <option key={ev.id} value={ev.id}>{`${d.getDate()} ${UK_MONTHS_NOMINATIVE[d.getMonth()]} — ${ev.title}`}</option>;
-                        })}
-                    </select>
-                    <ChevronDown className="w-3 h-3 absolute right-0 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  </span>
-                </div>
-
-                <Input
-                  autoFocus
-                  placeholder="що треба зробити?"
-                  value={newSMMTask.title}
-                  onChange={(e) => setNewSMMTask({ ...newSMMTask, title: e.target.value })}
-                  onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && newSMMTask.title?.trim()) handleCreateSMMTask(); }}
-                  className="w-full h-12 px-4 rounded-xl bg-[#F1EEE7] border-2 border-transparent text-[15px] placeholder:text-[#1A1717]/35 focus:outline-none focus:border-[#1A1717] transition-colors"
-                />
-
-                <div className="mt-3 flex gap-1.5 overflow-x-auto pb-0.5 -mx-1 px-1 scrollbar-hide">
-                  {dateChips.map(chip => {
-                    const sel = newSMMTask.date === chip.value;
-                    return (
-                      <button key={chip.value} type="button"
-                        onClick={() => setNewSMMTask({ ...newSMMTask, date: chip.value })}
-                        className={`shrink-0 h-9 px-3.5 rounded-full text-[12.5px] font-medium transition-colors ${
-                          sel ? 'bg-[#1A1717] text-[#F6F5F1]' : 'bg-[#F1EEE7] text-[#1A1717] ring-1 ring-black/8 hover:ring-black/25'
-                        }`}
-                      >{chip.label}</button>
-                    );
-                  })}
-                  <button type="button"
-                    onClick={() => setShowSMMCalendar(true)}
-                    className={`shrink-0 h-9 px-3.5 rounded-full text-[12.5px] font-medium transition-colors inline-flex items-center gap-1.5 ${
-                      isCustomDate ? 'bg-[#1A1717] text-[#F6F5F1]' : 'bg-[#F1EEE7] text-[#1A1717] ring-1 ring-black/8 hover:ring-black/25'
-                    }`}
-                  >
-                    <CalendarIcon className="w-3 h-3" />
-                    {isCustomDate ? formatDateUkrainian(newSMMTask.date) : 'інша'}
-                  </button>
-                </div>
-
-                <div className="mt-4 p-3 rounded-2xl bg-[#F1EEE7] ring-1 ring-black/[0.06] flex gap-3">
-                  <div className="flex-1 grid grid-cols-7 gap-1.5">
-                    {SMM_TASK_ICONS.map(opt => {
-                      const sel = newSMMTask.icon === opt.value;
-                      return (
-                        <button key={opt.value} type="button"
-                          onClick={() => setNewSMMTask({ ...newSMMTask, icon: opt.value })}
-                          className="aspect-square rounded-xl flex items-center justify-center transition-colors active:scale-95"
-                          style={{
-                            background: sel ? selectedHex : 'transparent',
-                            color: sel ? '#FFFFFF' : '#1A1717',
-                            boxShadow: sel ? `0 4px 10px ${selectedHex}40` : 'none',
-                          }}
-                        ><opt.Icon className="w-4 h-4" /></button>
-                      );
-                    })}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5 self-center pl-3 border-l border-black/[0.06]">
-                    {PALETTE.map(({c,bg}) => {
-                      const sel = newSMMTask.color === c || (c === 'manager' && (!newSMMTask.color || newSMMTask.color === 'standard'));
-                      return (
-                        <button key={c} type="button"
-                          onClick={() => setNewSMMTask({...newSMMTask, color: c})}
-                          className="rounded-full transition-colors active:scale-95 flex items-center justify-center"
-                          style={{ width: 18, height: 18 }}
-                          aria-label={c}
-                        >
-                          <span className="rounded-full block"
-                            style={{
-                              width: sel ? 12 : 14, height: sel ? 12 : 14, background: bg,
-                              boxShadow: sel ? `0 0 0 2px #FFFFFF, 0 0 0 3.5px ${bg}` : 'none',
-                            }} />
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* (Event picker is now in the header chip-row) */}
-                <TeamworkTaskFields task={newSMMTask} setTask={setNewSMMTask} />
-
-                <button
-                  onClick={handleCreateSMMTask}
-                  disabled={!newSMMTask.title?.trim()}
-                  className="mt-4 w-full h-12 rounded-full bg-[#1A1717] text-[#F6F5F1] font-medium text-[14px] transition-colors hover:bg-[#2a2424] disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2 active:scale-[0.98]"
-                >
-                  створити <ChevronRight className="w-4 h-4" />
-                </button>
-              </>
-            );
-          })()}
+        <DialogContent className="dsk-task-dialog dsk-create-dialog">
+          <DesktopNewTaskFields task={newSMMTask} setTask={setNewSMMTask} events={events}
+            onCalendar={() => setShowSMMTaskCalendar(true)} onSave={handleCreateSMMTask} />
         </DialogContent>
       </Dialog>
 

@@ -631,3 +631,24 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
   .overdue-cleanup-dialog .overdue-cleanup-header { padding-right: 48px; }
   .overdue-cleanup-dialog .overdue-cleanup-board { min-height: calc(100dvh - 170px); }
 }
+
+@media (min-width: 1024px) {
+  .sensa-home .dsk-create-dialog { max-width: 496px; padding: 30px; }
+  .dsk-new-task { display: grid; gap: 18px; }
+  .sensa-home .dsk-new-task h2 { font: 700 28px/1.15 Geist, Arial, sans-serif; letter-spacing: -.035em; margin: 0 36px 4px 0; }
+  .dsk-new-task fieldset { min-width: 0; }
+  .dsk-new-task .task-field, .dsk-new-task legend { font-size: 14px; font-weight: 600; color: var(--d-muted); }
+  .dsk-new-task .task-field { display: grid; gap: 6px; min-width: 0; }
+  .dsk-new-task :is(input:not([type=time]),select) { height: 48px; min-width: 0; width: 100%; padding: 0 14px; border-radius: 14px; background: var(--d-soft); color: var(--d-ink); font: 500 16px Geist, Arial, sans-serif; }
+  .dsk-new-task :is(input,select,button,summary):focus-visible { outline: 2px solid var(--garden-moss); outline-offset: 2px; }
+  .task-assignment { display: grid; grid-template-columns: 1fr 1.3fr; gap: 8px; }
+  .task-days, .task-icons, .task-colors { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  .task-days button, .task-icons button, .task-colors button { min-width: 44px; min-height: 44px; padding: 0 12px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; background: var(--d-soft); color: var(--d-ink); border-radius: 22px; font-size: 14px; font-weight: 600; }
+  .dsk-new-task button[aria-pressed=true] { background: var(--garden-moss); color: white; }
+  .dsk-new-task .teamwork-fields { margin: 0; }
+  .dsk-new-task .teamwork-toggle { min-height: 48px; }
+  .task-appearance summary { cursor: pointer; padding: 12px 0; color: var(--d-muted); font-weight: 600; }
+  .task-colors i { width: 16px; height: 16px; border-radius: 50%; }
+  .dsk-new-task .task-create { min-height: 48px; border-radius: 24px; background: var(--garden-lime); color: var(--garden-coal); font-weight: 600; }
+  .dsk-new-task .task-create:disabled { background: var(--d-soft); color: var(--d-muted); }
+}
