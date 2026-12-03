@@ -76,6 +76,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Calendar } from "@/components/ui/calendar";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -1098,7 +1099,7 @@ const goBackOr = (navigate, fallback) => {
 };
 
 // Bottom Navigation — 4 розділи (сьогодні / події / контент / ще)
-const MORE_NAV_PATHS = ["/more", "/smm", "/cal", "/stats", "/analytics", "/settings"];
+const MORE_NAV_PATHS = ["/more", "/money", "/smm", "/cal", "/stats", "/analytics", "/settings"];
 const BottomNav = () => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -7262,7 +7263,7 @@ const OverdueCleanupBoard = ({ tasksByTeam, assignee, todayStr, onOpenTask, mobi
       return (a.task_name || "").localeCompare(b.task_name || "");
     });
     return [
-      { id: "backlog", label: "позавчора+", date: yesterday, items: sortTasks(dates.backlog), accent: "danger" },
+      { id: "backlog", label: "раніше", date: shiftDateLocal(todayStr, -2), items: sortTasks(dates.backlog), accent: "danger" },
       { id: "yesterday", label: "вчора", date: yesterday, items: sortTasks(dates.yesterday), accent: "warn" },
       { id: "today", label: "сьогодні", date: todayStr, items: sortTasks(dates.today), accent: "neutral" },
       { id: "tomorrow", label: "завтра", date: tomorrow, items: sortTasks(dates.tomorrow), accent: "neutral" },
@@ -7456,8 +7457,8 @@ const OverdueCleanupBoard = ({ tasksByTeam, assignee, todayStr, onOpenTask, mobi
     <div className="overdue-cleanup-page">
       <div className="overdue-cleanup-header">
         <div>
-          <h2>навести порядок в тасках</h2>
-          <p>{mobile ? "кинь картки швидко на сьогодні / завтра або видали зайве" : "перетягни картки між днями або кинь швидко на сьогодні / завтра"}</p>
+          <DialogTitle>протерміновані завдання</DialogTitle>
+          <DialogDescription>Перетягни завдання на потрібний день або вибери «сьогодні» чи «завтра» на картці.</DialogDescription>
         </div>
         <div className={`overdue-cleanup-total ${cleanupTotal > 12 ? 'danger' : cleanupTotal > 7 ? 'warn' : ''}`}>
           {cleanupTotal > 12 ? 'багацько тасків' : `${cleanupTotal} тасків`}
@@ -7476,7 +7477,7 @@ const OverdueCleanupBoard = ({ tasksByTeam, assignee, todayStr, onOpenTask, mobi
               <div className="overdue-cleanup-column-head">
                 <div>
                   <p>{column.label}</p>
-                  <span>{formatDateUkrainian(column.date)}</span>
+                  <span>{column.id === "backlog" ? "до " : ""}{formatDateUkrainian(column.date)}{column.id === "backlog" ? " включно" : ""}</span>
                 </div>
                 <strong>{overloaded ? 'багацько тасків' : column.items.length}</strong>
               </div>
@@ -8096,10 +8097,6 @@ const DesktopDashboard = () => {
     const spots = Number(nextEvent.spots) || 10;
     return { chip, openText, hasBooking, booked, spots, pct: Math.min(100, Math.round((booked / spots) * 100)) };
   })();
-  const deskActor = getActorUser();
-  const DESK_ACTOR_INITIALS = { manager: 'М', smm: 'S', marketer: 'Мк' };
-  const DESK_ACTOR_NAMES = { manager: 'менеджер', smm: 'smm', marketer: 'маркетинг' };
-
   const handleToggleTask = async (eventId, reminderId, completed, isStandalone) => {
     try {
       if (isStandalone) {
@@ -8151,20 +8148,20 @@ const DesktopDashboard = () => {
     } catch { toast.error("помилка"); }
   };
 
-  const handleDateClick = (date) => {
-    if (date) {
-      const dateStr = formatDateLocal(date);
-      const element = document.querySelector(`[data-event-date="${dateStr}"]`);
-      if (element) {
-        const scrollContainer = element.closest('.column-content');
-        if (scrollContainer) {
-          const offset = element.offsetTop - scrollContainer.offsetTop - 10;
-          scrollContainer.scrollTo({ top: offset, behavior: 'smooth' });
-        }
-        element.classList.add('event-highlight');
-        setTimeout(() => element.classList.remove('event-highlight'), 2000);
-      }
-    }
+  const [calendarDay, setCalendarDay] = useState(null);
+  const dateKey = calendarDay && formatDateLocal(calendarDay);
+  const calendarEvents = dateKey
+    ? events.filter(event => getEventDateKey(event) === dateKey && (isArchiveMonth(currentMonth, today) || (!event.cancelled && !event.archived)))
+        .sort((a, b) => (a.start_time || "").localeCompare(b.start_time || ""))
+    : allEvents;
+  const changeCalendarMonth = month => {
+    setCalendarDay(null);
+    setCurrentMonth(month);
+  };
+  const homeHeading = useRef(null);
+  const closeMoney = () => {
+    closeView();
+    requestAnimationFrame(() => homeHeading.current?.focus({ preventScroll: true }));
   };
 
   // URL is the source of truth for which overlay is open, so every event and
@@ -8627,19 +8624,21 @@ const DesktopDashboard = () => {
     <div className="desktop-dashboard dsk-home">
       <header className="desktop-header dsk-top">
         <div className="desktop-header-left dsk-top-title">
+          <h1 ref={homeHeading} tabIndex={-1} className="dsk-h1">сьогодні</h1>
           <div className="dsk-date">{withUaApostrophe(todayFormatted.weekday)}, {todayFormatted.day} {todayFormatted.month}</div>
-          <h1 className="dsk-h1">сьогодні</h1>
         </div>
         <div className="desktop-header-right">
-          <button className="desktop-header-btn" onClick={() => openView("money")} title="гроші" aria-label="гроші" data-testid="money-btn"><Wallet className="w-5 h-5" /></button>
-          <button className="desktop-header-btn" onClick={() => openView("stats")} title="аналітика" aria-label="аналітика" data-testid="analytics-btn"><BarChart3 className="w-5 h-5" /></button>
-          <button className="desktop-header-btn" onClick={() => navigate("/content")} title="контент" aria-label="контент" data-testid="content-btn"><FileText className="w-5 h-5" /></button>
-          <button className="desktop-header-btn" onClick={() => setShowDayOffDialog(true)} title="вихідний" aria-label="вихідний" data-testid="dayoff-btn"><Coffee className="w-5 h-5" /></button>
-          <button className="desktop-header-btn" onClick={() => openView("settings")} title="налаштування" aria-label="налаштування"><Settings className="w-5 h-5" /></button>
+          <button className="desktop-header-btn dsk-section-link" onClick={() => navigate("/content")} data-testid="content-btn"><FileText aria-hidden="true" />контент-план</button>
+          <button className="desktop-header-btn dsk-section-link" onClick={() => openView("money")} data-testid="money-btn"><Wallet aria-hidden="true" />гроші</button>
           <button className="btn-dark" onClick={() => navigate("/event/new")}><Plus className="w-4 h-4" /><span>подія</span></button>
-          {deskActor && (
-            <button type="button" className="dsk-avatar" onClick={() => openView("settings")} title="змінити в налаштуваннях" aria-label={`хто я: ${DESK_ACTOR_NAMES[deskActor] || deskActor}`} data-testid="desktop-actor-btn">{DESK_ACTOR_INITIALS[deskActor] || deskActor.slice(0, 2)}</button>
-          )}
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild><button type="button" className="desktop-header-btn" aria-label="меню" title="меню"><Settings className="w-5 h-5" /></button></DropdownMenuTrigger>
+            <DropdownMenuContent align="end" sideOffset={8} className="dsk-secondary-menu">
+              <DropdownMenuItem onSelect={() => setShowDayOffDialog(true)} data-testid="dayoff-btn"><Coffee />додати вихідний</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => openView("stats")} data-testid="analytics-btn"><BarChart3 />аналітика</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => openView("settings")}><Settings />налаштування</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </header>
 
@@ -8673,12 +8672,12 @@ const DesktopDashboard = () => {
                 <div className="dsk-calhead">
                   <b>{UK_MONTHS_NOMINATIVE[currentMonth.getMonth()]} {currentMonth.getFullYear()}</b>
                   <span className="dsk-calnav">
-                    <button type="button" className="dsk-mini" onClick={() => setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() - 1))} title="попередній місяць" aria-label="попередній місяць"><ChevronLeft aria-hidden="true" /></button>
-                    <button type="button" className="dsk-mini" onClick={() => setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1))} title="наступний місяць" aria-label="наступний місяць"><ChevronRight aria-hidden="true" /></button>
+                    <button type="button" className="dsk-mini" onClick={() => changeCalendarMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() - 1))} title="попередній місяць" aria-label="попередній місяць"><ChevronLeft aria-hidden="true" /></button>
+                    <button type="button" className="dsk-mini" onClick={() => changeCalendarMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1))} title="наступний місяць" aria-label="наступний місяць"><ChevronRight aria-hidden="true" /></button>
                     <button type="button" className="dsk-mini" onClick={() => navigate("/events")} title="розгорнути на весь екран" aria-label="розгорнути події на весь екран" data-testid="events-expand-btn"><Maximize2 aria-hidden="true" /></button>
                   </span>
                 </div>
-                <Calendar mode="single" locale={uk} weekStartsOn={1} month={currentMonth} onMonthChange={setCurrentMonth} onSelect={handleDateClick} className="dsk-cal"
+                <Calendar mode="single" locale={uk} weekStartsOn={1} month={currentMonth} onMonthChange={changeCalendarMonth} selected={calendarDay || undefined} onSelect={setCalendarDay} className="dsk-cal"
                   classNames={{ months: "dsk-cal-months", month: "dsk-cal-month", caption: "dsk-hidden", table: "dsk-cal-table", head_row: "dsk-cal-row", head_cell: "dsk-cal-w", row: "dsk-cal-row", cell: "dsk-cal-cell", day: "dsk-cal-d", day_today: "is-today", day_outside: "is-outside", day_selected: "is-selected", day_disabled: "is-disabled", day_hidden: "dsk-hidden" }}
                   modifiers={{ past: (d) => d < today }}
                   modifiersClassNames={{ past: "is-past" }}
@@ -8688,10 +8687,10 @@ const DesktopDashboard = () => {
                 />
               </div>
 
-              <div className="dsk-cap"><span>{isArchiveMonth(currentMonth, today) ? `події · ${UK_MONTHS_NOMINATIVE[currentMonth.getMonth()]}` : "найближчі події"}</span><span>{allEvents.length}</span></div>
+              <div className="dsk-cap"><span>{dateKey ? formatDateUkrainian(dateKey) : isArchiveMonth(currentMonth, today) ? `події · ${UK_MONTHS_NOMINATIVE[currentMonth.getMonth()]}` : "найближчі події"}</span>{dateKey && <button type="button" className="dsk-date-clear" onClick={() => setCalendarDay(null)}>усі події</button>}<span>{calendarEvents.length}</span></div>
               <div className="dsk-list dsk-evlist">
-                {allEvents.length === 0 && <p className="dsk-empty">подій немає</p>}
-                {allEvents.slice(0, 10).map(event => {
+                {calendarEvents.length === 0 && <p className="dsk-empty">подій немає</p>}
+                {(dateKey ? calendarEvents : calendarEvents.slice(0, 10)).map(event => {
                   const key = getEventDateKey(event);
                   const [ey, em, ed] = key.split('-').map(Number);
                   const evDate = new Date(ey, (em || 1) - 1, ed || 1);
@@ -8818,7 +8817,7 @@ const DesktopDashboard = () => {
 
       {/* Dialogs */}
       <Dialog open={showTaskDialog} onOpenChange={setShowTaskDialog}>
-        <DialogContent className="sm:max-w-[420px] !p-5 sm:!p-6">
+        <DialogContent className="dsk-task-dialog sm:max-w-[420px] !p-5 sm:!p-6">
           {(() => {
             const PALETTE = [
               {c:'manager',bg:'#1A1717'}, {c:'red',bg:'#FF8370'}, {c:'purple',bg:'#9333EA'},
@@ -9262,7 +9261,7 @@ const DesktopDashboard = () => {
       </FullscreenModal>
 
       <Dialog open={showSMMTaskDialog} onOpenChange={setShowSMMTaskDialog}>
-        <DialogContent className="sm:max-w-[420px] !p-5 sm:!p-6">
+        <DialogContent className="dsk-task-dialog sm:max-w-[420px] !p-5 sm:!p-6">
           {(() => {
             const PALETTE = [
               {c:'manager',bg:'#1A1717'}, {c:'red',bg:'#FF8370'}, {c:'purple',bg:'#9333EA'},
@@ -9418,7 +9417,7 @@ const DesktopDashboard = () => {
         </div>
       )}
 
-      {showMoney && <MoneyContent onClose={closeView} />}
+      {showMoney && <MoneyContent onClose={closeMoney} />}
 
       <Dialog open={showStandaloneTaskPopup} onOpenChange={setShowStandaloneTaskPopup}>
         <DialogContent className="dialog-content">
@@ -9458,7 +9457,7 @@ const DesktopDashboard = () => {
           would clip a fixed child) so it sits to the right of the popup. */}
       {showEditStandaloneDialog && editingStandaloneTask && <TaskHotkeysPanel />}
       <Dialog open={showEditStandaloneDialog} onOpenChange={setShowEditStandaloneDialog}>
-        <DialogContent className="sm:max-w-[420px] !p-5 sm:!p-6" onOpenAutoFocus={(e) => e.preventDefault()}>
+        <DialogContent className="dsk-task-dialog sm:max-w-[420px] !p-5 sm:!p-6" onOpenAutoFocus={(e) => e.preventDefault()}>
           {editingStandaloneTask && (() => {
             const getAssigneeName = () => {
               const a = editingStandaloneTask.assignee;
@@ -10240,13 +10239,14 @@ const SettingsContent = () => {
 
 const MONEY_STYLES = `
 
-.money-screen{
-  --coal:#0e0d0b; --inner:#1c1a16; --soft:#302c24; --soft-2:#3d372b;
-  --sand:#e6dac4; --muted:#b1a58f; --faint:#90836e;
-  --lime:#d4e040; --clay:#d9925c;
+.money-screen, .money-entry-editor{
+  --canvas:#efece4; --paper:#fffdf8; --field:#eae6da; --field-hover:#ded8c9;
+  --ink:#211f19; --muted:#58574c; --faint:#605d50; --divider:#ded9cd;
+  --income:var(--garden-moss,#2f3a22); --on-income:#fffdf8; --income-detail:#d0d9bd;
+  --lime:var(--garden-lime,#d4e040); --expense:#824220;
 }
 .money-screen *{box-sizing:border-box}
-.money-screen{margin:0;background:var(--coal);color:var(--sand);
+.money-screen{margin:0;background:var(--canvas);color:var(--ink);
      font:500 16px/1.37 Geist,Arial,sans-serif;-webkit-font-smoothing:antialiased}
 .money-screen button{font:inherit;border:0;background:none;color:inherit;cursor:pointer}
 .money-screen input,.money-screen textarea{font:inherit}
@@ -10261,40 +10261,43 @@ const MONEY_STYLES = `
 .money-screen .date{font-size:14px;color:var(--muted);margin-bottom:6px}
 .money-screen h1{font-size:32px;line-height:38px;letter-spacing:-.035em;font-weight:700}
 .money-screen .acts{display:flex;gap:8px}
+.money-screen .money-home{display:inline-flex;align-items:center;gap:4px;color:var(--muted);min-height:40px;margin-bottom:8px}
 .money-screen .btn{height:48px;padding:0 22px;border-radius:24px;font-size:16px;font-weight:600}
-.money-screen .btn-lime{background:var(--lime);color:var(--coal)}
-.money-screen .btn-soft{background:var(--inner)}
+.money-screen .btn-lime{background:var(--lime);color:var(--ink)}
+.money-screen .btn-soft{background:var(--paper)}
 
 /* період */
 .money-screen .pick{display:flex;align-items:center;gap:4px;margin:0 0 2px 18px}
-.money-screen .chip{height:40px;padding:0 14px;border-radius:20px;background:var(--inner);
+.money-screen .chip{height:40px;padding:0 14px;border-radius:20px;background:var(--paper);
   font-size:15px;font-weight:600;display:inline-flex;align-items:center;gap:8px}
-.money-screen .chip:hover{background:var(--soft)}
+.money-screen .chip:hover{background:var(--field)}
 .money-screen .chip svg{opacity:.55}
 .money-screen .arw{width:40px;height:40px;border-radius:20px;color:var(--muted);display:grid;place-items:center}
-.money-screen .arw:hover{background:var(--inner);color:var(--sand)}
+.money-screen .arw:hover{background:var(--paper);color:var(--ink)}
 .money-screen .arw[disabled]{opacity:.28;pointer-events:none}
 .money-screen .drop{position:relative}
-.money-screen .menu{position:absolute;top:46px;left:0;z-index:30;background:var(--inner);border-radius:24px;
-  padding:8px;min-width:208px;box-shadow:0 20px 44px -18px #000e}
+.money-screen .menu{position:absolute;top:46px;left:0;z-index:30;background:var(--paper);border-radius:24px;
+  padding:8px;min-width:208px;box-shadow:0 10px 36px #211f1926,0 0 0 1px var(--divider)}
 .money-screen .menu[hidden]{display:none}
 .money-screen .menu button{display:flex;align-items:center;gap:14px;width:100%;height:44px;padding:0 14px;
   border-radius:16px;font-size:15px;font-weight:600;color:var(--muted)}
-.money-screen .menu button:hover,.money-screen .menu button[aria-pressed=true]{background:var(--soft);color:var(--sand)}
+.money-screen .menu button:hover,.money-screen .menu button[aria-pressed=true]{background:var(--field);color:var(--ink)}
 .money-screen .menu .nm{flex:1;text-align:left}
-.money-screen .menu .pr{font-variant-numeric:tabular-nums;font-weight:700;letter-spacing:-.03em;color:var(--sand)}
-.money-screen .menu .pr.minus{color:var(--clay)}
+.money-screen .menu .pr{font-variant-numeric:tabular-nums;font-weight:700;letter-spacing:-.03em;color:var(--ink)}
+.money-screen .menu .pr.minus{color:var(--expense)}
 
 /* числа */
 .money-screen .totals{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:28px}
-.money-screen .tot{background:var(--inner);border-radius:32px;padding:22px 24px 24px}
+.money-screen .tot{background:var(--paper);border-radius:32px;padding:22px 24px 24px}
 .money-screen .tot .lb{font-size:14px;color:var(--muted);margin-bottom:10px}
 .money-screen .tot .v{font-size:40px;line-height:42px}
-.money-screen .tot .v.out{color:var(--clay)}
+.money-screen .tot .v.out{color:var(--expense)}
 .money-screen .tot .sub{font-size:14px;color:var(--faint);margin-top:8px}
-.money-screen .tot.hero{background:var(--sand);color:var(--coal)}
-.money-screen .tot.hero .lb{color:rgba(14,13,11,.55)}
-.money-screen .tot.hero .sub{color:rgba(14,13,11,.5)}
+.money-screen .tot.hero{background:var(--field)}
+.money-screen .tot:first-child,.money-screen .book-in .list{
+  --ink:var(--on-income); --muted:var(--income-detail); --faint:var(--income-detail); --divider:#526145;
+  background:var(--income);color:var(--ink)
+}
 
 /* колонки */
 .money-screen .books{display:grid;grid-template-columns:1fr 1fr;gap:8px}
@@ -10303,44 +10306,44 @@ const MONEY_STYLES = `
 .money-screen .sec .sp{flex:1}
 .money-screen .sort{display:flex;gap:4px}
 .money-screen .sort button{height:34px;padding:0 13px;border-radius:17px;font-size:14px;font-weight:600;color:var(--muted)}
-.money-screen .sort button[aria-pressed=true]{background:var(--inner);color:var(--sand)}
-.money-screen .list{background:var(--inner);border-radius:32px;padding:0 20px}
+.money-screen .sort button[aria-pressed=true]{background:var(--paper);color:var(--ink)}
+.money-screen .list{background:var(--paper);border-radius:32px;padding:0 20px}
 .money-screen .row{display:flex;align-items:center;gap:14px;min-height:62px;padding:12px 0;
-     box-shadow:inset 0 -1px 0 #262219}
+     box-shadow:inset 0 -1px 0 var(--divider)}
 .money-screen .row:last-child{box-shadow:none}
 .money-screen .row .d{width:46px;font-size:14px;color:var(--faint);font-variant-numeric:tabular-nums}
 .money-screen .row .w{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .money-screen .row .w i{font-style:normal;color:var(--muted)}
 .money-screen .row .a{font-size:17px;white-space:nowrap}
-.money-screen .row .a.out{color:var(--clay)}
+.money-screen .row .a.out{color:var(--expense)}
 .money-screen .foot{padding:14px 6px 0;font-size:14px;color:var(--faint)}
 
 /* попап запису */
 .money-screen .scrim{position:fixed;inset:0;background:rgba(5,5,4,.66);display:flex;align-items:center;
        justify-content:center;padding:24px;z-index:40}
 .money-screen .scrim[hidden]{display:none}
-.money-screen .modal{width:min(540px,100%);background:var(--inner);border-radius:28px;padding:18px}
+.money-screen .modal{width:min(540px,100%);background:var(--paper);border-radius:28px;padding:18px}
 .money-screen .mtop{display:flex;align-items:center;gap:8px;margin-bottom:14px}
-.money-screen .seg{display:flex;gap:4px;padding:4px;background:var(--soft);border-radius:22px}
+.money-screen .seg{display:flex;gap:4px;padding:4px;background:var(--field);border-radius:22px}
 .money-screen .seg button{height:36px;padding:0 16px;border-radius:18px;font-size:15px;font-weight:600;color:var(--muted)}
-.money-screen .seg button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
+.money-screen .seg button[aria-pressed=true]{background:var(--ink);color:var(--canvas)}
 .money-screen .x{width:36px;height:36px;border-radius:18px;color:var(--muted);display:grid;place-items:center}
-.money-screen .x:hover{background:var(--soft)}
+.money-screen .x:hover{background:var(--field)}
 .money-screen .ml{margin-left:auto}
 
-.money-screen .field{position:relative;background:var(--soft);border-radius:20px;padding:16px 16px 12px}
+.money-screen .field{position:relative;background:var(--field);border-radius:20px;padding:16px 16px 12px}
 .money-screen .field textarea{display:block;width:100%;background:none;border:0;outline:none;resize:none;
-  color:var(--sand);font:500 18px/1.45 Geist,Arial,sans-serif;min-height:104px;
+  color:var(--ink);font:500 18px/1.45 Geist,Arial,sans-serif;min-height:104px;
   padding:0 56px 12px 0}
 .money-screen .field textarea::placeholder{color:var(--faint)}
 .money-screen .mic{position:absolute;top:12px;right:12px;width:44px;height:44px;border-radius:22px;
-  background:var(--soft-2);color:var(--sand);display:grid;place-items:center}
-.money-screen .mic:hover{background:#4a4334}
-.money-screen .mic.on{background:var(--clay);color:var(--coal)}
+  background:var(--field-hover);color:var(--ink);display:grid;place-items:center}
+.money-screen .mic:hover{background:var(--field-hover)}
+.money-screen .mic.on{background:var(--expense);color:var(--canvas)}
 .money-screen .dates{display:flex;align-items:center;gap:4px}
 .money-screen .dates button{height:36px;padding:0 13px;border-radius:18px;font-size:14px;font-weight:600;color:var(--muted)}
-.money-screen .dates button:hover{background:var(--soft-2);color:var(--sand)}
-.money-screen .dates button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
+.money-screen .dates button:hover{background:var(--field-hover);color:var(--ink)}
+.money-screen .dates button[aria-pressed=true]{background:var(--ink);color:var(--canvas)}
 .money-screen .dates .cal{width:36px;padding:0;display:grid;place-items:center}
 .money-screen .datewrap{position:relative;display:inline-flex}
 .money-screen .datewrap input{position:absolute;inset:0;opacity:0;cursor:pointer}
@@ -10349,39 +10352,41 @@ const MONEY_STYLES = `
 .money-screen .tags{display:flex;gap:4px;margin-top:12px;align-items:center}
 .money-screen .tags.open{flex-wrap:wrap}
 .money-screen .tags button{height:40px;padding:0 15px;border-radius:20px;font-size:15px;font-weight:600;
-  background:var(--soft);color:var(--muted);white-space:nowrap;flex:none}
-.money-screen .tags button:hover{background:var(--soft-2);color:var(--sand)}
-.money-screen .tags button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
+  background:var(--field);color:var(--muted);white-space:nowrap;flex:none}
+.money-screen .tags button:hover{background:var(--field-hover);color:var(--ink)}
+.money-screen .tags button[aria-pressed=true]{background:var(--ink);color:var(--canvas)}
 .money-screen .tags .ico{width:40px;padding:0;display:grid;place-items:center;color:var(--muted)}
-.money-screen .tags .star{color:var(--lime);margin-right:-4px}
+.money-screen .tags .star{color:#386228;margin-right:-4px}
 .money-screen .save{width:100%;height:54px;margin-top:14px;border-radius:27px;background:var(--lime);
-  color:var(--coal);font-size:16px;font-weight:600}
+  color:var(--ink);font-size:16px;font-weight:600}
 
 
-.money-screen{position:fixed;inset:0;z-index:50;overflow:auto;overscroll-behavior:contain;color-scheme:dark}
+.money-screen{position:fixed;inset:0;z-index:50;overflow:auto;overscroll-behavior:contain;color-scheme:light}
 .money-screen:has(dialog[open]){overflow:hidden}
-.money-screen .scrim{margin:0;border:0;width:100%;height:100%;max-width:none;max-height:none;color:var(--sand)}
+.money-screen .scrim{margin:0;border:0;width:100%;height:100%;max-width:none;max-height:none;color:var(--ink)}
 .money-screen .scrim:not([open]){display:none}
 .money-screen .scrim::backdrop{background:transparent}
 .money-screen .modal{max-height:100%;overflow:auto}
-.money-screen .field .mic{color:#ace66c}
+.money-screen :is(input,select,textarea){color-scheme:light}
+.money-screen .field .mic{color:#386228}
 .money-screen .mic-hint{position:absolute;right:5px;top:59px;font-size:10px;color:var(--muted)}
 .money-screen .field textarea{padding-right:78px}
 .money-screen .bar{display:flex;align-items:center;justify-content:space-between}
 .money-screen .receipt-clip{width:36px;height:36px;display:grid;place-items:center;border-radius:18px;color:var(--muted)}
-.money-screen .receipt-clip:hover{color:var(--sand);background:var(--soft-2)}
+.money-screen .receipt-clip:hover{color:var(--ink);background:var(--field-hover)}
 .money-screen .receipt-total{display:grid;gap:4px;margin:0 78px 12px 0;font-size:14px;color:var(--muted)}
-.money-screen .receipt-total input{max-width:180px;width:100%;padding:6px 10px;border-radius:10px;background:var(--inner);color:var(--sand);font-weight:600}
+.money-screen .receipt-total input{max-width:180px;width:100%;padding:6px 10px;border-radius:10px;background:var(--paper);color:var(--ink);font-weight:600}
 .money-screen .receipt-status,.money-screen .form-error,.money-screen .load-error{margin:12px 2px 0;font-size:14px;color:var(--muted)}
-.money-screen .form-error,.money-screen .load-error{color:var(--clay)}
+.money-screen .form-error,.money-screen .load-error{color:var(--expense)}
 .money-screen .datewrap .cal{display:grid;place-items:center;width:36px;height:36px;color:var(--muted)}
 .money-screen .datewrap input{width:100%;height:100%}
-.money-screen button:focus-visible,.money-screen .datewrap:focus-within{outline:2px solid var(--sand);outline-offset:2px}
+.money-screen button:focus-visible,.money-screen .datewrap:focus-within{outline:2px solid var(--ink);outline-offset:2px}
 .money-screen .grab{display:none}
 .money-screen .foot a{color:inherit}
 .money-screen .foot a:hover{text-decoration:underline}
 .money-screen .w{text-align:left}
 .money-screen .btn:disabled,.money-screen .save:disabled{cursor:default}
+.money-screen .save:disabled{background:var(--field-hover);color:var(--muted)}
 .money-screen .tags{flex-wrap:wrap}
 .money-screen .tag-sizing{position:relative;height:0;overflow:hidden;visibility:hidden}
 .money-screen .tag-sizing .tags{margin:0;flex-wrap:nowrap}
@@ -10400,7 +10405,7 @@ const MONEY_STYLES = `
  .money-screen .books{grid-template-columns:minmax(0,1fr);gap:24px}
  .money-screen .scrim{align-items:flex-end;padding:0}
  .money-screen .modal{border-radius:28px 28px 0 0;padding:12px 16px max(20px,env(safe-area-inset-bottom))}
- .money-screen .grab{display:block;width:40px;height:4px;border-radius:2px;background:var(--soft-2);margin:0 auto 14px}
+ .money-screen .grab{display:block;width:40px;height:4px;border-radius:2px;background:var(--field-hover);margin:0 auto 14px}
  .money-screen .modal .seg{flex:1}
  .money-screen .modal .seg button{flex:1;padding:0 8px}
  .money-screen .modal .mtop{gap:0}
@@ -10410,27 +10415,31 @@ const MONEY_STYLES = `
 }
 .money-screen .ledger-switch{display:none}
 @media(max-width:760px){
- .money-screen.money-phone .page{max-width:520px;padding:20px 16px calc(86px + env(safe-area-inset-bottom))}
+ .money-screen.money-phone .page{max-width:520px;padding:20px 16px calc(104px + env(safe-area-inset-bottom))}
  .money-screen.money-phone .top{margin-bottom:16px}
  .money-screen.money-phone .head{width:100%;justify-content:space-between;align-items:center;flex-wrap:nowrap;gap:8px}
  .money-screen.money-phone .head .date{display:none}
  .money-screen.money-phone .chip{min-height:44px;height:auto;line-height:1.2;padding:8px 14px}
  .money-screen.money-phone .mobile-period .menu{left:auto;right:0;width:min(265px,calc(100vw - 40px));max-height:65dvh}
- .money-screen.money-phone .scale-label input{width:8.5em;max-width:60%;min-height:44px;background:var(--inner);color:var(--sand)}
+ .money-screen.money-phone .scale-label input{width:8.5em;max-width:60%;min-height:44px;background:var(--paper);color:var(--ink)}
  .money-screen.money-phone .scale-label{padding:0 10px 6px;display:flex;align-items:center;justify-content:space-between;color:var(--muted)}
- .money-screen.money-phone select{background:var(--inner);color:var(--sand);min-height:44px;padding:0 6px;font:inherit}
- .money-screen.money-phone .acts{position:fixed;inset:auto 0 0;z-index:5;background:var(--coal);padding:8px 16px max(12px,env(safe-area-inset-bottom));justify-content:center}
+ .money-screen.money-phone select{background:var(--paper);color:var(--ink);min-height:44px;padding:0 6px;font:inherit}
+ .money-screen.money-phone .acts{position:static;width:100%;padding:0;justify-content:center}
+ .money-screen.money-phone .top{flex-direction:column;align-items:stretch;gap:12px}
  .money-screen.money-phone .mobile-add{width:min(488px,100%);display:flex;align-items:center;justify-content:center;gap:8px}
- .money-screen.money-phone .mobile-profit{padding:16px 18px 14px;background:var(--inner);border-radius:24px 24px 0 0}
+ .money-screen.money-phone .mobile-profit{padding:16px 18px 14px;background:var(--paper);border-radius:24px 24px 0 0}
  .money-screen.money-phone .mobile-profit>span{color:var(--muted);font-size:14px}
  .money-screen.money-phone .mobile-profit strong{display:block;font-size:clamp(30px,8vw,42px);line-height:1.15;letter-spacing:-.04em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+ .money-screen.money-phone .profit-note{margin-top:4px;color:var(--muted);font-size:13px}
  .money-screen.money-phone .mobile-profit small{color:var(--muted);font-size:.6em}
  .money-screen.money-phone .ledger-switch{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:0 6px 6px;
-   background:var(--inner);border-radius:0 0 24px 24px}
- .money-screen.money-phone .ledger-switch button{min-width:0;padding:10px 12px;text-align:left;border-radius:16px;background:var(--soft);color:var(--sand)}
+   background:var(--paper);border-radius:0 0 24px 24px}
+ .money-screen.money-phone .ledger-switch button{min-width:0;padding:10px 12px;text-align:left;border-radius:16px;background:var(--field);color:var(--ink)}
  .money-screen.money-phone .ledger-switch button span{display:block;font-size:13px}
  .money-screen.money-phone .ledger-switch button strong{font-size:17px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
- .money-screen.money-phone .ledger-switch button[aria-pressed=true]{background:var(--sand);color:var(--coal)}
+ .money-screen.money-phone .ledger-switch button:first-child{background:var(--income);color:var(--on-income)}
+ .money-screen.money-phone .ledger-switch button:last-child{background:var(--canvas)}
+ .money-screen.money-phone .ledger-switch button[aria-pressed=true]{outline:2px solid currentColor;outline-offset:-5px}
  .money-screen.money-phone .mobile-book-head{display:flex;align-items:center;justify-content:space-between;margin:16px 2px 6px;min-height:32px}
  .money-screen.money-phone .mobile-book-head h2{font-size:18px}
  .money-screen.money-phone .mobile-book-head select{background:transparent;color:var(--muted);font-size:14px}
@@ -10451,22 +10460,34 @@ const MONEY_STYLES = `
  .money-screen.money-phone .receipt-total input{font-size:18px}
  .money-screen .phone-entry{overscroll-behavior:contain;scroll-padding:12px}
  .money-screen .phone-entry .mtop{margin-bottom:14px}
- .money-screen .phone-entry .entry-amount-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 14px 12px;background:var(--soft);border-radius:20px}
+ .money-screen .phone-entry .entry-amount-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 14px 12px;background:var(--field);border-radius:20px}
  .money-screen .phone-entry label{display:block;font-size:13px;font-weight:500;color:var(--muted)}
  .money-screen .phone-entry .entry-amount{min-width:0;flex:1}
- .money-screen .phone-entry .entry-amount input{display:block;width:100%;min-height:44px;border:0;background:none;color:var(--sand);font:600 32px/1.2 Geist,Arial,sans-serif;letter-spacing:-.045em}
+ .money-screen .phone-entry .entry-amount input{display:block;width:100%;min-height:44px;border:0;background:none;color:var(--ink);font:600 32px/1.2 Geist,Arial,sans-serif;letter-spacing:-.045em}
  .money-screen .phone-entry .entry-amount input::placeholder{color:var(--faint)}
- .money-screen .phone-entry .entry-photo{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 12px;background:var(--sand);color:var(--coal);font-size:14px;font-weight:600;border-radius:22px}
+ .money-screen .phone-entry .entry-photo{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 12px;background:var(--ink);color:var(--canvas);font-size:14px;font-weight:600;border-radius:22px}
  .money-screen .phone-entry .entry-note{margin-top:8px;padding:12px 14px}
  .money-screen .phone-entry .entry-note textarea{min-height:48px;padding:6px 44px 0 0;font-size:17px;line-height:1.35}
  .money-screen .phone-entry .entry-note .mic{width:32px;height:32px;top:12px;right:12px}
  .money-screen .phone-entry .entry-details{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0 0}
  .money-screen .phone-entry .entry-details label{min-width:0}
- .money-screen .phone-entry .entry-details :is(input,select){display:block;border:0;border-radius:12px;background:var(--soft);color:var(--sand);width:100%;min-width:0;min-height:44px;margin:4px 0 0;padding:0 8px;font:500 16px Geist,Arial,sans-serif}
- .money-screen .phone-entry .save:disabled{background:var(--soft-2);color:var(--muted)}
+ .money-screen .phone-entry .entry-details :is(input,select){display:block;border:0;border-radius:12px;background:var(--field);color:var(--ink);width:100%;min-width:0;min-height:44px;margin:4px 0 0;padding:0 8px;font:500 16px Geist,Arial,sans-serif}
+ .money-screen .phone-entry .save:disabled{background:var(--field-hover);color:var(--muted)}
  .money-screen.money-phone .foot.screen-nav{flex-wrap:wrap}
 }
 
+/* Редагування запису відкривається через портал поза журналом. */
+.sensa-home .money-entry-editor[role=dialog]{
+  color-scheme:light;background:var(--paper)!important;color:var(--ink);border:0;box-shadow:0 12px 44px #211f1929
+}
+.sensa-home .money-entry-editor[role=dialog] h2{color:var(--ink)}
+.sensa-home .money-entry-editor[role=dialog] p{color:var(--muted)}
+.sensa-home .money-entry-editor[role=dialog]::before{display:none}
+.sensa-home .money-entry-editor[role=dialog] :is(input,select){
+  background:var(--field);color:var(--ink);border:1px solid var(--divider);color-scheme:light
+}
+.sensa-home .money-entry-editor[role=dialog] button[type=submit]{background:var(--lime);color:var(--ink)}
+.sensa-home .money-entry-editor[role=dialog] button[type=button].bg-destructive{background:var(--field);color:var(--expense)}
 `;
 
 const MONEY_CATEGORIES = {
@@ -11019,7 +11040,7 @@ const MoneyEntryEditor = ({ entry, events, onClose, onSaved }) => {
 
   return (
     <Dialog open onOpenChange={open => { if (!open && !saveInProgress.current) onClose(); }}>
-      <DialogContent className={isMobile ? "m-sheet" : "dialog-content sm:max-w-[420px]"}
+      <DialogContent className={`money-entry-editor ${isMobile ? "m-sheet" : "dialog-content sm:max-w-[420px]"}`}
         aria-describedby={entry.status === "pending" ? "money-pending-note" : undefined}>
         <DialogHeader>
           <DialogTitle>запис</DialogTitle>
@@ -11151,6 +11172,8 @@ function MoneyPeriodPicker({ compact, period, range, options, onScale, onChoose,
 const offsetMoneyAnchor = (period, date, steps) => period === "week" ? shiftMoneyDay(date, steps * 7)
   : new Date(date.getFullYear(), date.getMonth() + steps * ({ quarter: 3, year: 12 }[period] || 1), 1, 12);
 
+const moneyProfitNote = "Надходження разом із поповненнями депозитів мінус витрати.";
+
 const MoneyContent = ({ onClose }) => {
   const { events } = useApp();
   const [period, setPeriod] = useState("month");
@@ -11232,6 +11255,7 @@ const MoneyContent = ({ onClose }) => {
       <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" />
       <div className="page">
         <main aria-busy={loading}>
+          {!isPhone && <button type="button" className="money-home" onClick={onClose}><ChevronLeft size={16} />poriadok</button>}
           <header className="top">
             <div className="head">
               <div><div className="date">{today.toLocaleDateString("uk-UA", {weekday:"long", day:"numeric", month:"long"})}</div>
@@ -11249,12 +11273,13 @@ const MoneyContent = ({ onClose }) => {
             </div>
           </header>
           {isPhone ? <div className="mobile-profit">
-            <span>чистий рух коштів</span><strong>{formatMoney(current?.profit)} <small>₴</small></strong>
+            <span>прибуток</span><strong>{formatMoney(current?.profit)} <small>₴</small></strong>
+            <p className="profit-note">{moneyProfitNote}</p>
           </div> : <dl className="score-strip totals">
             {[
               ["надходження", current?.income, "", current?.previousIncome != null && `${current.previousLabel}: ${formatMoney(current.previousIncome)}`],
               ["витрати", current?.expense, "out", leadingExpense && `з них ${formatMoney(leadingExpense.amount)} ${leadingExpense.category}`],
-              ["чистий рух коштів", current?.profit, "hero", current?.income > 0 && `${Math.round(current.profit / current.income * 100)}% від надходжень`],
+              ["прибуток", current?.profit, "hero", moneyProfitNote],
             ].map(([label, value, color, note]) => (
               <div className={`tot ${color}`} key={label}><dt className="lb">{label}</dt><dd className={`v n ${color}`}>{formatMoney(value)}</dd>
                 {note && <div className="sub">{note}</div>}</div>
@@ -11277,11 +11302,9 @@ const MoneyContent = ({ onClose }) => {
           </div>}
         </main>
 
-        <footer className="foot screen-nav">
-          <Link to="/">до головної</Link><span>приватний перегляд{current?.updatedAt && <> · дані оновлено {MONEY_UPDATE_FORMAT.format(current.updatedAt)}</>}
-          </span>
-        </footer>
+        {current?.updatedAt && <footer className="foot">дані оновлено {MONEY_UPDATE_FORMAT.format(current.updatedAt)}</footer>}
       </div>
+      {isPhone && !composer && !editing && <BottomNav />}
       {composer && <MoneyComposer compact={isPhone} initialDirection={composer}
         onClose={() => setComposer(null)} onSaved={onSaved} />}
       {editing && <MoneyEntryEditor entry={editing} events={events.filter(event => !event.cancelled)}

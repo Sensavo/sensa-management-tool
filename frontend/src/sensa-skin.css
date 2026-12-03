@@ -592,3 +592,42 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
   .sensa-home .task-checkbox.checked, .sensa-home .task-checkbox.red.checked, .sensa-home .task-checkbox.orange.checked { background: #56742e !important; border-color: #56742e; }
   .sensa-home .task-checkbox.checked svg { color: var(--garden-sand); }
 }
+
+@media (min-width: 1024px) {
+  .dsk-home .dsk-top-title { flex-direction: row; align-items: baseline; gap: 14px; }
+  .dsk-top-title h1:focus { outline: none; }
+  .dsk-home .dsk-section-link { display: inline-flex; width: auto; align-items: center; gap: 8px; padding-inline: 15px; font-size: 15px; }
+  .dsk-section-link svg { width: 19px; height: 19px; }
+  .sensa-home .dsk-secondary-menu { min-width: 200px; padding: 6px; background: #f6f5f1; color: #201e19; }
+  .dsk-secondary-menu [role="menuitem"] { min-height: 42px; gap: 10px; padding-inline: 12px; border-radius: 14px; cursor: pointer; }
+  .dsk-secondary-menu [role="menuitem"][data-highlighted] { background: #dce3d3; color: #201e19; }
+  .dsk-date-clear { margin-left: auto; padding: 4px 8px; text-decoration: underline; }
+  .sensa-home :is(.dsk-task-dialog, .overdue-cleanup-dialog):not(.m-sheet) {
+    --d-bg: #f6f5f1;
+    --d-card: #fff;
+    --d-soft: #ecebe4;
+    --d-soft-2: #dfded3;
+    --d-ink: #201e19;
+    --d-on-ink: #fff;
+    --d-muted: #5b584f;
+    --d-line: #d9d7cc;
+    --d-chk: #747166;
+    --d-red: #983e25;
+    color: var(--d-ink);
+    color-scheme: light;
+  }
+  .sensa-home :is(.dsk-task-dialog, .overdue-cleanup-dialog)::before { content: none; }
+  .sensa-home :is(.dsk-task-dialog, .overdue-cleanup-dialog) > button[aria-label="закрити"] { background: #e7e6dd; color: #201e19; }
+  .sensa-home .dsk-task-dialog :is(input, select) { color-scheme: light; }
+  .sensa-home .dsk-task-dialog input::placeholder { color: #67645a; }
+  .sensa-home .dsk-task-dialog .bg-\[\#1A1717\]:not(.h-12) { background: #343f2c; color: #fff; }
+  .sensa-home .dsk-task-dialog span[class*="text-[#1A1717]/"] { color: #555248; }
+  .sensa-home .overdue-cleanup-dialog[role="dialog"] {
+    inset: 0; transform: none; width: 100% !important; max-width: none !important;
+    height: 100dvh; max-height: none; border-radius: 0 !important;
+    padding: clamp(24px, 3vw, 56px) !important; background: var(--d-bg) !important;
+  }
+  .sensa-home .overdue-cleanup-dialog .overdue-cleanup-header p { color: var(--d-muted); }
+  .overdue-cleanup-dialog .overdue-cleanup-header { padding-right: 48px; }
+  .overdue-cleanup-dialog .overdue-cleanup-board { min-height: calc(100dvh - 170px); }
+}
