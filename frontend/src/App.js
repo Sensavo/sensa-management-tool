@@ -920,21 +920,21 @@ const ICONS = {
 // Unique icons for custom tasks (not used in standard reminders)
 // Unified 14 task icons for all dialogs
 const TASK_ICONS = [
-  { value: "instagram", Icon: Instagram },
-  { value: "send", Icon: Send },
-  { value: "video", Icon: Video },
-  { value: "camera", Icon: Camera },
-  { value: "film", Icon: Film },
-  { value: "laptop", Icon: Laptop },
-  { value: "pencil", Icon: Pencil },
-  { value: "brush", Icon: Paintbrush },
-  { value: "users", Icon: Users },
-  { value: "message", Icon: MessageCircle },
-  { value: "coffee", Icon: Coffee },
-  { value: "mappin", Icon: MapPin },
-  { value: "briefcase", Icon: Briefcase },
-  { value: "bell", Icon: Bell },
-  { value: "target", Icon: Target },
+  { value: "instagram", label: "інстаграм", Icon: Instagram },
+  { value: "send", label: "паперовий літачок", Icon: Send },
+  { value: "video", label: "відеокамера", Icon: Video },
+  { value: "camera", label: "фотоапарат", Icon: Camera },
+  { value: "film", label: "кіноплівка", Icon: Film },
+  { value: "laptop", label: "ноутбук", Icon: Laptop },
+  { value: "pencil", label: "олівець", Icon: Pencil },
+  { value: "brush", label: "пензель", Icon: Paintbrush },
+  { value: "users", label: "команда", Icon: Users },
+  { value: "message", label: "повідомлення", Icon: MessageCircle },
+  { value: "coffee", label: "чашка", Icon: Coffee },
+  { value: "mappin", label: "позначка на мапі", Icon: MapPin },
+  { value: "briefcase", label: "портфель", Icon: Briefcase },
+  { value: "bell", label: "дзвінок", Icon: Bell },
+  { value: "target", label: "мішень", Icon: Target },
 ];
 
 // Keep aliases for backward compat
@@ -7823,6 +7823,11 @@ const DayOffDialog = ({ open, onOpenChange, mobile = false }) => {
   );
 };
 
+const TASK_COLOR_LABELS = {
+  manager: "вугільний", red: "кораловий", purple: "фіолетовий", smm: "зелений",
+  blue: "синій", orange: "помаранчевий", pink: "рожевий", teal: "бірюзовий",
+};
+
 const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave }) => {
   const today = formatDateLocal(new Date());
   const days = [["сьогодні", 0], ["завтра", 1], ["+3д", 3], ["+1 тиж", 7]];
@@ -7861,11 +7866,11 @@ const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave }) => 
       <TeamworkTaskFields task={task} setTask={setTask} />
       <details className="task-appearance">
         <summary>іконка й колір</summary>
-        <div className="task-icons">{TASK_ICONS.map(({ value, Icon }) =>
-          <button type="button" key={value} aria-label={value} aria-pressed={task.icon === value}
+        <div className="task-icons">{TASK_ICONS.map(({ value, label, Icon }) =>
+          <button type="button" key={value} aria-label={label} title={label} aria-pressed={task.icon === value}
             onClick={() => update("icon", value)} data-testid={`new-task-icon-${value}`}><Icon size={18} /></button>)}</div>
-        <div className="task-colors">{["manager","red","purple","smm","blue","orange","pink","teal"].map(color =>
-          <button type="button" key={color} aria-label={color} aria-pressed={task.color === color}
+        <div className="task-colors">{Object.entries(TASK_COLOR_LABELS).map(([color, label]) =>
+          <button type="button" key={color} aria-label={label} title={label} aria-pressed={task.color === color}
             onClick={() => update("color", color)} data-testid={`new-task-color-${color}`}><i style={{ background: M_TASK_COLOR_MAP[color] }} /></button>)}</div>
       </details>
       <button type="button" className="task-create" disabled={!task.title.trim()} onClick={onSave} data-testid="new-task-create">створити завдання</button>
