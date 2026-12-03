@@ -9999,13 +9999,13 @@ const SettingsContent = () => {
 const MONEY_STYLES = `
 
 .money-screen, .money-entry-editor{
-  --canvas:#efece4; --paper:#fffdf8; --field:#eae6da; --field-hover:#ded8c9;
-  --ink:#211f19; --muted:#58574c; --faint:#605d50; --divider:#ded9cd;
-  --income:var(--garden-moss,#2f3a22); --on-income:#fffdf8; --income-detail:#d0d9bd;
+  --canvas:var(--garden-coal); --paper:var(--garden-sand); --field:var(--garden-sand-field); --field-hover:#cbb99a;
+  --ink:var(--garden-coal); --muted:var(--garden-sand-muted); --faint:#685c49; --divider:#c8b99d;
+  --income:var(--garden-moss,#2f3a22); --on-income:var(--garden-sand); --income-detail:var(--garden-moss-dim);
   --lime:var(--garden-lime,#d4e040); --expense:#824220;
 }
 .money-screen *{box-sizing:border-box}
-.money-screen{margin:0;background:var(--canvas);color:var(--ink);
+.money-screen{margin:0;background:var(--canvas);color:var(--paper);
      font:500 16px/1.37 Geist,Arial,sans-serif;-webkit-font-smoothing:antialiased}
 .money-screen button{font:inherit;border:0;background:none;color:inherit;cursor:pointer}
 .money-screen input,.money-screen textarea{font:inherit}
@@ -10052,7 +10052,7 @@ const MONEY_STYLES = `
 .money-screen .tot .v{font-size:40px;line-height:42px}
 .money-screen .tot .v.out{color:var(--expense)}
 .money-screen .tot .sub{font-size:14px;color:var(--faint);margin-top:8px}
-.money-screen .tot.hero{background:var(--field)}
+.money-screen .tot.hero{background:var(--paper)}
 .money-screen .tot:first-child,.money-screen .book-in .list{
   --ink:var(--on-income); --muted:var(--income-detail); --faint:var(--income-detail); --divider:#526145;
   background:var(--income);color:var(--ink)
@@ -10077,6 +10077,13 @@ const MONEY_STYLES = `
 .money-screen .row .a.out{color:var(--expense)}
 .money-screen .foot{padding:14px 6px 0;font-size:14px;color:var(--faint)}
 
+/* Текст на вугільному тлі та на робочих плашках. */
+.money-screen :is(.list,.tot,.chip,.btn-soft,.menu,.mobile-profit,.ledger-switch){color:var(--ink)}
+.money-screen :is(.money-home,.date,.arw,.foot,.sort button){color:var(--garden-muted)}
+.money-screen .mobile-book-head select{color:var(--garden-sand)}
+.money-screen .load-error{color:var(--garden-clay)}
+.money-screen button:focus-visible{outline-color:currentColor}
+
 /* попап запису */
 .money-screen .scrim{position:fixed;inset:0;background:rgba(5,5,4,.66);display:flex;align-items:center;
        justify-content:center;padding:24px;z-index:40}
@@ -10085,7 +10092,7 @@ const MONEY_STYLES = `
 .money-screen .mtop{display:flex;align-items:center;gap:8px;margin-bottom:14px}
 .money-screen .seg{display:flex;gap:4px;padding:4px;background:var(--field);border-radius:22px}
 .money-screen .seg button{height:36px;padding:0 16px;border-radius:18px;font-size:15px;font-weight:600;color:var(--muted)}
-.money-screen .seg button[aria-pressed=true]{background:var(--ink);color:var(--canvas)}
+.money-screen .seg button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
 .money-screen .x{width:36px;height:36px;border-radius:18px;color:var(--muted);display:grid;place-items:center}
 .money-screen .x:hover{background:var(--field)}
 .money-screen .ml{margin-left:auto}
@@ -10098,11 +10105,11 @@ const MONEY_STYLES = `
 .money-screen .mic{position:absolute;top:12px;right:12px;width:44px;height:44px;border-radius:22px;
   background:var(--field-hover);color:var(--ink);display:grid;place-items:center}
 .money-screen .mic:hover{background:var(--field-hover)}
-.money-screen .mic.on{background:var(--expense);color:var(--canvas)}
+.money-screen .mic.on{background:var(--expense);color:var(--paper)}
 .money-screen .dates{display:flex;align-items:center;gap:4px}
 .money-screen .dates button{height:36px;padding:0 13px;border-radius:18px;font-size:14px;font-weight:600;color:var(--muted)}
 .money-screen .dates button:hover{background:var(--field-hover);color:var(--ink)}
-.money-screen .dates button[aria-pressed=true]{background:var(--ink);color:var(--canvas)}
+.money-screen .dates button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
 .money-screen .dates .cal{width:36px;padding:0;display:grid;place-items:center}
 .money-screen .datewrap{position:relative;display:inline-flex}
 .money-screen .datewrap input{position:absolute;inset:0;opacity:0;cursor:pointer}
@@ -10113,7 +10120,7 @@ const MONEY_STYLES = `
 .money-screen .tags button{height:40px;padding:0 15px;border-radius:20px;font-size:15px;font-weight:600;
   background:var(--field);color:var(--muted);white-space:nowrap;flex:none}
 .money-screen .tags button:hover{background:var(--field-hover);color:var(--ink)}
-.money-screen .tags button[aria-pressed=true]{background:var(--ink);color:var(--canvas)}
+.money-screen .tags button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
 .money-screen .tags .ico{width:40px;padding:0;display:grid;place-items:center;color:var(--muted)}
 .money-screen .tags .star{color:#386228;margin-right:-4px}
 .money-screen .save{width:100%;height:54px;margin-top:14px;border-radius:27px;background:var(--lime);
@@ -10136,10 +10143,10 @@ const MONEY_STYLES = `
 .money-screen .receipt-total{display:grid;gap:4px;margin:0 78px 12px 0;font-size:14px;color:var(--muted)}
 .money-screen .receipt-total input{max-width:180px;width:100%;padding:6px 10px;border-radius:10px;background:var(--paper);color:var(--ink);font-weight:600}
 .money-screen .receipt-status,.money-screen .form-error,.money-screen .load-error{margin:12px 2px 0;font-size:14px;color:var(--muted)}
-.money-screen .form-error,.money-screen .load-error{color:var(--expense)}
+.money-screen .form-error{color:var(--expense)}
 .money-screen .datewrap .cal{display:grid;place-items:center;width:36px;height:36px;color:var(--muted)}
 .money-screen .datewrap input{width:100%;height:100%}
-.money-screen button:focus-visible,.money-screen .datewrap:focus-within{outline:2px solid var(--ink);outline-offset:2px}
+.money-screen button:focus-visible,.money-screen .datewrap:focus-within{outline:2px solid currentColor;outline-offset:2px}
 .money-screen .grab{display:none}
 .money-screen .foot a{color:inherit}
 .money-screen .foot a:hover{text-decoration:underline}
@@ -10197,11 +10204,11 @@ const MONEY_STYLES = `
  .money-screen.money-phone .ledger-switch button span{display:block;font-size:13px}
  .money-screen.money-phone .ledger-switch button strong{font-size:17px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
  .money-screen.money-phone .ledger-switch button:first-child{background:var(--income);color:var(--on-income)}
- .money-screen.money-phone .ledger-switch button:last-child{background:var(--canvas)}
+ .money-screen.money-phone .ledger-switch button:last-child{background:var(--field)}
  .money-screen.money-phone .ledger-switch button[aria-pressed=true]{outline:2px solid currentColor;outline-offset:-5px}
  .money-screen.money-phone .mobile-book-head{display:flex;align-items:center;justify-content:space-between;margin:16px 2px 6px;min-height:32px}
  .money-screen.money-phone .mobile-book-head h2{font-size:18px}
- .money-screen.money-phone .mobile-book-head select{background:transparent;color:var(--muted);font-size:14px}
+ .money-screen.money-phone .mobile-book-head select{background:transparent;color:var(--garden-sand);font-size:14px}
  .money-screen.money-phone .books[data-direction=in] .book-out,
  .money-screen.money-phone .books[data-direction=out] .book-in{display:none}
  .money-screen.money-phone .sec{padding:4px 0;justify-content:flex-end}
@@ -10224,7 +10231,7 @@ const MONEY_STYLES = `
  .money-screen .phone-entry .entry-amount{min-width:0;flex:1}
  .money-screen .phone-entry .entry-amount input{display:block;width:100%;min-height:44px;border:0;background:none;color:var(--ink);font:600 32px/1.2 Geist,Arial,sans-serif;letter-spacing:-.045em}
  .money-screen .phone-entry .entry-amount input::placeholder{color:var(--faint)}
- .money-screen .phone-entry .entry-photo{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 12px;background:var(--ink);color:var(--canvas);font-size:14px;font-weight:600;border-radius:22px}
+ .money-screen .phone-entry .entry-photo{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 12px;background:var(--ink);color:var(--paper);font-size:14px;font-weight:600;border-radius:22px}
  .money-screen .phone-entry .entry-note{margin-top:8px;padding:12px 14px}
  .money-screen .phone-entry .entry-note textarea{min-height:48px;padding:6px 44px 0 0;font-size:17px;line-height:1.35}
  .money-screen .phone-entry .entry-note .mic{width:32px;height:32px;top:12px;right:12px}

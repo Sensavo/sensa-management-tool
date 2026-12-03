@@ -9,6 +9,8 @@
   --garden-coal: #0e0d0b;
   --garden-inner: #1c1a16;
   --garden-sand: #e6dac4;
+  --garden-sand-field: #d8c9ae;
+  --garden-sand-muted: #4b4437;
   --garden-moss: #2f3a22;
   --garden-moss-dim: #b9c2a4;
   --garden-lime: #d4e040;
@@ -59,10 +61,10 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
 /* Warm sand is reserved for calendar and today's working lists. */
 .sensa-home .dsk-calcard, .sensa-home .dsk-drop > .dsk-list, .sensa-home .m-ui .m-list:has(.m-task-row) {
   --d-ink: var(--garden-coal);
-  --d-muted: #4b4437;
+  --d-muted: var(--garden-sand-muted);
   --d-faint: #85745b;
   --d-red: #995139;
-  --d-soft: #d8c9ae;
+  --d-soft: var(--garden-sand-field);
   --m-ink: var(--garden-coal);
   --m-muted: #4b4437;
   --m-faint: #85745b;
@@ -598,18 +600,18 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
   .dsk-top-title h1:focus { outline: none; }
   .dsk-home .dsk-section-link { display: inline-flex; width: auto; align-items: center; gap: 8px; padding-inline: 15px; font-size: 15px; }
   .dsk-section-link svg { width: 19px; height: 19px; }
-  .sensa-home .dsk-secondary-menu { min-width: 200px; padding: 6px; background: #f6f5f1; color: #201e19; }
+  .sensa-home .dsk-secondary-menu { min-width: 200px; padding: 6px; background: var(--garden-sand); color: var(--garden-coal); }
   .dsk-secondary-menu [role="menuitem"] { min-height: 42px; gap: 10px; padding-inline: 12px; border-radius: 14px; cursor: pointer; }
-  .dsk-secondary-menu [role="menuitem"][data-highlighted] { background: #dce3d3; color: #201e19; }
+  .dsk-secondary-menu [role="menuitem"][data-highlighted] { background: var(--garden-moss); color: var(--garden-sand); }
   .dsk-date-clear { margin-left: auto; padding: 4px 8px; text-decoration: underline; }
   .sensa-home :is(.dsk-task-dialog, .overdue-cleanup-dialog):not(.m-sheet) {
-    --d-bg: #f6f5f1;
-    --d-card: #fff;
-    --d-soft: #ecebe4;
+    --d-bg: var(--garden-coal);
+    --d-card: var(--garden-sand);
+    --d-soft: var(--garden-sand-field);
     --d-soft-2: #dfded3;
-    --d-ink: #201e19;
+    --d-ink: var(--garden-coal);
     --d-on-ink: #fff;
-    --d-muted: #5b584f;
+    --d-muted: var(--garden-sand-muted);
     --d-line: #d9d7cc;
     --d-chk: #747166;
     --d-red: #983e25;
@@ -617,7 +619,7 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
     color-scheme: light;
   }
   .sensa-home :is(.dsk-task-dialog, .overdue-cleanup-dialog)::before { content: none; }
-  .sensa-home :is(.dsk-task-dialog, .overdue-cleanup-dialog) > button[aria-label="закрити"] { background: #e7e6dd; color: #201e19; }
+  .sensa-home :is(.dsk-task-dialog, .overdue-cleanup-dialog) > button[aria-label="закрити"] { background: var(--garden-sand-field); color: var(--garden-coal); }
   .sensa-home .dsk-task-dialog :is(input, select) { color-scheme: light; }
   .sensa-home .dsk-task-dialog input::placeholder { color: #67645a; }
   .sensa-home .dsk-task-dialog .bg-\[\#1A1717\]:not(.h-12) { background: #343f2c; color: #fff; }
@@ -627,7 +629,8 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
     height: 100dvh; max-height: none; border-radius: 0 !important;
     padding: clamp(24px, 3vw, 56px) !important; background: var(--d-bg) !important;
   }
-  .sensa-home .overdue-cleanup-dialog .overdue-cleanup-header p { color: var(--d-muted); }
+  .sensa-home .overdue-cleanup-dialog .overdue-cleanup-header h2 { color: var(--garden-sand); }
+  .sensa-home .overdue-cleanup-dialog .overdue-cleanup-header p { color: var(--garden-muted); }
   .overdue-cleanup-dialog .overdue-cleanup-header { padding-right: 48px; }
   .overdue-cleanup-dialog .overdue-cleanup-board { min-height: calc(100dvh - 170px); }
 }
@@ -644,7 +647,7 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
   .task-assignment { display: grid; grid-template-columns: 1fr 1.3fr; gap: 8px; }
   .task-days, .task-icons, .task-colors { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
   .task-days button, .task-icons button, .task-colors button { min-width: 44px; min-height: 44px; padding: 0 12px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; background: var(--d-soft); color: var(--d-ink); border-radius: 22px; font-size: 14px; font-weight: 600; }
-  .dsk-new-task button[aria-pressed=true] { background: var(--garden-moss); color: white; }
+  .dsk-new-task button[aria-pressed=true] { background: var(--garden-moss); color: var(--garden-sand); }
   .dsk-new-task .teamwork-fields { margin: 0; }
   .dsk-new-task .teamwork-toggle { min-height: 48px; }
   .task-appearance summary { cursor: pointer; padding: 12px 0; color: var(--d-muted); font-weight: 600; }
