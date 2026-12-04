@@ -33,7 +33,7 @@ const AlertDialogContent = React.forwardRef(({ className, ...props }, ref) => (
       className={cn(
         "fixed left-1/2 top-1/2 z-[181] -translate-x-1/2 -translate-y-1/2",
         "w-[calc(100%-32px)] max-w-md",
-        "rounded-3xl bg-[#F5F5F0] text-[#1A1717]",
+        "poriadok-dialog rounded-3xl max-h-[90dvh] overflow-y-auto bg-[#F5F5F0] text-[#1A1717]",
         "p-7 sm:p-8",
         "shadow-[0_24px_64px_-12px_rgba(0,0,0,0.25)] ring-1 ring-black/5",
         "duration-200",

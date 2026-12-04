@@ -13,7 +13,7 @@ const DialogOverlay = React.forwardRef(({ className, ...props }, ref) => (
   <DialogPrimitive.Overlay
     ref={ref}
     className={cn(
-      "fixed inset-0 z-[150] bg-black/55",
+      "poriadok-dialog-overlay fixed inset-0 z-[150] bg-black/55",
       "data-[state=open]:animate-in data-[state=closed]:animate-out",
       "data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
       className
@@ -38,14 +38,7 @@ const DialogContent = React.forwardRef(({ className, children, hideClose = false
       className={cn(
         "fixed left-1/2 top-1/2 z-[151] -translate-x-1/2 -translate-y-1/2",
         "w-[calc(100%-32px)] max-w-lg max-h-[88vh] overflow-y-auto",
-        "rounded-[28px] text-[#1A1717]",
-        // Subtle vertical gradient for depth, ends in app surface tone
-        "bg-gradient-to-b from-[#FAFAF7] to-[#F1F0EA]",
-        "p-8 sm:p-9",
-        // Layered shadow + faint inner highlight at top for "lift"
-        "shadow-[0_30px_80px_-20px_rgba(20,18,16,0.35),0_8px_24px_-8px_rgba(20,18,16,0.15)]",
-        "ring-1 ring-black/[0.06]",
-        "before:absolute before:inset-x-6 before:top-0 before:h-px before:bg-white/60 before:rounded-full before:pointer-events-none",
+        "poriadok-dialog rounded-[28px] bg-background text-foreground p-8 sm:p-9 shadow-xl",
         "duration-200",
         className
       )}
@@ -55,11 +48,12 @@ const DialogContent = React.forwardRef(({ className, children, hideClose = false
       {!hideClose && (
         <DialogPrimitive.Close
           className={cn(
-            "absolute right-5 top-5 inline-flex h-9 w-9 items-center justify-center rounded-full",
+            "poriadok-close absolute right-5 top-5 inline-flex h-9 w-9 items-center justify-center rounded-full",
             "bg-black/5 text-[#1A1717] transition-colors hover:bg-black/10",
             "focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1717]/20",
             "disabled:pointer-events-none"
           )}
+          data-radix-dialog-close=""
           aria-label="закрити"
         >
           <X className="h-4 w-4" />

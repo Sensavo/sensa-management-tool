@@ -430,8 +430,6 @@
   .dsk-task.is-done .dsk-task-sub { color: var(--d-faint); }
   .dsk-task-when { flex-shrink: 0; font-size: 13px; font-weight: 600; color: var(--d-muted); white-space: nowrap; }
   .dsk-task-when.is-overdue { color: var(--d-red); }
-  .dsk-task:hover .dsk-task-title { text-decoration: underline; text-decoration-color: var(--d-faint); text-underline-offset: 3px; }
-  .dsk-task.is-done:hover .dsk-task-title { text-decoration: line-through; }
 
   .dsk-chk {
     width: 22px; height: 22px; border-radius: 11px; flex-shrink: 0;
@@ -486,31 +484,35 @@
   .dsk-hero-seg i.is-on { background: #FFFFFF; }
   .dsk-hero:hover { background: #222221; }
 
-  /* календар місяця */
-  .dsk-calhead { display: flex; justify-content: space-between; align-items: center; padding: 12px 12px 0 16px; }
-  .dsk-calhead b { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
-  .dsk-calnav { display: inline-flex; gap: 6px; }
-  .dsk-mini {
-    width: 30px; height: 30px; border-radius: 15px; background: var(--d-soft); color: var(--d-ink);
-    display: inline-flex; align-items: center; justify-content: center;
-  }
-  .dsk-mini svg { width: 14px; height: 14px; stroke-width: 2.4; }
-  .dsk-mini:hover { background: var(--d-soft-2); }
-  .dsk-hidden { display: none !important; }
-  .dsk-cal { padding: 12px 10px 10px; }
-  .dsk-cal-months, .dsk-cal-month { width: 100%; }
-  .dsk-cal-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-  .dsk-cal-w { height: 20px; padding: 0; font-size: 11px; font-weight: 600; color: var(--d-faint); text-align: center; text-transform: lowercase; }
-  .dsk-cal-cell { padding: 0; text-align: center; }
-  .dsk-cal-d {
-    position: relative; width: 100%; height: 34px; border-radius: 11px;
-    display: flex; align-items: center; justify-content: center;
-    font-size: 14px; font-weight: 600; color: var(--d-ink); background: transparent; cursor: pointer;
-  }
-  .dsk-cal-d:hover { background: var(--d-soft); }
-  .dsk-cal-d.is-past, .dsk-cal-d.is-outside { color: var(--d-faint); }
-  .dsk-cal-d.is-today, .dsk-cal-d.is-today:hover { background: var(--d-ink); color: var(--d-on-ink); }
-  .dsk-cal-d.is-selected:not(.is-today) { box-shadow: inset 0 0 0 2px var(--d-ink); }
+}
+
+/* календар місяця */
+.dsk-calhead { display: flex; justify-content: space-between; align-items: center; padding: 12px 12px 0 16px; }
+.dsk-calhead b { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+.dsk-calnav { display: inline-flex; gap: 6px; }
+.dsk-mini {
+  width: 30px; height: 30px; border-radius: 15px; background: var(--d-soft); color: var(--d-ink);
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.dsk-mini svg { width: 14px; height: 14px; stroke-width: 2.4; }
+.dsk-mini:hover { background: var(--d-soft-2); }
+.dsk-hidden { display: none !important; }
+.dsk-cal { padding: 12px 10px 10px; }
+.dsk-cal-months, .dsk-cal-month { width: 100%; }
+.dsk-cal-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.dsk-cal-w { height: 20px; padding: 0; font-size: 11px; font-weight: 600; color: var(--d-faint); text-align: center; text-transform: lowercase; }
+.dsk-cal-cell { padding: 0; text-align: center; }
+.dsk-cal-d {
+  position: relative; width: 100%; height: 34px; border-radius: 11px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 14px; font-weight: 600; color: var(--d-ink); background: transparent; cursor: pointer;
+}
+.dsk-cal-d:hover { background: var(--d-soft); }
+.dsk-cal-d.is-past, .dsk-cal-d.is-outside { color: var(--d-faint); }
+.dsk-cal-d.is-today, .dsk-cal-d.is-today:hover { background: var(--d-ink); color: var(--d-on-ink); }
+.dsk-cal-d.is-selected:not(.is-today) { box-shadow: inset 0 0 0 2px var(--d-ink); }
+
+@media (min-width: 1024px) {
   .dsk-cal .calendar-day-content { position: relative; width: 100%; height: 100%; font-size: 14px; font-weight: 600; line-height: 1; }
   .dsk-cal .calendar-day-content .event-dot { bottom: 4px; width: 4px; height: 4px; border-radius: 2px; background: var(--d-ink); }
   .dsk-cal .is-today .calendar-day-content .event-dot { background: var(--d-on-ink); }
@@ -529,7 +531,6 @@
   .dsk-ev-cnt { flex-shrink: 0; font-size: 15px; font-weight: 700; letter-spacing: -0.02em; }
   .dsk-ev-cnt .dsk-ev-of { color: var(--d-faint); }
   .dsk-ev-cnt .is-zero { color: var(--d-red); }
-  .dsk-ev:hover .dsk-ev-title { text-decoration: underline; text-decoration-color: var(--d-faint); text-underline-offset: 3px; }
   .dsk-ev.event-archive-cancelled .dsk-ev-title { color: var(--d-muted); text-decoration: line-through; }
   .dsk-ev.event-highlight { background: var(--d-soft); margin: 0 -16px; padding: 10px 16px; }
 

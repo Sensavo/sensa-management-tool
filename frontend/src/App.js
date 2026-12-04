@@ -314,12 +314,12 @@ const TASK_HOTKEYS = [
 
 const TaskHotkeysPanel = () => (
   <div
-    className="hidden lg:block fixed z-[160] w-36 rounded-2xl border border-black/5 bg-[#F1EEE7] px-3 py-3 shadow-sm"
+    className="task-key-guide hidden lg:block fixed z-[160] w-36 rounded-2xl px-3 py-3"
     style={{ left: "calc(50vw + 226px)", top: "50%", transform: "translateY(-50%)" }}
     data-testid="task-hotkeys-panel"
   >
-    <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#1A1717]/45 mb-2">хоткеї</p>
-    <div className="space-y-1.5 text-[11px] text-[#1A1717]/55">
+    <p className="text-xs font-semibold mb-2">клавіші</p>
+    <div className="space-y-1.5 text-xs">
       {TASK_HOTKEYS.map((hotkey) => (
         <div key={hotkey.key} className="flex items-center justify-between gap-2">
           <span>{hotkey.label}</span>
@@ -560,11 +560,9 @@ const EarlyBirdTiers = ({ tiers, onChange, eventDate, regularPrice }) => {
                 <button type="button" className={`form-input w-full text-left cursor-pointer ${r.until ? "" : "text-secondary"} ${issues[i]?.until ? "ring-2 ring-red-400 ring-inset" : ""}`}>{fmt(r.until)}</button>
               </PopoverTrigger>
               <PopoverContent className="w-auto p-2" align="start">
-                <Calendar mode="single" locale={uk} weekStartsOn={1}
-                  selected={r.until ? new Date(r.until) : undefined}
+                <GardenDatePicker selected={r.until ? new Date(r.until) : undefined}
                   disabled={calDisabled}
-                  onSelect={(d) => { if (d) update(i, { until: formatDateLocal(d) }); setOpenCal(null); }}
-                  className="calendar-minimal" modifiersClassNames={{ today: "calendar-today-visible" }} />
+                  onSelect={(d) => { if (d) update(i, { until: formatDateLocal(d) }); setOpenCal(null); }} />
               </PopoverContent>
             </Popover>
           </div>
@@ -576,7 +574,7 @@ const EarlyBirdTiers = ({ tiers, onChange, eventDate, regularPrice }) => {
           </div>
         </div>
       ))}
-      <button type="button" onClick={add} className="mt-3 text-sm underline text-secondary hover:text-[#1A1717] transition-colors">+ додати ще одну дату</button>
+      <button type="button" onClick={add} className="mt-3 text-sm panel-action text-secondary hover:text-[#1A1717] transition-colors">+ додати ще одну дату</button>
     </div>
   );
 };
@@ -865,6 +863,51 @@ const EventArchiveIcon = ({ event, today }) => {
   if (status === 'cancelled') return <span className="event-archive-icon cancelled" title="скасовано"><X className="w-3.5 h-3.5" /></span>;
   if (status === 'completed') return <span className="event-archive-icon completed" title="відбулося"><Check className="w-3.5 h-3.5" /></span>;
   return null;
+};
+
+const GardenCalendar = ({ month, onMonthChange, selected, onSelect, children, ...props }) => (
+  <div className="dsk-card dsk-calcard">
+    <div className="dsk-calhead">
+      <b>{UK_MONTHS_NOMINATIVE[month.getMonth()]} {month.getFullYear()}</b>
+      <span className="dsk-calnav">
+        <button type="button" className="dsk-mini" onClick={() => onMonthChange(new Date(month.getFullYear(), month.getMonth() - 1))} title="попередній місяць" aria-label="попередній місяць"><ChevronLeft aria-hidden="true" /></button>
+        <button type="button" className="dsk-mini" onClick={() => onMonthChange(new Date(month.getFullYear(), month.getMonth() + 1))} title="наступний місяць" aria-label="наступний місяць"><ChevronRight aria-hidden="true" /></button>
+        {children}
+      </span>
+    </div>
+    <Calendar mode="single" locale={uk} weekStartsOn={1} month={month} onMonthChange={onMonthChange} selected={selected} onSelect={onSelect} className="dsk-cal"
+      classNames={{ months: "dsk-cal-months", month: "dsk-cal-month", caption: "dsk-hidden", table: "dsk-cal-table", head_row: "dsk-cal-row", head_cell: "dsk-cal-w", row: "dsk-cal-row", cell: "dsk-cal-cell", day: "dsk-cal-d", day_today: "is-today", day_outside: "is-outside", day_selected: "is-selected", day_disabled: "is-disabled", day_hidden: "dsk-hidden" }}
+      {...props} />
+  </div>
+);
+
+const dismissInlineCalendar = (open, setOpen) => event => {
+  if (!open) return;
+  event.preventDefault();
+  setOpen(false);
+};
+
+const GardenDatePicker = ({ selected, onSelect, disabled }) => {
+  const [month, setMonth] = useState(() => selected || new Date());
+  return <div className="garden-date-picker">
+    <GardenCalendar month={month} onMonthChange={setMonth} selected={selected} onSelect={onSelect} disabled={disabled} />
+  </div>;
+};
+
+const GardenDateButton = ({ value, onChange, label }) => {
+  const [open, setOpen] = useState(false);
+  return <Popover open={open} onOpenChange={setOpen}>
+    <PopoverTrigger asChild>
+      <button className="garden-date-button" type="button" aria-label={label}>
+        <CalendarIcon size={16} />{value ? formatDateUkrainian(value) : "обери дату"}
+      </button>
+    </PopoverTrigger>
+    <PopoverContent align="center">
+      <GardenDatePicker selected={value ? parseYmdLocal(value) : undefined} onSelect={date => {
+        if (date) { onChange(formatDateLocal(date)); setOpen(false); }
+      }} />
+    </PopoverContent>
+  </Popover>;
 };
 
 const renderEventCalendarDay = (date, events, currentMonth, today) => {
@@ -1164,34 +1207,38 @@ const MorePage = () => {
   );
 };
 
-// Fullscreen Modal Component for Desktop
-const FullscreenModal = ({ isOpen, onClose, title, children }) => {
+const DesktopScreenHeader = ({ title, children, onClose, testId }) => {
+  const navigate = useNavigate();
+  const close = onClose || (() => goBackOr(navigate, "/"));
+  const headerRef = useRef(null);
   useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e) => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [onClose, isOpen]);
+    const onKey = e => {
+      if (e.key !== "Escape" || e.defaultPrevented || e.repeat || anyOverlayOpen() ||
+          document.querySelector("dialog[open], .money-screen .menu")) return;
+      const headers = document.querySelectorAll(".section-header");
+      if (headers[headers.length - 1] !== headerRef.current) return;
+      e.preventDefault();
+      close();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [close]);
+  return <header ref={headerRef} className="desktop-header section-header">
+    <h1>{title}</h1>
+    {children && <div className="section-header-tools">{children}</div>}
+    <button type="button" className="section-close" aria-label="закрити" aria-keyshortcuts="Escape"
+      title="закрити (Esc)" onClick={close} data-testid={testId}><span className="desktop-header-btn" aria-hidden="true"><X size={20} /></span>
+      <span className="section-close-hint" aria-hidden="true">або <kbd>ESC</kbd> щоб закрити</span></button>
+  </header>;
+};
 
+const FullscreenModal = ({ isOpen, onClose, title, children }) => {
   if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 bg-[#F6F5F1]">
       <div className="desktop-dashboard">
-        <header className="desktop-header" style={{position: 'relative'}}>
-          <div className="desktop-header-left">
-            <span className="text-xl font-semibold">{title}</span>
-          </div>
-          <div className="desktop-header-right cursor-pointer" onClick={onClose} style={{marginRight: '-24px', paddingRight: '24px'}} data-testid="fullscreen-close-area">
-            <div className="desktop-header-btn relative">
-              <X className="w-5 h-5" />
-              <span className="absolute left-full top-1/2 -translate-y-1/2 ml-2 text-xs text-secondary flex items-center gap-1 whitespace-nowrap pointer-events-none font-normal">або <kbd className="px-1.5 py-0.5 bg-[rgba(243,238,226,0.1)] rounded text-[10px] font-mono border border-[rgba(243,238,226,0.16)]">ESC</kbd> щоб закрити</span>
-            </div>
-            <div className="desktop-header-btn opacity-0 pointer-events-none"><FileText className="w-5 h-5" /></div>
-            <div className="btn-dark opacity-0 pointer-events-none"><Plus className="w-4 h-4" /><span>подія</span></div>
-            <div className="desktop-header-btn opacity-0 pointer-events-none"><Settings className="w-5 h-5" /></div>
-          </div>
-        </header>
+        <DesktopScreenHeader title={title} onClose={onClose} testId="fullscreen-close-area" />
         <div className="flex-1 overflow-hidden">
           {children}
         </div>
@@ -1302,10 +1349,10 @@ const SMMTaskItem = ({ task, onToggle, onEventClick, onStandaloneClick, onEdit, 
       >
         {localCompleted && <Check color="#FFFFFF" strokeWidth={3.4} width={11} height={11} aria-hidden="true" />}
       </button>
-      <div className="dsk-task-main">
-        <p className="dsk-task-title" title={task.task_name}>{task.task_name}</p>
-        {deskSub && <p className="dsk-task-sub">{deskSub}</p>}
-      </div>
+      <button type="button" className="dsk-task-main">
+        <span className="dsk-task-title" title={task.task_name}>{task.task_name}</span>
+        {deskSub && <span className="dsk-task-sub">{deskSub}</span>}
+      </button>
       {task.isOverlapping && (
         onOverlapClick ? (
           <button
@@ -2154,17 +2201,12 @@ const NewTaskPage = () => {
     <>
       <Dialog open={showCalendar} onOpenChange={setShowCalendar}>
         <DialogContent className={dialogClass}>
-          <Calendar
-            mode="single"
-            locale={uk}
-            weekStartsOn={1}
-            selected={new Date(newTask.date)}
+          <DialogTitle className="picker-heading">обери дату</DialogTitle>
+          <GardenDatePicker selected={parseYmdLocal(newTask.date)}
             onSelect={(d) => {
               if (d) setNewTask({ ...newTask, date: formatDateLocal(d) });
               setShowCalendar(false);
-            }}
-            className="w-full"
-          />
+            }} />
         </DialogContent>
       </Dialog>
 
@@ -2196,13 +2238,7 @@ const NewTaskPage = () => {
 
   return (
     <div className="animate-fade-in min-h-screen bg-[#F6F5F1]">
-      <header className="page-header-back">
-        <button className="back-btn" onClick={() => navigate(-1)}>
-          <ArrowLeft className="w-5 h-5" />
-        </button>
-        <h1 className="page-title text-center flex-1">нове завдання</h1>
-        <div className="w-10" />
-      </header>
+      <DesktopScreenHeader title="нове завдання" />
 
       <div className="page-content pt-8 space-y-6">
         <div className="space-y-4">
@@ -2291,17 +2327,12 @@ const NewSMMTaskPage = () => {
     <>
       <Dialog open={showCalendar} onOpenChange={setShowCalendar}>
         <DialogContent className={dialogClass}>
-          <Calendar
-            mode="single"
-            locale={uk}
-            weekStartsOn={1}
-            selected={new Date(newTask.date)}
+          <DialogTitle className="picker-heading">обери дату</DialogTitle>
+          <GardenDatePicker selected={parseYmdLocal(newTask.date)}
             onSelect={(d) => {
               if (d) setNewTask({ ...newTask, date: formatDateLocal(d) });
               setShowCalendar(false);
-            }}
-            className="w-full"
-          />
+            }} />
         </DialogContent>
       </Dialog>
 
@@ -2333,13 +2364,7 @@ const NewSMMTaskPage = () => {
 
   return (
     <div className="animate-fade-in min-h-screen bg-[#F6F5F1]">
-      <header className="page-header-back">
-        <button className="back-btn" onClick={() => navigate(-1)}>
-          <ArrowLeft className="w-5 h-5" />
-        </button>
-        <h1 className="page-title text-center flex-1">нове smm завдання</h1>
-        <div className="w-10" />
-      </header>
+      <DesktopScreenHeader title="нове smm завдання" />
 
       <div className="page-content pt-8 space-y-6">
         <div className="space-y-4">
@@ -2842,7 +2867,7 @@ const EventDetailPage = () => {
 
   // ESC to go back
   useEffect(() => {
-    const h = (e) => { if (e.key === 'Escape' && !anyOverlayOpen()) goBackOr(navigate, '/events'); };
+    const h = (e) => { if (window.innerWidth < 1024 && e.key === 'Escape' && !anyOverlayOpen()) goBackOr(navigate, '/events'); };
     document.addEventListener('keydown', h);
     return () => document.removeEventListener('keydown', h);
   }, [navigate]);
@@ -3157,12 +3182,8 @@ const EventDetailPage = () => {
 
   return (
     <div className="desktop-dashboard" data-testid="event-detail-page">
-      <header className="desktop-header">
-        <div className="desktop-header-left">
-          <span className="text-xl font-semibold">{event.title}</span>
-          {event.cancelled && <span className="text-red-500 text-xs font-medium ml-2">скасовано</span>}
-        </div>
-        <div className="desktop-header-right">
+      <DesktopScreenHeader title={event.title} onClose={() => goBackOr(navigate, "/events")} testId="event-detail-close-area">
+          {event.cancelled && <span>скасовано</span>}
           <button className="desktop-header-btn" onClick={() => navigate(`/event/${eventId}`)} title="редагувати"><Edit className="w-4 h-4" /></button>
           {!event.cancelled ? (
             <button className="btn-dark btn-danger-soft h-10 px-4 text-sm" onClick={handleCancel} title="скасувати і залишити в архіві"><X className="w-4 h-4" /><span>скасувати</span></button>
@@ -3170,11 +3191,7 @@ const EventDetailPage = () => {
             <button className="desktop-header-btn text-green-500" onClick={handleRestore} title="відновити"><RotateCcw className="w-4 h-4" /></button>
           )}
           <button className="desktop-header-btn text-[#FF8370]" onClick={() => setDeleteDialogOpen(true)} title="видалити назавжди"><Trash2 className="w-4 h-4" /></button>
-          <div className="flex items-center gap-3 cursor-pointer" onClick={() => goBackOr(navigate, '/events')} style={{marginRight: '-24px', paddingRight: '24px'}} data-testid="event-detail-close-area">
-            <div className="desktop-header-btn"><ChevronLeft className="w-5 h-5" /></div>
-          </div>
-        </div>
-      </header>
+        </DesktopScreenHeader>
 
       <div className="desktop-columns-4">
         {/* Column 1: Event info */}
@@ -3273,10 +3290,8 @@ const MobileDateField = ({ label, value, onChange, open, onOpenChange, invalid =
         <button type="button" className={`m-ev-field-btn${value ? "" : " m-faint"}`} data-testid={testId}>{value ? fmtLongDateUk(value) : "обери дату"}</button>
       </PopoverTrigger>
       <PopoverContent className="w-auto p-2" align="start">
-        <Calendar mode="single" locale={uk} weekStartsOn={1}
-          selected={value ? parseYmdLocal(value) : undefined}
-          onSelect={(d) => { if (d) onChange(formatDateLocal(d)); onOpenChange(false); }}
-          className="calendar-minimal" modifiersClassNames={{ today: "calendar-today-visible" }} />
+        <GardenDatePicker selected={value ? parseYmdLocal(value) : undefined}
+          onSelect={(d) => { if (d) onChange(formatDateLocal(d)); onOpenChange(false); }} />
       </PopoverContent>
     </Popover>
   </div>
@@ -3318,11 +3333,9 @@ const MobileEarlyBird = ({ tiers, onChange, eventDate, regularPrice }) => {
                   <button type="button" className={`m-ev-field-btn${r.until ? "" : " m-faint"}`}>{r.until ? fmt(r.until) : "обери дату"}</button>
                 </PopoverTrigger>
                 <PopoverContent className="w-auto p-2" align="end">
-                  <Calendar mode="single" locale={uk} weekStartsOn={1}
-                    selected={r.until ? parseYmdLocal(r.until) : undefined}
+                  <GardenDatePicker selected={r.until ? parseYmdLocal(r.until) : undefined}
                     disabled={calDisabled}
-                    onSelect={(d) => { if (d) update(i, { until: formatDateLocal(d) }); setOpenCal(null); }}
-                    className="calendar-minimal" modifiersClassNames={{ today: "calendar-today-visible" }} />
+                    onSelect={(d) => { if (d) update(i, { until: formatDateLocal(d) }); setOpenCal(null); }} />
                 </PopoverContent>
               </Popover>
               {rows.length > 1 && <button type="button" className="m-ev-x" onClick={() => remove(i)} aria-label="прибрати дату"><X strokeWidth={1.5} /></button>}
@@ -3400,7 +3413,7 @@ const EventForm = () => {
 
   // ESC to close
   useEffect(() => {
-    const handleKey = (e) => { if (e.key === 'Escape' && isNew && !anyOverlayOpen()) goBack(); };
+    const handleKey = (e) => { if (window.innerWidth < 1024 && e.key === 'Escape' && isNew && !anyOverlayOpen()) goBack(); };
     document.addEventListener('keydown', handleKey);
     return () => document.removeEventListener('keydown', handleKey);
   }, [isNew, navigate]);
@@ -3746,10 +3759,7 @@ const EventForm = () => {
   if (!isNew) {
     return (
       <div className="animate-fade-in">
-        <header className="page-header flex items-center gap-4">
-          <Button variant="ghost" size="icon" onClick={() => goBackOr(navigate, '/events')} className="rounded-full"><ChevronLeft className="w-5 h-5" /></Button>
-          <h1 className="text-xl font-bold">редагувати</h1>
-        </header>
+        <DesktopScreenHeader title="редагувати подію" onClose={goBack} />
 
         <form onSubmit={handleSubmit} className="page-content pt-4 space-y-6">
           <div className="form-field"><Label>назва</Label><Input placeholder="як назвемо?" value={formData.title} onChange={(e) => setFormData({ ...formData, title: e.target.value })} required className="form-input" /></div>
@@ -3786,7 +3796,9 @@ const EventForm = () => {
 
         <Dialog open={showCalendar} onOpenChange={setShowCalendar}>
           <DialogContent className="dialog-content">
-            <Calendar mode="single" locale={uk} weekStartsOn={1} selected={selectedDate} onSelect={(d) => { if (d) { setSelectedDate(d); setFormData({ ...formData, date: formatDateLocal(d) }); } setShowCalendar(false); }} className="w-full" />
+            <DialogTitle className="picker-heading">обери дату</DialogTitle>
+            <GardenDatePicker selected={selectedDate}
+              onSelect={(d) => { if (d) { setSelectedDate(d); setFormData({ ...formData, date: formatDateLocal(d) }); } setShowCalendar(false); }} />
           </DialogContent>
         </Dialog>
       </div>
@@ -3797,22 +3809,7 @@ const EventForm = () => {
   return (
     <div className="fixed inset-0 z-50 bg-[#F6F5F1]">
       <div className="desktop-dashboard flex flex-col" style={{ height: '100dvh' }}>
-        <header className="desktop-header" style={{position: 'relative'}}>
-          <div className="desktop-header-left">
-            <span className="text-xl font-semibold">нова подія</span>
-          </div>
-          <div className="desktop-header-right sm:mr-[-24px] sm:pr-6">
-            <button type="button" onClick={goBack} data-testid="event-form-close" aria-label="закрити" className="desktop-header-btn relative cursor-pointer min-w-11 min-h-11 sm:min-w-0 sm:min-h-0">
-              <X className="w-5 h-5" />
-              <span className="hidden sm:flex absolute left-full top-1/2 -translate-y-1/2 ml-2 text-xs text-secondary items-center gap-1 whitespace-nowrap pointer-events-none font-normal">або <kbd className="px-1.5 py-0.5 bg-[rgba(243,238,226,0.1)] rounded text-[10px] font-mono border border-[rgba(243,238,226,0.16)]">ESC</kbd> щоб закрити</span>
-            </button>
-            <div className="hidden sm:contents" aria-hidden="true">
-              <div className="desktop-header-btn opacity-0 pointer-events-none"><FileText className="w-5 h-5" /></div>
-              <div className="btn-dark opacity-0 pointer-events-none"><Plus className="w-4 h-4" /><span>подія</span></div>
-              <div className="desktop-header-btn opacity-0 pointer-events-none"><Settings className="w-5 h-5" /></div>
-            </div>
-          </div>
-        </header>
+        <DesktopScreenHeader title="нова подія" onClose={goBack} testId="event-form-close" />
         <div className="flex-1 overflow-auto p-4 sm:p-8">
         {showParsedResults || !showAiInput ? (
           <div className="max-w-3xl mx-auto space-y-6">
@@ -3840,7 +3837,7 @@ const EventForm = () => {
               const hasTierIssue = earlyBirdTierIssues(event.price_tiers, event.price, event.date).some((x) => x.price || x.until);
 
               return (
-              <div key={index} className="p-4 sm:p-6 rounded-2xl bg-black/5 space-y-4" data-testid={`parsed-event-${index}`}>
+              <div key={index} className="p-4 sm:p-6 rounded-2xl bg-black/5 space-y-4 work-panel panel-sand" data-testid={`parsed-event-${index}`}>
                 {hasTierIssue && (
                   <div className="flex items-start gap-2 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm" data-testid={`tier-warning-${index}`}>
                     <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
@@ -3992,16 +3989,11 @@ const EventForm = () => {
                           </button>
                         </PopoverTrigger>
                         <PopoverContent className="w-auto p-2" align="start">
-                          <Calendar
-                            mode="single" locale={uk} weekStartsOn={1}
-                            selected={event.date ? new Date(event.date) : undefined}
+                          <GardenDatePicker selected={event.date ? new Date(event.date) : undefined}
                             onSelect={(d) => {
                               if (d) updateParsedEvent(index, "date", formatDateLocal(d));
                               updateParsedEvent(index, "_showCalendar", false);
-                            }}
-                            className="calendar-minimal"
-                            modifiersClassNames={{ today: "calendar-today-visible" }}
-                          />
+                            }} />
                         </PopoverContent>
                       </Popover>
                     </div>
@@ -4236,7 +4228,7 @@ const EventForm = () => {
           <div className="max-w-2xl mx-auto space-y-6">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-xl font-bold">заповнити з ШІ</h2>
-              <button className="text-sm text-secondary hover:text-primary transition-colors underline" onClick={() => { setShowAiInput(false); if (parsedEvents.length === 0) { setParsedEvents([{ title: "", date: formatDateLocal(new Date()), price: 0, spots: 10, description: "", start_time: "12:00", end_time: "14:30", event_type: "new", repeat_days: [0] }]); } }}>← вручну</button>
+              <button className="text-sm text-secondary hover:text-primary transition-colors panel-action" onClick={() => { setShowAiInput(false); if (parsedEvents.length === 0) { setParsedEvents([{ title: "", date: formatDateLocal(new Date()), price: 0, spots: 10, description: "", start_time: "12:00", end_time: "14:30", event_type: "new", repeat_days: [0] }]); } }}>← вручну</button>
             </div>
             <p className="text-secondary text-sm">напиши інформацію про подію своїми словами — AI розпізнає назву, дату, ціну та кількість місць</p>
             <Textarea
@@ -4366,15 +4358,13 @@ const StatsPage = () => {
 
   return (
     <div className="animate-fade-in">
-      <header className="page-header">
-        <h1 className="logo">аналітика</h1>
-      </header>
+      <DesktopScreenHeader title="аналітика" />
 
       <div className="page-content pt-4 space-y-4">
         {loading ? <p className="text-center py-12 text-secondary text-sm">завантажую...</p> : (
           <>
             {stats.map((month) => (
-              <div key={month.month} className="analytics-card">
+              <div key={month.month} className="analytics-card work-panel panel-sand">
                 <div className="analytics-card-header">
                   <span className="analytics-card-month">{formatMonthShort(month.month)}</span>
                   {month.badges?.includes("perfect") && <span className="badge badge-perfect"><Award className="w-4 h-4 mr-1" />100%</span>}
@@ -4988,6 +4978,8 @@ const CalendarFullPage = () => {
   if (isMobileLayout) return <MobileCalendar />;
 
   return (
+    <>
+      <DesktopScreenHeader title="календар" />
     <div style={{ background: '#0A0A0A', minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '40px' }}>
       <div style={{ maxWidth: 420, width: '100%' }}>
         <Calendar mode="single" locale={uk} weekStartsOn={1} month={currentMonth} onMonthChange={setCurrentMonth} className="w-full calendar-dark"
@@ -5001,6 +4993,7 @@ const CalendarFullPage = () => {
         />
       </div>
     </div>
+    </>
   );
 };
 
@@ -5050,7 +5043,7 @@ const ContentPage = () => {
 
   // ESC to close
   useEffect(() => {
-    const h = (e) => { if (e.key === 'Escape' && !anyOverlayOpen()) navigate('/'); };
+    const h = (e) => { if (window.innerWidth < 1024 && e.key === 'Escape' && !anyOverlayOpen()) navigate('/'); };
     document.addEventListener('keydown', h);
     return () => document.removeEventListener('keydown', h);
   }, [navigate]);
@@ -5202,13 +5195,12 @@ const ContentPage = () => {
   };
 
   const PostTypeSelector = ({ value, onChange }) => (
-    <div className="flex gap-2">
-      <button onClick={() => onChange('info')} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${value === 'info' ? 'bg-emerald-100 text-emerald-700 ring-2 ring-emerald-400' : 'bg-[rgba(0,0,0,0.05)]'}`}>
-        <Info className="w-3.5 h-3.5" style={{color: '#8B8B88'}} />інфо
-      </button>
-      <button onClick={() => onChange('meme')} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${value === 'meme' ? 'bg-pink-100 text-pink-700 ring-2 ring-pink-400' : 'bg-[rgba(0,0,0,0.05)]'}`}>
-        <Smile className="w-3.5 h-3.5" style={{color: '#C4C4C1'}} />мем
-      </button>
+    <div className="post-type-options">
+      {[[Info, "info", "інфо"], [Smile, "meme", "мем"]].map(([Icon, type, label]) => (
+        <button key={type} type="button" aria-pressed={value === type} onClick={() => onChange(type)}>
+          <Icon size={15} />{label}
+        </button>
+      ))}
     </div>
   );
 
@@ -5224,7 +5216,6 @@ const ContentPage = () => {
   const activePosts = monthPosts.filter(p => !p.completed);
   const completedPosts = monthPosts.filter(p => p.completed);
 
-  const todayFormatted = useMemo(() => formatDateWithWeekday(new Date()), []);
 
   // ==================== MOBILE ====================
   if (isMobile) {
@@ -5324,7 +5315,8 @@ const ContentPage = () => {
           <span>дата</span>
           <button type="button" className="m-ev-field-btn" aria-expanded={open} onClick={() => setOpen(!open)} data-testid={testId}>{formatDateUkrainian(parseYmdLocal(value))}</button>
         </div>
-        {open && <Calendar mode="single" locale={uk} weekStartsOn={1} selected={parseYmdLocal(value)} defaultMonth={parseYmdLocal(value)} onSelect={(d) => { if (d) onPick(formatDateLocal(d)); setOpen(false); }} className="m-task-calendar" />}
+        {open && <GardenDatePicker selected={parseYmdLocal(value)}
+                   onSelect={(d) => { if (d) onPick(formatDateLocal(d)); setOpen(false); }} />}
       </>
     );
     const typeChips = (value, onChange) => (
@@ -5430,7 +5422,7 @@ const ContentPage = () => {
 
         {/* Новий пост / сторіс */}
         <Dialog open={showNewPostDialog} onOpenChange={setShowNewPostDialog}>
-          <DialogContent hideClose className="m-sheet sm:max-w-md" onOpenAutoFocus={(e) => e.preventDefault()}>
+          <DialogContent onEscapeKeyDown={dismissInlineCalendar(showNewPostCalendar, setShowNewPostCalendar)} hideClose className="m-sheet sm:max-w-md" onOpenAutoFocus={(e) => e.preventDefault()}>
             {sheetHead(newPost.post_type === 'story' ? 'нова сторіс' : 'новий пост', () => setShowNewPostDialog(false))}
             <DialogDescription className="sr-only">створення поста або сторіс</DialogDescription>
             <textarea className="m-task-title" rows={2} autoFocus aria-label="назва" placeholder="про що?" value={newPost.title}
@@ -5453,7 +5445,7 @@ const ContentPage = () => {
         {/* Редагування поста / сторіс вручну */}
         {editingPost && (
           <Dialog open={showPostDialog} onOpenChange={setShowPostDialog}>
-            <DialogContent hideClose className="m-sheet sm:max-w-md" onOpenAutoFocus={(e) => e.preventDefault()}>
+            <DialogContent onEscapeKeyDown={dismissInlineCalendar(showEditPostCalendar, setShowEditPostCalendar)} hideClose className="m-sheet sm:max-w-md" onOpenAutoFocus={(e) => e.preventDefault()}>
               {sheetHead(M_TYPE_LABEL[editingPost.post_type || 'info'] || 'пост', () => setShowPostDialog(false))}
               <DialogDescription className="sr-only">редагування поста</DialogDescription>
               <textarea className="m-task-title" rows={2} aria-label="назва" value={editingPost.title}
@@ -5478,7 +5470,7 @@ const ContentPage = () => {
         {/* Анонс / сторіс з події: дата, подія, видалення */}
         {editingTask && (
           <Dialog open={showTaskEditDialog} onOpenChange={setShowTaskEditDialog}>
-            <DialogContent hideClose className="m-sheet sm:max-w-md" onOpenAutoFocus={(e) => e.preventDefault()}>
+            <DialogContent onEscapeKeyDown={dismissInlineCalendar(showTaskEditCalendar, setShowTaskEditCalendar)} hideClose className="m-sheet sm:max-w-md" onOpenAutoFocus={(e) => e.preventDefault()}>
               {sheetHead(editingTask.type === 'announcement' ? 'анонс' : 'сторіс', () => setShowTaskEditDialog(false))}
               <DialogDescription className="sr-only">дата публікації</DialogDescription>
               <h2 className="m-h m-ct-title">{editingTask.type === 'announcement' ? editingTask.event_title : editingTask.task_name}</h2>
@@ -5520,25 +5512,11 @@ const ContentPage = () => {
 
   return (
     <div className="desktop-dashboard content-page" data-testid="content-page">
-      <header className="desktop-header">
-        <div className="desktop-header-left gap-4">
-          <span className="text-xl font-semibold">контент-план</span>
-          <span className="text-sm text-secondary lowercase">{todayFormatted.weekday} • {todayFormatted.day} {todayFormatted.month}</span>
-        </div>
-        <div className="desktop-header-right cursor-pointer" onClick={() => navigate('/')} style={{marginRight: '-24px', paddingRight: '24px'}} data-testid="content-close-area">
-          <div className="desktop-header-btn relative">
-            <X className="w-5 h-5" />
-            <span className="absolute left-full top-1/2 -translate-y-1/2 ml-2 text-xs text-secondary flex items-center gap-1 whitespace-nowrap pointer-events-none font-normal">або <kbd className="px-1.5 py-0.5 bg-[rgba(243,238,226,0.1)] rounded text-[10px] font-mono border border-[rgba(243,238,226,0.16)]">ESC</kbd> щоб закрити</span>
-          </div>
-          <div className="desktop-header-btn opacity-0 pointer-events-none"><FileText className="w-5 h-5" /></div>
-          <div className="btn-dark opacity-0 pointer-events-none"><Plus className="w-4 h-4" /><span>подія</span></div>
-          <div className="desktop-header-btn opacity-0 pointer-events-none"><Settings className="w-5 h-5" /></div>
-        </div>
-      </header>
+      <DesktopScreenHeader title="контент-план" onClose={() => navigate("/")} testId="content-close-area" />
 
       <div className="desktop-columns-4">
         {/* КАЛЕНДАР */}
-        <div className="desktop-column">
+        <div className="desktop-column work-panel panel-sand">
           <div className="flex items-center justify-between px-4 py-3">
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold tracking-wide" style={{color:'#1A1717'}}>КАЛЕНДАР</span>
@@ -5579,10 +5557,10 @@ const ContentPage = () => {
                     <div className="calendar-day-content">
                       <span>{date.getDate()}</span>
                       <div style={{display:'flex', gap:'2px', justifyContent:'center', marginTop:'1px'}}>
-                        {hasAnnouncement && <span style={{width:'5px', height:'5px', borderRadius:'50%', background:'#141414', display:'block'}} />}
-                        {hasStory && <span style={{width:'5px', height:'5px', borderRadius:'50%', background:'#8B8B88', display:'block'}} />}
-                        {hasInfo && <span style={{width:'5px', height:'5px', borderRadius:'50%', background:'#8B8B88', display:'block'}} />}
-                        {hasMeme && <span style={{width:'5px', height:'5px', borderRadius:'50%', background:'#C4C4C1', display:'block'}} />}
+                        {hasAnnouncement && <span style={{width:'5px', height:'5px', borderRadius:'50%', background:'var(--garden-coal)', display:'block'}} />}
+                        {hasStory && <span style={{width:'5px', height:'5px', borderRadius:'50%', background:'var(--garden-moss)', display:'block'}} />}
+                        {hasInfo && <span style={{width:'5px', height:'5px', borderRadius:'50%', background:'#605440', display:'block'}} />}
+                        {hasMeme && <span style={{width:'5px', height:'5px', borderRadius:'50%', background:'#804d36', display:'block'}} />}
                       </div>
                     </div>
                   );
@@ -5591,19 +5569,19 @@ const ContentPage = () => {
             </div>
             <div className="px-3 pt-2 space-y-2">
               <label className="flex items-center gap-2 text-xs text-secondary cursor-pointer">
-                <span onClick={() => setShowCalAnnouncements(!showCalAnnouncements)} className="flex items-center justify-center rounded-full shrink-0" style={{width:'16px', height:'16px', background: showCalAnnouncements ? '#141414' : 'transparent', border: '2px solid #141414'}}>{showCalAnnouncements && <Check className="w-2.5 h-2.5 text-[#F6F5F1]" />}</span>
+                <span onClick={() => setShowCalAnnouncements(!showCalAnnouncements)} className="flex items-center justify-center rounded-full shrink-0" style={{width:'16px', height:'16px', background: showCalAnnouncements ? 'var(--garden-coal)' : 'transparent', border: '2px solid var(--garden-coal)'}}>{showCalAnnouncements && <Check className="w-2.5 h-2.5 content-filter-check" />}</span>
                 анонси
               </label>
               <label className="flex items-center gap-2 text-xs text-secondary cursor-pointer">
-                <span onClick={() => setShowCalStories(!showCalStories)} className="flex items-center justify-center rounded-full shrink-0" style={{width:'16px', height:'16px', background: showCalStories ? '#8B8B88' : 'transparent', border: '2px solid #8B8B88'}}>{showCalStories && <Check className="w-2.5 h-2.5 text-[#F6F5F1]" />}</span>
+                <span onClick={() => setShowCalStories(!showCalStories)} className="flex items-center justify-center rounded-full shrink-0" style={{width:'16px', height:'16px', background: showCalStories ? 'var(--garden-moss)' : 'transparent', border: '2px solid var(--garden-moss)'}}>{showCalStories && <Check className="w-2.5 h-2.5 content-filter-check" />}</span>
                 історії
               </label>
               <label className="flex items-center gap-2 text-xs text-secondary cursor-pointer">
-                <span onClick={() => setShowCalInfoPosts(!showCalInfoPosts)} className="flex items-center justify-center rounded-full shrink-0" style={{width:'16px', height:'16px', background: showCalInfoPosts ? '#8B8B88' : 'transparent', border: '2px solid #8B8B88'}}>{showCalInfoPosts && <Check className="w-2.5 h-2.5 text-[#F6F5F1]" />}</span>
+                <span onClick={() => setShowCalInfoPosts(!showCalInfoPosts)} className="flex items-center justify-center rounded-full shrink-0" style={{width:'16px', height:'16px', background: showCalInfoPosts ? '#605440' : 'transparent', border: '2px solid #605440'}}>{showCalInfoPosts && <Check className="w-2.5 h-2.5 content-filter-check" />}</span>
                 інфо-пости
               </label>
               <label className="flex items-center gap-2 text-xs text-secondary cursor-pointer">
-                <span onClick={() => setShowCalMemes(!showCalMemes)} className="flex items-center justify-center rounded-full shrink-0" style={{width:'16px', height:'16px', background: showCalMemes ? '#C4C4C1' : 'transparent', border: '2px solid #C4C4C1'}}>{showCalMemes && <Check className="w-2.5 h-2.5 text-[#F6F5F1]" />}</span>
+                <span onClick={() => setShowCalMemes(!showCalMemes)} className="flex items-center justify-center rounded-full shrink-0" style={{width:'16px', height:'16px', background: showCalMemes ? '#804d36' : 'transparent', border: '2px solid #804d36'}}>{showCalMemes && <Check className="w-2.5 h-2.5 content-filter-check" />}</span>
                 меми
               </label>
             </div>
@@ -5611,7 +5589,7 @@ const ContentPage = () => {
         </div>
 
         {/* АНОНСИ */}
-        <div className="desktop-column">
+        <div className="desktop-column work-panel panel-moss">
           <div className="px-4 py-3">
             <span className="text-sm font-semibold tracking-wide" style={{color:'#1A1717'}}>АНОНСИ</span>
           </div>
@@ -5665,7 +5643,7 @@ const ContentPage = () => {
         </div>
 
         {/* ІСТОРІЇ */}
-        <div className="desktop-column">
+        <div className="desktop-column work-panel panel-moss">
           <div className="flex items-center justify-between px-4 py-3">
             <span className="text-sm font-semibold tracking-wide" style={{color:'#1A1717'}}>ІСТОРІЇ</span>
             <button className="add-btn" onClick={() => { setNewStory({ title: '', date: todayStr, notes: '' }); setShowNewStoryCalendar(false); setShowNewStoryDialog(true); }} data-testid="add-story-btn"><Plus className="w-4 h-4" /></button>
@@ -5737,7 +5715,7 @@ const ContentPage = () => {
         </div>
 
         {/* ІНФО-ПОСТИ */}
-        <div className="desktop-column">
+        <div className="desktop-column work-panel panel-moss">
           <div className="flex items-center justify-between px-4 py-3">
             <span className="text-sm font-semibold tracking-wide" style={{color:'#1A1717'}}>ІНФО-ПОСТИ</span>
             <button className="add-btn" onClick={() => { setNewPost({ title: '', date: todayStr, notes: '', post_type: 'info' }); setShowNewPostCalendar(false); setShowNewPostDialog(true); }} data-testid="add-post-btn"><Plus className="w-4 h-4" /></button>
@@ -5799,7 +5777,7 @@ const ContentPage = () => {
 
       {/* New Post Dialog */}
       <Dialog open={showNewPostDialog} onOpenChange={setShowNewPostDialog}>
-        <DialogContent className="dialog-content" onOpenAutoFocus={(e) => e.preventDefault()}>
+        <DialogContent onEscapeKeyDown={dismissInlineCalendar(showNewPostCalendar, setShowNewPostCalendar)} className="dialog-content" onOpenAutoFocus={(e) => e.preventDefault()}>
           <DialogHeader><DialogTitle>новий пост</DialogTitle></DialogHeader>
           <div className="space-y-4 pt-2">
             <Input autoFocus placeholder="назва посту" value={newPost.title} onChange={(e) => setNewPost({...newPost, title: e.target.value})} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') handleCreatePost(); }} className="form-input" />
@@ -5807,7 +5785,8 @@ const ContentPage = () => {
               <button className="text-sm px-4 py-2 rounded-full bg-[rgba(0,0,0,0.05)]" onClick={() => setShowNewPostCalendar(!showNewPostCalendar)}>{formatDateUkrainian(newPost.date)}</button>
               <PostTypeSelector value={newPost.post_type} onChange={(t) => setNewPost({...newPost, post_type: t})} />
             </div>
-            {showNewPostCalendar && <Calendar mode="single" locale={uk} weekStartsOn={1} selected={new Date(newPost.date)} onSelect={(d) => { if (d) { setNewPost({...newPost, date: formatDateLocal(d)}); } setShowNewPostCalendar(false); }} className="w-full" />}
+            {showNewPostCalendar && <GardenDatePicker selected={parseYmdLocal(newPost.date)}
+                                      onSelect={(d) => { if (d) { setNewPost({...newPost, date: formatDateLocal(d)}); } setShowNewPostCalendar(false); }} />}
             <textarea placeholder="нотатки..." value={newPost.notes} onChange={(e) => setNewPost({...newPost, notes: e.target.value})} className="form-input w-full min-h-[80px] resize-none text-sm p-3 rounded-xl border" />
             <button className="btn-dark w-full" onClick={handleCreatePost}>створити</button>
           </div>
@@ -5817,7 +5796,7 @@ const ContentPage = () => {
       {/* Edit Post Dialog */}
       {editingPost && (
         <Dialog open={showPostDialog} onOpenChange={setShowPostDialog}>
-          <DialogContent className="dialog-content" onOpenAutoFocus={(e) => e.preventDefault()}>
+          <DialogContent onEscapeKeyDown={dismissInlineCalendar(showEditPostCalendar, setShowEditPostCalendar)} className="dialog-content" onOpenAutoFocus={(e) => e.preventDefault()}>
             <DialogHeader><DialogTitle>редагування</DialogTitle></DialogHeader>
             <div className="space-y-4 pt-2">
               <Input autoFocus value={editingPost.title} onChange={(e) => setEditingPost({...editingPost, title: e.target.value})} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') handleSavePost(); }} className="form-input" />
@@ -5825,7 +5804,8 @@ const ContentPage = () => {
                 <button className="text-sm px-4 py-2 rounded-full bg-[rgba(0,0,0,0.05)]" onClick={() => setShowEditPostCalendar(!showEditPostCalendar)}>{formatDateUkrainian(editingPost.date)}</button>
                 <PostTypeSelector value={editingPost.post_type || 'info'} onChange={(t) => setEditingPost({...editingPost, post_type: t})} />
               </div>
-              {showEditPostCalendar && <Calendar mode="single" locale={uk} weekStartsOn={1} selected={new Date(editingPost.date)} onSelect={(d) => { if (d) { setEditingPost({...editingPost, date: formatDateLocal(d)}); } setShowEditPostCalendar(false); }} className="w-full" />}
+              {showEditPostCalendar && <GardenDatePicker selected={parseYmdLocal(editingPost.date)}
+                                         onSelect={(d) => { if (d) { setEditingPost({...editingPost, date: formatDateLocal(d)}); } setShowEditPostCalendar(false); }} />}
               <textarea value={editingPost.notes || ''} onChange={(e) => setEditingPost({...editingPost, notes: e.target.value})} placeholder="нотатки..." className="form-input w-full min-h-[100px] resize-none text-sm p-3 rounded-xl border" />
               <div className="flex gap-2">
                 <button className="flex-1 py-2.5 text-sm rounded-full border border-red-200 text-red-600" onClick={handleDeletePost}><Trash2 className="w-3.5 h-3.5 inline mr-1" />видалити</button>
@@ -5838,12 +5818,13 @@ const ContentPage = () => {
 
       {/* New Story Dialog */}
       <Dialog open={showNewStoryDialog} onOpenChange={setShowNewStoryDialog}>
-        <DialogContent className="dialog-content" onOpenAutoFocus={(e) => e.preventDefault()}>
+        <DialogContent onEscapeKeyDown={dismissInlineCalendar(showNewStoryCalendar, setShowNewStoryCalendar)} className="dialog-content" onOpenAutoFocus={(e) => e.preventDefault()}>
           <DialogHeader><DialogTitle>нова історія</DialogTitle></DialogHeader>
           <div className="space-y-4 pt-2">
             <Input autoFocus placeholder="назва історії" value={newStory.title} onChange={(e) => setNewStory({...newStory, title: e.target.value})} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') handleCreateStory(); }} className="form-input" />
             <button className="text-sm px-4 py-2 rounded-full bg-[rgba(0,0,0,0.05)]" onClick={() => setShowNewStoryCalendar(!showNewStoryCalendar)}>{formatDateUkrainian(newStory.date)}</button>
-            {showNewStoryCalendar && <Calendar mode="single" locale={uk} weekStartsOn={1} selected={new Date(newStory.date)} onSelect={(d) => { if (d) setNewStory({...newStory, date: formatDateLocal(d)}); setShowNewStoryCalendar(false); }} className="w-full" />}
+            {showNewStoryCalendar && <GardenDatePicker selected={parseYmdLocal(newStory.date)}
+                                       onSelect={(d) => { if (d) setNewStory({...newStory, date: formatDateLocal(d)}); setShowNewStoryCalendar(false); }} />}
             <textarea placeholder="нотатки..." value={newStory.notes} onChange={(e) => setNewStory({...newStory, notes: e.target.value})} className="form-input w-full min-h-[80px] resize-none text-sm p-3 rounded-xl border" />
             <button className="btn-dark w-full" onClick={handleCreateStory}>створити</button>
           </div>
@@ -5853,7 +5834,7 @@ const ContentPage = () => {
       {/* Task Edit Dialog */}
       {editingTask && (
         <Dialog open={showTaskEditDialog} onOpenChange={setShowTaskEditDialog}>
-          <DialogContent className="dialog-content" onOpenAutoFocus={(e) => e.preventDefault()}>
+          <DialogContent onEscapeKeyDown={dismissInlineCalendar(showTaskEditCalendar, setShowTaskEditCalendar)} className="dialog-content" onOpenAutoFocus={(e) => e.preventDefault()}>
             <DialogHeader><DialogTitle>{editingTask.type === 'announcement' ? editingTask.event_title : editingTask.task_name}</DialogTitle></DialogHeader>
             <div className="space-y-4 pt-2">
               {editingTask.type === 'announcement' && (
@@ -5873,7 +5854,8 @@ const ContentPage = () => {
               )}
               <div>
                 <button className="text-sm px-4 py-2 rounded-full bg-[rgba(0,0,0,0.05)] w-full text-left" onClick={() => setShowTaskEditCalendar(!showTaskEditCalendar)}>{formatDateUkrainian(editingTask.date)}</button>
-                {showTaskEditCalendar && <Calendar mode="single" locale={uk} weekStartsOn={1} selected={new Date(editingTask.date)} onSelect={(d) => { if (d) setEditingTask({...editingTask, date: formatDateLocal(d)}); setShowTaskEditCalendar(false); }} className="w-full mt-2" />}
+                {showTaskEditCalendar && <GardenDatePicker selected={parseYmdLocal(editingTask.date)}
+                                           onSelect={(d) => { if (d) setEditingTask({...editingTask, date: formatDateLocal(d)}); setShowTaskEditCalendar(false); }} />}
               </div>
               <div className="flex gap-2">
                 {(editingTask.type === 'post' || editingTask.type === 'user-story') && (
@@ -5957,9 +5939,9 @@ const TaskDefEditor = ({ draft, setDraft, mui = false }) => {
   const [showDetails, setShowDetails] = useState(false);
   if (!draft) return null;
   const COLS = [
-    { v: "management", l: "Manager" },
+    { v: "management", l: "менеджер" },
     { v: "smm",        l: "SMM" },
-    { v: "marketing",  l: "Marketer" },
+    { v: "marketing",  l: "маркетинг" },
   ];
   // Backwards-compat: treat missing frequency as "event" (legacy hardcoded tasks)
   const freq = draft.frequency || "event";
@@ -6104,7 +6086,7 @@ const TaskDefEditor = ({ draft, setDraft, mui = false }) => {
           {COLS.map(c => (
             <button key={c.v} type="button"
               onClick={() => setDraft({ ...draft, column: c.v })}
-              className={`h-10 rounded-full text-sm font-medium transition-colors ${draft.column === c.v ? 'bg-[#1A1717] text-[#F6F5F1]' : 'bg-[#F1EEE7] ring-1 ring-black/8 hover:bg-black/5'}`}
+              className={`h-10 rounded-full text-sm font-medium transition-colors ${draft.column === c.v ? 'bg-[#1A1717] text-[#F6F5F1]' : 'bg-[#F1EEE7] ring-1 ring-transparent hover:bg-black/5'}`}
             >{c.l}</button>
           ))}
         </div>
@@ -6143,7 +6125,7 @@ const TaskDefEditor = ({ draft, setDraft, mui = false }) => {
                 ].map(o => (
                   <button key={o.v} type="button"
                     onClick={() => setCondition(o.v, condThreshold)}
-                    className={`h-9 rounded-full text-[12px] font-medium transition-colors ${condType === o.v ? 'bg-[#1A1717] text-[#F6F5F1]' : 'bg-[#F1EEE7] ring-1 ring-black/8 hover:bg-black/5'}`}
+                    className={`h-9 rounded-full text-[12px] font-medium transition-colors ${condType === o.v ? 'bg-[#1A1717] text-[#F6F5F1]' : 'bg-[#F1EEE7] ring-1 ring-transparent hover:bg-black/5'}`}
                   >{o.l}</button>
                 ))}
               </div>
@@ -6412,9 +6394,7 @@ const SettingsPage = () => {
 
   return (
     <div className="animate-fade-in">
-      <header className="page-header">
-        <h1 className="logo">налаштування</h1>
-      </header>
+      <DesktopScreenHeader title="налаштування" />
 
       <div className="page-content pt-4 space-y-4">
         <div className="settings-tabs">
@@ -6490,7 +6470,7 @@ const SettingsPage = () => {
                 </div>
               );
             })}
-            <button className="mt-3 w-full h-11 rounded-full bg-[#F1EEE7] ring-1 ring-black/8 hover:bg-black/5 transition-colors text-sm font-medium inline-flex items-center justify-center gap-1.5"
+            <button className="mt-3 w-full h-11 rounded-full bg-[#F1EEE7] ring-1 ring-transparent hover:bg-black/5 transition-colors text-sm font-medium inline-flex items-center justify-center gap-1.5"
               onClick={() => { setNewReminder({ name: "", days_before: 7, column: "management", frequency: "event", is_announcement: false, is_teamwork: false, series_master_only: false, condition: null }); setShowAddDialog(true); }}>
               <Plus className="w-4 h-4" />новий таск
             </button>
@@ -6516,7 +6496,7 @@ const SettingsPage = () => {
                 </div>
               );
             })}
-            <button className="mt-3 w-full h-11 rounded-full bg-[#F1EEE7] ring-1 ring-black/8 hover:bg-black/5 transition-colors text-sm font-medium inline-flex items-center justify-center gap-1.5"
+            <button className="mt-3 w-full h-11 rounded-full bg-[#F1EEE7] ring-1 ring-transparent hover:bg-black/5 transition-colors text-sm font-medium inline-flex items-center justify-center gap-1.5"
               onClick={() => { setNewReminder({ name: "", days_before: 7, column: "smm", frequency: "event", is_announcement: false, is_teamwork: false, series_master_only: false, condition: null }); setShowAddDialog(true); }}>
               <Plus className="w-4 h-4" />новий таск
             </button>
@@ -6539,7 +6519,7 @@ const SettingsPage = () => {
               );
             })}
             {(allTaskDefs.marketing || []).length === 0 && <p className="text-center text-secondary text-sm py-4">немає завдань</p>}
-            <button className="mt-3 w-full h-11 rounded-full bg-[#F1EEE7] ring-1 ring-black/8 hover:bg-black/5 transition-colors text-sm font-medium inline-flex items-center justify-center gap-1.5"
+            <button className="mt-3 w-full h-11 rounded-full bg-[#F1EEE7] ring-1 ring-transparent hover:bg-black/5 transition-colors text-sm font-medium inline-flex items-center justify-center gap-1.5"
               onClick={() => { setNewReminder({ name: "", days_before: 7, column: "marketing", frequency: "event", is_announcement: false, is_teamwork: false, series_master_only: false, condition: null }); setShowAddDialog(true); }}>
               <Plus className="w-4 h-4" />новий таск
             </button>
@@ -6892,7 +6872,7 @@ const DraggableTask = ({ task, children, onDragStart, onDragMove, onDragEnd, onD
     <div
       onPointerDown={(e) => {
         if (e.button !== 0) return;
-        if (e.target.closest("button,a,input,textarea,select,[role='button']")) return;
+        if (e.target.closest("button:not(.dsk-task-main),a,input,textarea,select,[role='button']")) return;
         dragStateRef.current = { startX: e.clientX, startY: e.clientY, dragging: false };
         window.addEventListener("pointermove", handlePointerMove);
         window.addEventListener("pointerup", handlePointerUp);
@@ -7107,7 +7087,7 @@ const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, ev
   const moreHint = isNew ? 'колір, іконка, teamwork' : 'колір, іконка, позиція';
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent hideClose className="m-sheet m-task-sheet sm:max-w-md" onOpenAutoFocus={(e) => e.preventDefault()}>
+      <DialogContent onEscapeKeyDown={dismissInlineCalendar(calendarOpen, setCalendarOpen)} hideClose className="m-sheet m-task-sheet sm:max-w-md" onOpenAutoFocus={(e) => e.preventDefault()}>
         <div className="m-sheet-head">
           <DialogTitle className="m-sec">{isNew ? 'нове завдання' : 'завдання'}</DialogTitle>
           <button type="button" className="m-ico" style={{ marginRight: -12 }} onClick={() => onOpenChange(false)} aria-label="закрити"><X strokeWidth={1.5} /></button>
@@ -7139,7 +7119,8 @@ const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, ev
             {isCustomDate && formatDateUkrainian(task.date)}
           </button>
         </div>
-        {calendarOpen && <Calendar mode="single" locale={uk} weekStartsOn={1} selected={new Date(task.date)} onSelect={(d) => { if (d) { setTask({ ...task, date: formatDateLocal(d) }); } setCalendarOpen(false); }} className="m-task-calendar" />}
+        {calendarOpen && <GardenDatePicker selected={parseYmdLocal(task.date)}
+                           onSelect={(d) => { if (d) { setTask({ ...task, date: formatDateLocal(d) }); } setCalendarOpen(false); }} />}
 
         <div className="m-c m-task-label">кому</div>
         <div className="m-chips" role="radiogroup" aria-label="кому">
@@ -7457,7 +7438,7 @@ const OverdueCleanupBoard = ({ tasksByTeam, assignee, todayStr, onOpenTask, mobi
     <div className="overdue-cleanup-page">
       <div className="overdue-cleanup-header">
         <div>
-          <DialogTitle>протерміновані завдання</DialogTitle>
+          <DialogTitle className="sr-only">протерміновані завдання</DialogTitle>
           <DialogDescription>Перетягни завдання на потрібний день або вибери «сьогодні» чи «завтра» на картці.</DialogDescription>
         </div>
         <div className={`overdue-cleanup-total ${cleanupTotal > 12 ? 'danger' : cleanupTotal > 7 ? 'warn' : ''}`}>
@@ -7589,7 +7570,7 @@ const DayOffDialog = ({ open, onOpenChange, mobile = false }) => {
               </div>
               <label className="m-field m-dayoff-date">
                 <span>коли</span>
-                <input type="date" value={dayOffForm.date} onChange={(e) => { if (e.target.value) setDayOffForm({...dayOffForm, date: e.target.value}); }} />
+                <GardenDateButton label="дата вихідного" value={dayOffForm.date} onChange={date => setDayOffForm({...dayOffForm, date})} />
               </label>
               <button type="button" className="m-btn m-task-submit" onClick={computeDayOffPlan} disabled={dayOffSubmitting}>
                 {dayOffSubmitting ? "рахуємо..." : "далі—побачити перерозподіл"}
@@ -7677,7 +7658,7 @@ const DayOffDialog = ({ open, onOpenChange, mobile = false }) => {
                       key={opt.v}
                       type="button"
                       onClick={() => setDayOffForm({...dayOffForm, assignee: opt.v})}
-                      className={`h-11 rounded-full text-sm font-medium transition-colors ${dayOffForm.assignee === opt.v ? 'bg-[#1A1717] text-[#F6F5F1]' : 'bg-[#F1EEE7] ring-1 ring-black/8 hover:bg-black/5'}`}
+                      className={`h-11 rounded-full text-sm font-medium transition-colors ${dayOffForm.assignee === opt.v ? 'bg-[#1A1717] text-[#F6F5F1]' : 'bg-[#F1EEE7] ring-1 ring-transparent hover:bg-black/5'}`}
                     >{opt.l}</button>
                   ))}
                 </div>
@@ -7692,10 +7673,8 @@ const DayOffDialog = ({ open, onOpenChange, mobile = false }) => {
                     </button>
                   </PopoverTrigger>
                   <PopoverContent className="w-auto p-2 z-[200]" align="start">
-                    <Calendar mode="single" locale={uk} weekStartsOn={1}
-                      selected={new Date(dayOffForm.date)}
-                      onSelect={(d) => { if (d) setDayOffForm({...dayOffForm, date: formatDateLocal(d)}); }}
-                      className="calendar-minimal" />
+                    <GardenDatePicker selected={parseYmdLocal(dayOffForm.date)}
+                      onSelect={(d) => { if (d) setDayOffForm({...dayOffForm, date: formatDateLocal(d)}); }} />
                   </PopoverContent>
                 </Popover>
               </div>
@@ -8615,6 +8594,7 @@ const DesktopDashboard = () => {
   // Keyboard shortcut for save (Ctrl/Cmd + Enter)
   useEffect(() => {
     const handleKeyDown = (e) => {
+      if (e.defaultPrevented || showEditCalendar || showTaskCalendar || showSMMCalendar) return;
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         if (showTaskDialog && newTask.title.trim()) {
           e.preventDefault();
@@ -8630,7 +8610,7 @@ const DesktopDashboard = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showTaskDialog, showSMMTaskDialog, showEditStandaloneDialog, newTask, newSMMTask, editingStandaloneTask]);
+  }, [showEditCalendar, showTaskCalendar, showSMMCalendar, showTaskDialog, showSMMTaskDialog, showEditStandaloneDialog, newTask, newSMMTask, editingStandaloneTask]);
 
   // Delete shortcut in the edit dialog: d (latin) / в (Ukrainian).
   useEffect(() => {
@@ -8653,7 +8633,7 @@ const DesktopDashboard = () => {
   // success. Skipped while focused on input/textarea so title editing isn't
   // hijacked, and skipped if any modifier is held (those are for save etc.).
   useEffect(() => {
-    if (!showEditStandaloneDialog) return;
+    if (!showEditStandaloneDialog || showEditCalendar) return;
     const handleDigit = (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       const tag = e.target?.tagName;
@@ -8673,11 +8653,11 @@ const DesktopDashboard = () => {
     };
     window.addEventListener('keydown', handleDigit);
     return () => window.removeEventListener('keydown', handleDigit);
-  }, [showEditStandaloneDialog, editingStandaloneTask, todayStr]);
+  }, [showEditStandaloneDialog, showEditCalendar, editingStandaloneTask, todayStr]);
 
   return (
     <div className="desktop-dashboard dsk-home">
-      <header className="desktop-header dsk-top">
+      {location.pathname === "/smm" ? <DesktopScreenHeader title="smm" onClose={() => navigate("/")} /> : <header className="desktop-header dsk-top">
         <div className="desktop-header-left dsk-top-title">
           <h1 ref={homeHeading} tabIndex={-1} className="dsk-h1">сьогодні</h1>
           <div className="dsk-date">{withUaApostrophe(todayFormatted.weekday)}, {todayFormatted.day} {todayFormatted.month}</div>
@@ -8695,7 +8675,7 @@ const DesktopDashboard = () => {
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-      </header>
+      </header>}
 
       {/* Main Content - 4 columns */}
       <div className="desktop-columns-4 dsk-grid">
@@ -8723,24 +8703,15 @@ const DesktopDashboard = () => {
                 </button>
               )}
 
-              <div className="dsk-card dsk-calcard">
-                <div className="dsk-calhead">
-                  <b>{UK_MONTHS_NOMINATIVE[currentMonth.getMonth()]} {currentMonth.getFullYear()}</b>
-                  <span className="dsk-calnav">
-                    <button type="button" className="dsk-mini" onClick={() => changeCalendarMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() - 1))} title="попередній місяць" aria-label="попередній місяць"><ChevronLeft aria-hidden="true" /></button>
-                    <button type="button" className="dsk-mini" onClick={() => changeCalendarMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1))} title="наступний місяць" aria-label="наступний місяць"><ChevronRight aria-hidden="true" /></button>
-                    <button type="button" className="dsk-mini" onClick={() => navigate("/events")} title="розгорнути на весь екран" aria-label="розгорнути події на весь екран" data-testid="events-expand-btn"><Maximize2 aria-hidden="true" /></button>
-                  </span>
-                </div>
-                <Calendar mode="single" locale={uk} weekStartsOn={1} month={currentMonth} onMonthChange={changeCalendarMonth} selected={calendarDay || undefined} onSelect={setCalendarDay} className="dsk-cal"
-                  classNames={{ months: "dsk-cal-months", month: "dsk-cal-month", caption: "dsk-hidden", table: "dsk-cal-table", head_row: "dsk-cal-row", head_cell: "dsk-cal-w", row: "dsk-cal-row", cell: "dsk-cal-cell", day: "dsk-cal-d", day_today: "is-today", day_outside: "is-outside", day_selected: "is-selected", day_disabled: "is-disabled", day_hidden: "dsk-hidden" }}
+              <GardenCalendar month={currentMonth} onMonthChange={changeCalendarMonth} selected={calendarDay || undefined} onSelect={setCalendarDay}
                   modifiers={{ past: (d) => d < today }}
                   modifiersClassNames={{ past: "is-past" }}
                   components={{ DayContent: ({ date }) => {
                     return renderEventCalendarDay(date, events, currentMonth, today);
                   }}}
-                />
-              </div>
+              >
+                <button type="button" className="dsk-mini" onClick={() => navigate("/events")} title="розгорнути на весь екран" aria-label="розгорнути події на весь екран" data-testid="events-expand-btn"><Maximize2 aria-hidden="true" /></button>
+              </GardenCalendar>
 
               <div className="dsk-cap"><span>{dateKey ? formatDateUkrainian(dateKey) : isArchiveMonth(currentMonth, today) ? `події · ${UK_MONTHS_NOMINATIVE[currentMonth.getMonth()]}` : "найближчі події"}</span>{dateKey && <button type="button" className="dsk-date-clear" onClick={() => setCalendarDay(null)}>усі події</button>}<span>{calendarEvents.length}</span></div>
               <div className="dsk-list dsk-evlist">
@@ -8752,14 +8723,14 @@ const DesktopDashboard = () => {
                   const booked = event.altegio_booked_count != null ? Number(event.altegio_booked_count) || 0 : 0;
                   const spots = event.spots || 10;
                   return (
-                    <div key={event.id} className={`dsk-ev${getEventArchiveClass(event, today)}`} onClick={() => handleEventClick(event.id)} data-event-date={key} data-testid={`desktop-event-${event.id}`}>
-                      <div className="dsk-ev-main">
-                        <p className="dsk-ev-title" title={event.title}>{event.title}</p>
-                        <p className="dsk-ev-sub">{UK_WEEKDAYS_SHORT[evDate.getDay()]}, {evDate.getDate()} {UK_MONTHS[evDate.getMonth()]}{event.start_time ? ` · ${event.start_time}` : ""}</p>
-                      </div>
+                    <button type="button" key={event.id} className={`dsk-ev${getEventArchiveClass(event, today)}`} onClick={() => handleEventClick(event.id)} data-event-date={key} data-testid={`desktop-event-${event.id}`}>
+                      <span className="dsk-ev-main">
+                        <span className="dsk-ev-title" title={event.title}>{event.title}</span>
+                        <span className="dsk-ev-sub">{UK_WEEKDAYS_SHORT[evDate.getDay()]}, {evDate.getDate()} {UK_MONTHS[evDate.getMonth()]}{event.start_time ? ` · ${event.start_time}` : ""}</span>
+                      </span>
                       <EventArchiveIcon event={event} today={today} />
                       <span className="dsk-ev-cnt"><span className={booked === 0 ? "is-zero" : ""}>{booked}</span><span className="dsk-ev-of">/{spots}</span></span>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
@@ -8865,7 +8836,8 @@ const DesktopDashboard = () => {
         </div>
 
       <Dialog open={showOverdueCleanup} onOpenChange={setShowOverdueCleanup}>
-        <DialogContent className="overdue-cleanup-dialog" onOpenAutoFocus={(e) => e.preventDefault()}>
+        <DialogContent className="overdue-cleanup-dialog" hideClose onOpenAutoFocus={(e) => e.preventDefault()}>
+          <DesktopScreenHeader title="протерміновані завдання" onClose={() => setShowOverdueCleanup(false)} />
           <OverdueCleanupBoard tasksByTeam={tasksByTeam} assignee={cleanupAssignee} todayStr={todayStr} onOpenTask={handleTaskEdit} />
         </DialogContent>
       </Dialog>
@@ -8880,15 +8852,12 @@ const DesktopDashboard = () => {
 
       <Dialog open={showTaskCalendar} onOpenChange={setShowTaskCalendar}>
         <DialogContent className="dialog-content">
-          <Calendar mode="single" locale={uk} weekStartsOn={1} selected={new Date(newTask.date)} onSelect={(d) => { if (d) { setNewTask({ ...newTask, date: formatDateLocal(d) }); } setShowTaskCalendar(false); }} className="w-full" />
+          <DialogTitle className="picker-heading">обери дату</DialogTitle>
+          <GardenDatePicker selected={parseYmdLocal(newTask.date)}
+            onSelect={(d) => { if (d) { setNewTask({ ...newTask, date: formatDateLocal(d) }); } setShowTaskCalendar(false); }} />
         </DialogContent>
       </Dialog>
 
-      <Dialog open={showSMMCalendar} onOpenChange={setShowSMMCalendar}>
-        <DialogContent className="dialog-content">
-          <Calendar mode="single" locale={uk} weekStartsOn={1} selected={new Date(newSMMTask.date)} onSelect={(d) => { if (d) { setNewSMMTask({ ...newSMMTask, date: formatDateLocal(d) }); } setShowSMMCalendar(false); }} className="w-full" />
-        </DialogContent>
-      </Dialog>
 
       {/* Event Detail Fullscreen */}
       <FullscreenModal isOpen={showEventDetail} onClose={() => closeEventDetail()} title={selectedEvent?.title || "подія"}>
@@ -8900,22 +8869,19 @@ const DesktopDashboard = () => {
                 {seriesData && seriesData.events && seriesData.events.length > 1 ? (
                   <>
                     <span className="text-sm font-semibold tracking-wide">РЕГУЛЯРНА ПОДІЯ</span>
-                    <button
+                    <Popover open={seriesPickerOpen} onOpenChange={setSeriesPickerOpen}>
+                    <PopoverTrigger asChild><button
                       type="button"
-                      onClick={() => setSeriesPickerOpen(o => !o)}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/5 hover:bg-black/10 text-xs font-medium transition-colors"
                       data-testid="series-picker-toggle"
                     >
                       <span className="tabular-nums">{seriesData.events.length} подій</span>
                       <ChevronDown className={`w-3.5 h-3.5 transition-transform ${seriesPickerOpen ? 'rotate-180' : ''}`} />
-                    </button>
-                    {seriesPickerOpen && (
-                      <div
-                        className="absolute right-2 top-full mt-1 z-30 w-72 rounded-2xl bg-[#F1EEE7] ring-1 ring-black/8 shadow-[0_16px_40px_-8px_rgba(0,0,0,0.18)] p-1.5 max-h-80 overflow-y-auto"
-                      >
+                    </button></PopoverTrigger>
+                      <PopoverContent align="end" className="series-options rounded-2xl p-1.5" aria-label="дати серії">
                         {seriesData.events.map((inst) => {
                           const d = new Date(inst.date);
-                          const dayLabel = `${d.getDate()} ${UK_MONTHS_NOMINATIVE[d.getMonth()]}`;
+                          const dayLabel = `${d.getDate()} ${UK_MONTHS[d.getMonth()]}`;
                           const wd = ['нд','пн','вт','ср','чт','пт','сб'][d.getDay()];
                           const isPast = d < today;
                           const isCancelled = inst.cancelled;
@@ -8948,8 +8914,8 @@ const DesktopDashboard = () => {
                             </button>
                           );
                         })}
-                      </div>
-                    )}
+                      </PopoverContent>
+                    </Popover>
                   </>
                 ) : (
                   <span className="text-sm font-semibold tracking-wide">ПОДІЯ</span>
@@ -9161,7 +9127,15 @@ const DesktopDashboard = () => {
       <Dialog open={showSMMTaskDialog} onOpenChange={setShowSMMTaskDialog}>
         <DialogContent className="dsk-task-dialog dsk-create-dialog">
           <DesktopNewTaskFields task={newSMMTask} setTask={setNewSMMTask} events={events}
-            onCalendar={() => setShowSMMTaskCalendar(true)} onSave={handleCreateSMMTask} />
+            onCalendar={() => setShowSMMCalendar(true)} onSave={handleCreateSMMTask} />
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showSMMCalendar} onOpenChange={setShowSMMCalendar}>
+        <DialogContent className="dialog-content">
+          <DialogTitle className="picker-heading">обери дату</DialogTitle>
+          <GardenDatePicker selected={parseYmdLocal(newSMMTask.date)}
+            onSelect={(d) => { if (d) { setNewSMMTask({ ...newSMMTask, date: formatDateLocal(d) }); } setShowSMMCalendar(false); }} />
         </DialogContent>
       </Dialog>
 
@@ -9214,7 +9188,7 @@ const DesktopDashboard = () => {
       {/* Edit Task Dialog (both standalone and event-based) */}
       {/* Hotkeys panel rendered OUTSIDE the dialog (a transformed+overflow box
           would clip a fixed child) so it sits to the right of the popup. */}
-      {showEditStandaloneDialog && editingStandaloneTask && <TaskHotkeysPanel />}
+      {showEditStandaloneDialog && editingStandaloneTask && !showEditCalendar && <TaskHotkeysPanel />}
       <Dialog open={showEditStandaloneDialog} onOpenChange={setShowEditStandaloneDialog}>
         <DialogContent className="dsk-task-dialog sm:max-w-[420px] !p-5 sm:!p-6" onOpenAutoFocus={(e) => e.preventDefault()}>
           {editingStandaloneTask && (() => {
@@ -9243,7 +9217,6 @@ const DesktopDashboard = () => {
               { label: "+3д",     value: dt(3) },
               { label: "+1 тиж",  value: dt(7) },
             ];
-            const isCustomDate = !dateChips.some(c => c.value === editingStandaloneTask.date);
             return (
               <>
                 {/* Header inline: title + assignee chip + event chip */}
@@ -9255,9 +9228,9 @@ const DesktopDashboard = () => {
                       onChange={(e) => setEditingStandaloneTask({...editingStandaloneTask, assignee: e.target.value})}
                       className="appearance-none bg-transparent cursor-pointer outline-none border-none pr-3.5 text-[11px] uppercase tracking-wider"
                     >
-                      <option value="manager">Manager</option>
+                      <option value="manager">менеджер</option>
                       <option value="smm">SMM</option>
-                      <option value="marketer">Marketer</option>
+                      <option value="marketer">маркетинг</option>
                     </select>
                     <ChevronDown className="w-3 h-3 absolute right-0 top-1/2 -translate-y-1/2 pointer-events-none" />
                   </span>
@@ -9306,7 +9279,7 @@ const DesktopDashboard = () => {
                         onClick={() => handleRescheduleStandaloneTask(chip.value)}
                         disabled={!!reschedulingTaskDate}
                         className={`h-9 rounded-full text-[12.5px] font-medium transition-colors disabled:opacity-50 ${
-                          sel ? 'bg-[#1A1717] text-[#F6F5F1]' : 'bg-[#F1EEE7] text-[#1A1717] ring-1 ring-black/8 hover:ring-black/25'
+                          sel ? 'bg-[#1A1717] text-[#F6F5F1]' : 'bg-[#F1EEE7] text-[#1A1717] ring-1 ring-transparent hover:ring-black/10'
                         }`}
                         data-testid={`edit-task-date-${chip.label}`}
                       >{isSavingThisDate ? "..." : chip.label}</button>
@@ -9319,29 +9292,23 @@ const DesktopDashboard = () => {
                     type="button"
                     onClick={() => handleRescheduleStandaloneTask(shiftDateLocal(editingStandaloneTask.date, -1))}
                     disabled={!!reschedulingTaskDate}
-                    className="h-9 rounded-full bg-[#F1EEE7] text-[#1A1717] ring-1 ring-black/8 hover:ring-black/25 transition-colors disabled:opacity-50 inline-flex items-center justify-center"
+                    className="h-9 rounded-full bg-[#F1EEE7] text-[#1A1717] ring-1 ring-transparent hover:ring-black/10 transition-colors disabled:opacity-50 inline-flex items-center justify-center"
                     aria-label="перенести на день назад"
                     data-testid="edit-task-date-prev"
                   >
                     <ChevronLeft className="w-4 h-4" />
                   </button>
-                  <div className={`h-9 rounded-full bg-[#F1EEE7] text-[#1A1717] ring-1 ring-black/8 inline-flex items-center justify-center gap-2 px-3 ${isCustomDate ? 'ring-black/25' : ''}`}>
-                    <button
-                      type="button"
-                      onClick={() => setShowEditCalendar(true)}
-                      className="w-7 h-7 rounded-full hover:bg-black/5 inline-flex items-center justify-center"
-                      aria-label="відкрити календар"
-                      data-testid="edit-task-date-calendar"
-                    >
-                      <CalendarIcon className="w-3.5 h-3.5" />
-                    </button>
+                  <button type="button" className="h-9 rounded-full bg-[#F1EEE7] inline-flex items-center justify-center gap-2"
+                    onClick={() => setShowEditCalendar(true)} aria-label={`обрати дату, ${formatDateUkrainian(editingStandaloneTask.date)}`}
+                    data-testid="edit-task-date-calendar">
+                    <CalendarIcon className="w-3.5 h-3.5" />
                     <span className="text-[12.5px] font-medium tabular-nums">{formatDateUkrainian(editingStandaloneTask.date)}</span>
-                  </div>
+                  </button>
                   <button
                     type="button"
                     onClick={() => handleRescheduleStandaloneTask(shiftDateLocal(editingStandaloneTask.date, 1))}
                     disabled={!!reschedulingTaskDate}
-                    className="h-9 rounded-full bg-[#F1EEE7] text-[#1A1717] ring-1 ring-black/8 hover:ring-black/25 transition-colors disabled:opacity-50 inline-flex items-center justify-center"
+                    className="h-9 rounded-full bg-[#F1EEE7] text-[#1A1717] ring-1 ring-transparent hover:ring-black/10 transition-colors disabled:opacity-50 inline-flex items-center justify-center"
                     aria-label="перенести на день вперед"
                     data-testid="edit-task-date-next"
                   >
@@ -9409,20 +9376,15 @@ const DesktopDashboard = () => {
       {/* Edit Calendar for standalone task */}
       <Dialog open={showEditCalendar} onOpenChange={setShowEditCalendar}>
         <DialogContent className="dialog-content">
-          <Calendar
-            mode="single"
-            locale={uk}
-            weekStartsOn={1}
-            selected={editingStandaloneTask ? new Date(editingStandaloneTask.date) : new Date()}
+          <DialogTitle className="picker-heading">обери дату</DialogTitle>
+          <GardenDatePicker selected={editingStandaloneTask ? parseYmdLocal(editingStandaloneTask.date) : new Date()}
             onSelect={(d) => {
               if (d && editingStandaloneTask) {
                 handleRescheduleStandaloneTask(formatDateLocal(d));
               } else {
                 setShowEditCalendar(false);
               }
-            }}
-            className="w-full"
-          />
+            }} />
         </DialogContent>
       </Dialog>
 
@@ -9550,7 +9512,7 @@ const AltegioHealthSection = ({ mobile = false, mui = false }) => {
             </div>
           ))}
           <div className="flex items-center justify-between pt-1">
-            <button className={mobile ? "text-sm text-secondary underline min-h-[44px]" : "text-[10px] text-secondary underline"} onClick={load}>оновити</button>
+            <button className={mobile ? "text-sm text-secondary panel-action min-h-[44px]" : "text-[10px] text-secondary panel-action"} onClick={load}>оновити</button>
             <a href={data.altegio_services_url} target="_blank" rel="noopener noreferrer" className={`${mobile ? "text-sm min-h-[44px]" : "text-[10px]"} text-secondary underline inline-flex items-center gap-1`}>
               <ExternalLink className="w-3 h-3" /> відкрити Altegio
             </a>
@@ -9598,9 +9560,9 @@ const TaskDraftsSection = ({ eventId }) => {
             <p className="text-xs text-secondary mb-1">{run.task_name}</p>
             <p className="text-sm whitespace-pre-line">{run.output}</p>
             <div className="flex gap-3 mt-2">
-              <button className="text-xs underline" disabled={busy === run.id} onClick={() => decide(run, "ok")}>ок, беру</button>
-              <button className="text-xs underline text-secondary" disabled={busy === run.id} onClick={() => decide(run, "redo")}>переробити</button>
-              <button className="text-xs underline text-secondary" disabled={busy === run.id} onClick={() => decide(run, "mine")}>зроблю сам</button>
+              <button className="text-xs panel-action" disabled={busy === run.id} onClick={() => decide(run, "ok")}>ок, беру</button>
+              <button className="text-xs panel-action text-secondary" disabled={busy === run.id} onClick={() => decide(run, "redo")}>переробити</button>
+              <button className="text-xs panel-action text-secondary" disabled={busy === run.id} onClick={() => decide(run, "mine")}>зроблю сам</button>
             </div>
           </div>
         ))}
@@ -9688,11 +9650,11 @@ const UnpaidBookingsSection = ({ mobile = false, mui = false }) => {
                 <p className={`font-medium ${mobile ? "text-sm" : "text-xs truncate"}`}>{rec.client || "без імені"} · {rec.title}</p>
                 <p className={mobile ? "text-xs text-amber-700" : "text-[10px] text-amber-700"}>{label(rec)}</p>
               </div>
-              <button className={`${mobile ? "text-sm min-h-[44px]" : "text-[10px]"} text-secondary underline whitespace-nowrap`} disabled={busy === rec.record_id} onClick={() => release(rec)}>зняти бронь</button>
+              <button className={`${mobile ? "text-sm min-h-[44px]" : "text-[10px]"} text-secondary panel-action whitespace-nowrap`} disabled={busy === rec.record_id} onClick={() => release(rec)}>зняти бронь</button>
             </div>
           ))}
           <div className="flex items-center justify-between pt-1">
-            <button className={mobile ? "text-sm text-secondary underline min-h-[44px]" : "text-[10px] text-secondary underline"} onClick={load}>оновити</button>
+            <button className={mobile ? "text-sm text-secondary panel-action min-h-[44px]" : "text-[10px] text-secondary panel-action"} onClick={load}>оновити</button>
             <span className={`${mobile ? "text-sm" : "text-[10px]"} text-secondary`}>автозняття через {data.hold_minutes || 0} хв</span>
           </div>
         </div>
@@ -9828,7 +9790,7 @@ const SettingsContent = () => {
     <>
     <div className="desktop-columns-4" data-testid="settings-list">
       {/* Column 1: Automation */}
-      <div className="desktop-column">
+      <div className="desktop-column work-panel panel-sand">
         <div className="px-4 py-3">
           <span className="text-sm font-semibold tracking-wide">ІНШЕ</span>
         </div>
@@ -9870,7 +9832,7 @@ const SettingsContent = () => {
       </div>
 
       {/* Column 2: MANAGER + daily + monthly */}
-      <div className="desktop-column">
+      <div className="desktop-column work-panel panel-sand">
         <div className="px-4 py-3 flex items-center justify-between">
           <div>
             <span className="text-sm font-semibold tracking-wide">менеджер</span>
@@ -9901,7 +9863,7 @@ const SettingsContent = () => {
       </div>
 
       {/* Column 3: SMM + daily + monthly */}
-      <div className="desktop-column">
+      <div className="desktop-column work-panel panel-sand">
         <div className="px-4 py-3 flex items-center justify-between">
           <div>
             <span className="text-sm font-semibold tracking-wide">smm</span>
@@ -9932,7 +9894,7 @@ const SettingsContent = () => {
       </div>
 
       {/* Column 4: MARKETER + daily + monthly */}
-      <div className="desktop-column">
+      <div className="desktop-column work-panel panel-sand">
         <div className="px-4 py-3 flex items-center justify-between">
           <div>
             <span className="text-sm font-semibold tracking-wide">маркетинг</span>
@@ -10015,21 +9977,30 @@ const MONEY_STYLES = `
 .money-screen .page{max-width:1180px;margin:0 auto;padding:28px 24px 80px}
 
 /* шапка */
-.money-screen .top{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-bottom:26px}
-.money-screen .head{display:flex;align-items:flex-end}
-.money-screen .date{font-size:14px;color:var(--muted);margin-bottom:6px}
+.money-screen .top{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:26px}
+.money-screen .head{display:flex;align-items:center}
 .money-screen h1{font-size:32px;line-height:38px;letter-spacing:-.035em;font-weight:700}
-.money-screen .acts{display:flex;gap:8px}
-.money-screen .money-home{display:inline-flex;align-items:center;gap:4px;color:var(--muted);min-height:40px;margin-bottom:8px}
+.money-screen .acts{display:flex;align-items:center;gap:8px}
 .money-screen .btn{height:48px;padding:0 22px;border-radius:24px;font-size:16px;font-weight:600}
 .money-screen .btn-lime{background:var(--lime);color:var(--ink)}
 .money-screen .btn-soft{background:var(--paper)}
 
+/* Гроші: праворуч дії журналу й окрема кнопка закриття. */
+.money-screen .section-header { flex-wrap:nowrap; padding-right:28px; }
+.money-screen .section-header-tools { flex:1; min-width:0; }
+.money-screen .section-header .acts { margin-left:auto; }
+.money-screen .section-header .section-close { position:static; flex:none; padding:0; }
+.money-screen .act-in { background:var(--garden-moss); color:var(--garden-sand); }
+.money-screen .act-out { background:var(--garden-sand); color:var(--garden-coal); }
+.money-screen .act-in:hover { background:#405033; }
+.money-screen .act-out:hover { background:var(--garden-sand-field); }
+
 /* період */
-.money-screen .pick{display:flex;align-items:center;gap:4px;margin:0 0 2px 18px}
+.money-screen .pick{display:flex;align-items:center;gap:4px;margin:0 0 0 18px}
 .money-screen .chip{height:40px;padding:0 14px;border-radius:20px;background:var(--paper);
   font-size:15px;font-weight:600;display:inline-flex;align-items:center;gap:8px}
-.money-screen .chip:hover{background:var(--field)}
+.money-screen .drop .chip{background:#3b3a37;color:#f1efea}
+.money-screen .drop .chip:is(:hover,[aria-expanded=true]){background:#4a4945}
 .money-screen .chip svg{opacity:.55}
 .money-screen .arw{width:40px;height:40px;border-radius:20px;color:var(--muted);display:grid;place-items:center}
 .money-screen .arw:hover{background:var(--paper);color:var(--ink)}
@@ -10038,9 +10009,9 @@ const MONEY_STYLES = `
 .money-screen .menu{position:absolute;top:46px;left:0;z-index:30;background:var(--paper);border-radius:24px;
   padding:8px;min-width:208px;box-shadow:0 10px 36px #211f1926,0 0 0 1px var(--divider)}
 .money-screen .menu[hidden]{display:none}
-.money-screen .menu button{display:flex;align-items:center;gap:14px;width:100%;height:44px;padding:0 14px;
+.money-screen .menu > button{display:flex;align-items:center;gap:14px;width:100%;height:44px;padding:0 14px;
   border-radius:16px;font-size:15px;font-weight:600;color:var(--muted)}
-.money-screen .menu button:hover,.money-screen .menu button[aria-pressed=true]{background:var(--field);color:var(--ink)}
+.money-screen .menu > button:hover,.money-screen .menu > button[aria-pressed=true]{background:var(--field);color:var(--ink)}
 .money-screen .menu .nm{flex:1;text-align:left}
 .money-screen .menu .pr{font-variant-numeric:tabular-nums;font-weight:700;letter-spacing:-.03em;color:var(--ink)}
 .money-screen .menu .pr.minus{color:var(--expense)}
@@ -10054,7 +10025,7 @@ const MONEY_STYLES = `
 .money-screen .tot .sub{font-size:14px;color:var(--faint);margin-top:8px}
 .money-screen .tot.hero{background:var(--paper)}
 .money-screen .tot:first-child,.money-screen .book-in .list{
-  --ink:var(--on-income); --muted:var(--income-detail); --faint:var(--income-detail); --divider:#526145;
+  --ink:var(--on-income); --muted:var(--income-detail); --faint:var(--income-detail); --row-line:rgb(230 218 196 / 7%);
   background:var(--income);color:var(--ink)
 }
 
@@ -10062,13 +10033,14 @@ const MONEY_STYLES = `
 .money-screen .books{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .money-screen .sec{display:flex;align-items:center;gap:10px;padding:0 6px 10px}
 .money-screen .sec h2{font-size:18px;line-height:24px;letter-spacing:-.015em;font-weight:600}
-.money-screen .sec .sp{flex:1}
-.money-screen .sort{display:flex;gap:4px}
-.money-screen .sort button{height:34px;padding:0 13px;border-radius:17px;font-size:14px;font-weight:600;color:var(--muted)}
-.money-screen .sort button[aria-pressed=true]{background:var(--paper);color:var(--ink)}
+.money-screen .ledger-order{position:relative;display:inline-flex;align-items:center;margin-left:auto;color:var(--garden-muted)}
+.money-screen .ledger-order select{appearance:none;border:0;border-radius:8px;min-height:34px;padding:0 20px 0 6px;background:transparent;color:inherit;color-scheme:dark;font:500 13px/1.3 Geist,Arial,sans-serif;cursor:pointer}
+.money-screen .ledger-order svg{position:absolute;right:4px;pointer-events:none}
+.money-screen .ledger-order:hover{color:var(--garden-sand)}
+.money-screen .ledger-order select:focus-visible{outline:2px solid currentColor;outline-offset:1px}
 .money-screen .list{background:var(--paper);border-radius:32px;padding:0 20px}
 .money-screen .row{display:flex;align-items:center;gap:14px;min-height:62px;padding:12px 0;
-     box-shadow:inset 0 -1px 0 var(--divider)}
+     box-shadow:inset 0 -1px 0 var(--row-line, rgb(14 13 11 / 8%))}
 .money-screen .row:last-child{box-shadow:none}
 .money-screen .row .d{width:46px;font-size:14px;color:var(--faint);font-variant-numeric:tabular-nums}
 .money-screen .row .w{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -10079,11 +10051,15 @@ const MONEY_STYLES = `
 
 /* Текст на вугільному тлі та на робочих плашках. */
 .money-screen :is(.list,.tot,.chip,.btn-soft,.menu,.mobile-profit,.ledger-switch){color:var(--ink)}
-.money-screen :is(.money-home,.date,.arw,.foot,.sort button){color:var(--garden-muted)}
-.money-screen .mobile-book-head select{color:var(--garden-sand)}
+.money-screen :is(.arw,.foot){color:var(--garden-muted)}
 .money-screen .load-error{color:var(--garden-clay)}
 .money-screen button:focus-visible{outline-color:currentColor}
 
+.money-screen .entry-calendar{width:min(100%,334px);margin:12px auto}
+.money-screen .entry-calendar .dsk-calcard{border-radius:24px;overflow:hidden}
+.money-screen .entry-calendar .is-selected{background:var(--garden-coal);color:var(--garden-sand)}
+.money-screen .phone-entry .entry-date{display:flex;align-items:center;justify-content:space-between;gap:4px;background:var(--field);color:var(--ink);width:100%;min-height:44px;padding:0 10px;border-radius:12px;margin-top:4px}
+.money-screen .dates .cal[aria-expanded=true]{background:var(--field-hover)}
 /* попап запису */
 .money-screen .scrim{position:fixed;inset:0;background:rgba(5,5,4,.66);display:flex;align-items:center;
        justify-content:center;padding:24px;z-index:40}
@@ -10104,15 +10080,21 @@ const MONEY_STYLES = `
 .money-screen .field textarea::placeholder{color:var(--faint)}
 .money-screen .mic{position:absolute;top:12px;right:12px;width:44px;height:44px;border-radius:22px;
   background:var(--field-hover);color:var(--ink);display:grid;place-items:center}
+.money-screen .voice-stop-icon{display:inline-block;width:12px;height:12px;border-radius:3px;background:currentColor}
+.money-screen .send.save.voice-stop{display:flex;align-items:center;justify-content:center;gap:12px;background:var(--garden-moss);color:var(--garden-sand)}
+.money-screen .voice-bars{height:20px;display:inline-flex;align-items:center;gap:3px}
+.money-screen .voice-bars i{width:3px;height:10px;border-radius:3px;background:currentColor}
+.money-screen .voice-bars i:nth-child(2){height:18px;animation-delay:-.3s}
+.money-screen .voice-bars i:nth-child(3){height:13px;animation-delay:-.6s}
+@media(prefers-reduced-motion:no-preference){.money-screen .voice-bars.active i{animation-name:money-voice-wave;animation-duration:.85s;animation-direction:alternate;animation-iteration-count:infinite}}
+@keyframes money-voice-wave{from{transform:scaleY(.4)}to{transform:scaleY(1)}}
 .money-screen .mic:hover{background:var(--field-hover)}
-.money-screen .mic.on{background:var(--expense);color:var(--paper)}
+.money-screen .field .mic.on{background:var(--garden-moss);color:var(--garden-sand)}
 .money-screen .dates{display:flex;align-items:center;gap:4px}
 .money-screen .dates button{height:36px;padding:0 13px;border-radius:18px;font-size:14px;font-weight:600;color:var(--muted)}
 .money-screen .dates button:hover{background:var(--field-hover);color:var(--ink)}
 .money-screen .dates button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
 .money-screen .dates .cal{width:36px;padding:0;display:grid;place-items:center}
-.money-screen .datewrap{position:relative;display:inline-flex}
-.money-screen .datewrap input{position:absolute;inset:0;opacity:0;cursor:pointer}
 
 /* теги */
 .money-screen .tags{display:flex;gap:4px;margin-top:12px;align-items:center}
@@ -10144,9 +10126,7 @@ const MONEY_STYLES = `
 .money-screen .receipt-total input{max-width:180px;width:100%;padding:6px 10px;border-radius:10px;background:var(--paper);color:var(--ink);font-weight:600}
 .money-screen .receipt-status,.money-screen .form-error,.money-screen .load-error{margin:12px 2px 0;font-size:14px;color:var(--muted)}
 .money-screen .form-error{color:var(--expense)}
-.money-screen .datewrap .cal{display:grid;place-items:center;width:36px;height:36px;color:var(--muted)}
-.money-screen .datewrap input{width:100%;height:100%}
-.money-screen button:focus-visible,.money-screen .datewrap:focus-within{outline:2px solid currentColor;outline-offset:2px}
+.money-screen button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
 .money-screen .grab{display:none}
 .money-screen .foot a{color:inherit}
 .money-screen .foot a:hover{text-decoration:underline}
@@ -10184,7 +10164,6 @@ const MONEY_STYLES = `
  .money-screen.money-phone .page{max-width:520px;padding:20px 16px calc(104px + env(safe-area-inset-bottom))}
  .money-screen.money-phone .top{margin-bottom:16px}
  .money-screen.money-phone .head{width:100%;justify-content:space-between;align-items:center;flex-wrap:nowrap;gap:8px}
- .money-screen.money-phone .head .date{display:none}
  .money-screen.money-phone .chip{min-height:44px;height:auto;line-height:1.2;padding:8px 14px}
  .money-screen.money-phone .mobile-period .menu{left:auto;right:0;width:min(265px,calc(100vw - 40px));max-height:65dvh}
  .money-screen.money-phone .scale-label input{width:8.5em;max-width:60%;min-height:44px;background:var(--paper);color:var(--ink)}
@@ -10208,12 +10187,11 @@ const MONEY_STYLES = `
  .money-screen.money-phone .ledger-switch button[aria-pressed=true]{outline:2px solid currentColor;outline-offset:-5px}
  .money-screen.money-phone .mobile-book-head{display:flex;align-items:center;justify-content:space-between;margin:16px 2px 6px;min-height:32px}
  .money-screen.money-phone .mobile-book-head h2{font-size:18px}
- .money-screen.money-phone .mobile-book-head select{background:transparent;color:var(--garden-sand);font-size:14px}
+ .money-screen.money-phone .ledger-order select{min-height:44px;background:transparent;color:inherit;padding:0 20px 0 6px}
  .money-screen.money-phone .books[data-direction=in] .book-out,
  .money-screen.money-phone .books[data-direction=out] .book-in{display:none}
  .money-screen.money-phone .sec{padding:4px 0;justify-content:flex-end}
  .money-screen.money-phone .sec h2,.money-screen.money-phone .sec .sp{display:none}
- .money-screen.money-phone .sort button{height:44px}
  .money-screen.money-phone .list{padding:0 14px;border-radius:22px}
  .money-screen.money-phone .row{gap:10px}
  .money-screen.money-phone .row .w{white-space:normal;overflow-wrap:anywhere;line-height:1.3}
@@ -10221,7 +10199,7 @@ const MONEY_STYLES = `
  .money-screen.money-phone .row .d{width:36px;flex-shrink:0}
  .money-screen.money-phone .modal .x{position:static;width:44px;height:44px;clip-path:none;margin-left:6px}
  .money-screen.money-phone .modal{max-height:92dvh}
- .money-screen.money-phone .receipt-clip,.money-screen.money-phone .datewrap .cal{width:44px;height:44px}
+ .money-screen.money-phone .receipt-clip{width:44px;height:44px}
  .money-screen.money-phone .dates button{height:44px}
  .money-screen.money-phone .receipt-total input{font-size:18px}
  .money-screen .phone-entry{overscroll-behavior:contain;scroll-padding:12px}
@@ -10366,29 +10344,23 @@ const MoneyBook = ({ compact, direction, entries, eventTitles, onEdit, onSync, s
     return sort[sort.key] ? -difference : difference;
   }), [direction, entries, sort]);
 
-  const setSortKey = (key) => setSort(previous => ({
-    ...previous, key, [key]: previous.key === key ? 1 - previous[key] : previous[key],
-  }));
-
   return (
     <section className={`book book-${direction}`} aria-label={direction === "in" ? "дохід" : "витрати"}>
-      {compact ? <div className="mobile-book-head"><h2>операції</h2>
-        {sorted.length > 1 && <select aria-label="сортування операцій" value={sort.key + sort[sort.key]}
-          onChange={event => { const value = event.target.value; const key = value.slice(0,-1);
-            setSort(previous => ({ ...previous, key, [key]: Number(value.slice(-1)) })); }}>
-          {Object.entries(MONEY_SORT_LABELS).flatMap(([key,labels]) => labels.map((label,index) =>
-            <option key={key + index} value={key + index}>{label}</option>))}
-        </select>}
-      </div> : <div className="sec">
-        <h2>{direction === "in" ? "дохід" : "витрати"}</h2><span className="sp" />
-        <div className="sort">
-          {Object.entries(MONEY_SORT_LABELS).map(([key, labels]) => (
-            <button type="button" key={key} aria-pressed={sort.key === key} onClick={() => setSortKey(key)}>
-              {labels[sort[key]]}
-            </button>
-          ))}
-        </div>
-      </div>}
+      <div className={compact ? "mobile-book-head" : "sec"}>
+        <h2>{compact ? "операції" : direction === "in" ? "дохід" : "витрати"}</h2>
+        {sorted.length > 1 && <label className="ledger-order">
+          <select aria-label="сортування операцій" value={sort.key + sort[sort.key]}
+            onChange={event => {
+              const value = event.target.value;
+              const key = value.slice(0, -1);
+              setSort(previous => ({ ...previous, key, [key]: Number(value.slice(-1)) }));
+            }}>
+            {Object.entries(MONEY_SORT_LABELS).flatMap(([key, labels]) => labels.map((label, index) =>
+              <option key={key + index} value={key + index}>{label}</option>))}
+          </select>
+          <ChevronDown size={12} aria-hidden="true" />
+        </label>}
+      </div>
       <div className="list">
         {sorted.map(entry => {
           const [title, detail] = getMoneyEntryText(entry, eventTitles);
@@ -10493,12 +10465,123 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
   const tagMeasure = useRef(null);
   const [category, setCategory] = useState(null);
   const [date, setDate] = useState(moneyToday);
+  const [calendarMonth, setCalendarMonth] = useState(null);
+  const dateTrigger = useRef(null);
+  const toggleCalendar = () => setCalendarMonth(month => month ? null : moneyLocalDate(date));
+  const dismissCalendar = () => {
+    setCalendarMonth(null);
+    dateTrigger.current?.focus({ preventScroll: true });
+  };
   const [dateChoice, setDateChoice] = useState("default");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [manualAmount, setManualAmount] = useState("");
   const [receiptAmount, setReceiptAmount] = useState(null);
   const [reading, setReading] = useState(false);
+  const recognitionRef = useRef(null);
+  const [voicePhase, setVoicePhase] = useState("idle");
+  const listening = voicePhase !== "idle";
+  const [voiceHint, setVoiceHint] = useState("");
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const toggleVoice = () => {
+    if (receiptJob.current || saveInProgress.current) return;
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      return;
+    }
+    if (!Recognition) {
+      setVoiceHint("цей браузер не підтримує диктування. введи опис або скористайся мікрофоном клавіатури");
+      return;
+    }
+    let session;
+    let restartTimer;
+    let stopping = false;
+    let completed = "";
+    let words = "";
+    let finalized = "";
+    let finalizedRuns = "";
+    let emptyRuns = 0;
+    const join = (...parts) => parts.filter(Boolean).join(" ");
+    const finish = message => {
+      if (recognitionRef.current !== control) return;
+      clearTimeout(restartTimer);
+      recognitionRef.current = null;
+      setVoicePhase("idle");
+      const transcript = join(completed, words);
+      if (!message && transcript === join(finalizedRuns, finalized) && compact && !receiptMode && !/(?:^|[^\p{L}])коп(?:ій\p{L}*)?(?!\p{L})/iu.test(transcript)) {
+        const amounts = [...transcript.matchAll(/(?<![\d.,])(\d{1,3}(?:[ \u00a0]\d{3})+|\d+)([.,]\d{1,2})?\s*(?:₴|грн|грив(?:ня|ні|ень|ну))/giu)];
+        if (amounts.length === 1) {
+          const amount = amounts[0][1].replace(/\s/g, "") + (amounts[0][2] || "").replace(".", ",");
+          setManualAmount(previous => previous || amount);
+        }
+      }
+      setVoiceHint(message || (transcript ? "перевір запис перед збереженням" : "мовлення не виявлено. спробуй ще раз"));
+    };
+    const control = {
+      stop() {
+        if (stopping) return;
+        stopping = true;
+        if (!session) { finish(); return; }
+        setVoicePhase("stopping");
+        setVoiceHint("завершую диктування…");
+        try { session.stop(); } catch { finish(); }
+      },
+      abort() {
+        clearTimeout(restartTimer);
+        session?.abort();
+      },
+    };
+    const start = () => {
+      if (recognitionRef.current !== control || stopping) return;
+      const run = new Recognition();
+      session = run;
+      run.lang = "uk-UA";
+      run.interimResults = true;
+      run.continuous = true;
+      const current = () => recognitionRef.current === control && session === run;
+      run.onstart = () => {
+        if (!current() || stopping) return;
+        setVoicePhase("recording");
+        setVoiceHint("триває диктування");
+      };
+      run.onresult = event => {
+        if (!current()) return;
+        const results = Array.from(event.results);
+        words = results.map(result => result[0].transcript.trim()).filter(Boolean).join(" ");
+        finalized = results.filter(result => result.isFinal).map(result => result[0].transcript.trim()).filter(Boolean).join(" ");
+        const transcript = join(completed, words);
+        setText(transcript ? text + (text && !/\s$/.test(text) ? " " : "") + transcript : text);
+      };
+      run.onerror = event => {
+        if (!current() || event.error === "no-speech") return;
+        finish(({
+          "not-allowed": "дозволь доступ до мікрофона в налаштуваннях сайту",
+          "audio-capture": "перевір, чи підключено мікрофон",
+          "network": "сервіс диктування недоступний. перевір з’єднання або введи текст",
+        })[event.error] || "диктування перервано. можна продовжити з цього місця");
+      };
+      run.onend = () => {
+        if (!current()) return;
+        session = null;
+        if (stopping) { finish(); return; }
+        emptyRuns = words ? 0 : emptyRuns + 1;
+        completed = join(completed, words);
+        finalizedRuns = join(finalizedRuns, finalized);
+        words = "";
+        finalized = "";
+        // Some browsers end continuous recognition after a pause.
+        setVoicePhase("starting");
+        setVoiceHint("відновлюю мікрофон…");
+        restartTimer = setTimeout(start, Math.min(2000, 150 * (1 + emptyRuns)));
+      };
+      try { run.start(); } catch { finish("не вдалося ввімкнути мікрофон. перевір дозвіл у браузері"); }
+    };
+    recognitionRef.current = control;
+    setError("");
+    setVoicePhase("starting");
+    setVoiceHint("вмикаю мікрофон…");
+    start();
+  };
   const receiptJob = useRef(null);
   const fileInput = useRef(null);
   const receiptMode = receiptAmount !== null;
@@ -10509,6 +10592,11 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
   const dialogRef = useRef(null);
   const textareaRef = useRef(null);
   const saveInProgress = useRef(false);
+  useEffect(() => {
+    const field = textareaRef.current;
+    if (listening && field) field.scrollTop = field.scrollHeight;
+  }, [listening, text]);
+
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -10516,6 +10604,9 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
     dialog.showModal();
     if (window.matchMedia("(min-width: 761px)").matches) textareaRef.current.focus();
     return () => {
+      const session = recognitionRef.current;
+      recognitionRef.current = null;
+      session?.abort();
       receiptJob.current?.abort();
       dialog.close();
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
@@ -10555,7 +10646,7 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
   const readReceipt = async event => {
     const file = event.target.files[0];
     event.target.value = "";
-    if (!file || receiptJob.current || saveInProgress.current) return;
+    if (!file || recognitionRef.current || receiptJob.current || saveInProgress.current) return;
     if (file.size > 15 * 1024 * 1024) {
       setError("обери фото до 15 МБ");
       return;
@@ -10605,7 +10696,7 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
 
   const save = async (event) => {
     event.preventDefault();
-    if (reading || saveInProgress.current || !canSave) return;
+    if (recognitionRef.current || reading || saveInProgress.current || !canSave) return;
     saveInProgress.current = true;
     setSaving(true);
     setError("");
@@ -10641,9 +10732,28 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
     }
   };
 
+  const entryPrompt = "напиши, продиктуй або додай фото чека";
+  const micLabel = listening ? "завершити диктування" : "надиктувати українською";
+  const microphone = <button type="button" className={`mic${listening ? " on" : ""}`} disabled={saving || reading}
+    aria-label={micLabel} title={micLabel} aria-pressed={listening} onClick={toggleVoice}>{listening ? <span className="voice-stop-icon" aria-hidden="true" /> : <MoneyIcon name="mic" />}</button>;
+  const calendar = calendarMonth && (
+    <div className="entry-calendar">
+      <GardenCalendar month={calendarMonth} onMonthChange={setCalendarMonth} selected={moneyLocalDate(date)}
+        onSelect={day => {
+          if (day) { setDate(formatDateLocal(day)); setDateChoice("calendar"); }
+          dismissCalendar();
+        }} />
+    </div>
+  );
   return (
     <dialog ref={dialogRef} className="scrim" aria-label="запис про гроші"
-      onCancel={event => { event.preventDefault(); close(); }}
+      onCancel={event => {
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        if (calendarMonth) dismissCalendar();
+        else if (recognitionRef.current) recognitionRef.current.stop();
+        else close();
+      }}
       onClick={event => { if (event.target === event.currentTarget) close(); }}>
       <form className={compact ? "modal phone-entry" : "modal"} onSubmit={save} aria-busy={saving}>
         <div className="grab" aria-hidden="true" />
@@ -10664,7 +10774,7 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
                 value={amountText} disabled={saving || reading}
                 onChange={event => { (receiptMode ? setReceiptAmount : setManualAmount)(event.target.value); setError(""); }} />
             </label>
-            <button className="entry-photo" type="button" disabled={reading || saving}
+            <button className="entry-photo" type="button" disabled={reading || saving || listening}
               onClick={() => fileInput.current.click()}><Paperclip size={18} aria-hidden="true" />
               {reading ? "читаю чек…" : receiptMode ? "замінити фото" : "фото чека"}
             </button>
@@ -10672,9 +10782,9 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
           <div className="entry-note field">
             <label htmlFor="phone-entry-note">{receiptMode ? "позиції чека" : direction === "out" ? "на що витратили" : "за що отримали"}</label>
             <textarea id="phone-entry-note" ref={textareaRef} rows={receiptMode ? 3 : 2} value={text}
-              readOnly={saving || reading} placeholder={direction === "out" ? "наприклад, оренда зали" : "наприклад, квитки на подію"}
+              readOnly={saving || reading || listening} placeholder={listening ? "говори…" : entryPrompt}
               onChange={event => { setText(event.target.value); setError(""); }} />
-            <button type="button" className="mic" disabled aria-label="голос поки через бота" title="голос поки через бота"><MoneyIcon name="mic" /></button>
+            {microphone}
           </div>
           <div className="entry-details">
             <label>категорія<select value={selectedCategory || ""} disabled={saving || reading}
@@ -10682,56 +10792,41 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
               <option value="">автоматично</option>
               {tags.map(tag => <option key={tag}>{tag}</option>)}
             </select></label>
-            <label>дата<input type="date" aria-label="дата запису" value={date} disabled={saving || reading}
-              onChange={event => { if (event.target.value) setDate(event.target.value); }} /></label>
+            <label>дата<button ref={dateTrigger} type="button" className="entry-date" aria-label="дата запису"
+              aria-expanded={Boolean(calendarMonth)} disabled={saving || reading} onClick={toggleCalendar}>
+              {moneyDateLabel(moneyLocalDate(date))}<MoneyIcon name="date" /></button></label>
           </div>
+          {calendar}
         </> : <>
         <div className="composer field">
           {receiptMode && <label className="receipt-total">сума чека, ₴
             <input aria-label="сума чека" inputMode="decimal" value={receiptAmount} required
               disabled={saving || reading} onChange={event => setReceiptAmount(event.target.value)} />
           </label>}
-          <textarea ref={textareaRef} rows={receiptMode ? 4 : 2} aria-label={receiptMode ? "позиції чека" : "запис про гроші"} placeholder="скажи або напиши: оренда 2400"
-            value={text} readOnly={saving || reading} onChange={event => { setText(event.target.value); setError(""); }} />
-            <span className="mic-group">
-              <button type="button" className="ctl mic" disabled aria-label="голос" aria-describedby="money-mic-hint">
-                <MoneyIcon name="mic" />
-              </button>
-              <span id="money-mic-hint" className="mic-hint">поки через бота</span>
-            </span>
+          <textarea ref={textareaRef} rows={receiptMode ? 4 : 2} aria-label={receiptMode ? "позиції чека" : "запис про гроші"} placeholder={listening ? "говори…" : entryPrompt}
+            value={text} readOnly={saving || reading || listening} onChange={event => { setText(event.target.value); setError(""); }} />
+          {microphone}
           <div className="bar">
             <span className="dates">
               <button type="button" className="ctl" aria-pressed={dateChoice === "yesterday"} disabled={saving}
                 onClick={() => {
                   setDate(formatDateLocal(shiftMoneyDay(moneyLocalDate(moneyToday()), -1)));
-                  setDateChoice("yesterday");
+                  setCalendarMonth(null); setDateChoice("yesterday");
                 }}>вчора</button>
               <button type="button" aria-pressed={dateChoice !== "yesterday"} disabled={saving}
-                onClick={() => { setDate(moneyToday()); setDateChoice("default"); }}>
+                onClick={() => { setCalendarMonth(null); setDate(moneyToday()); setDateChoice("default"); }}>
                 {dateChoice === "calendar" && date !== moneyToday() ? moneyDateLabel(moneyLocalDate(date)) : "сьогодні"}
               </button>
-              <span className="datewrap">
-                <span className="cal" aria-hidden="true"><MoneyIcon name="date" /></span>
-                <input type="date" aria-label="обрати дату" value={date} disabled={saving}
-                  onClick={event => {
-                    if (typeof event.currentTarget.showPicker === "function") {
-                      event.currentTarget.showPicker();
-                      event.preventDefault();
-                    }
-                  }}
-                  onChange={event => {
-                    if (!event.target.value) return;
-                    setDate(event.target.value);
-                    setDateChoice("calendar");
-                  }} />
-              </span>
+              <button type="button" className="cal" ref={dateTrigger} aria-label="обрати дату"
+                aria-expanded={Boolean(calendarMonth)} disabled={saving} onClick={toggleCalendar}><MoneyIcon name="date" /></button>
             </span>
             <span className="sp" />
             <button type="button" className="receipt-clip" aria-label="додати фото чека"
-              title="додати фото чека" disabled={saving || reading}
+              title="додати фото чека" disabled={saving || reading || listening}
               onClick={() => fileInput.current.click()}><Paperclip size={19} /></button>
           </div>
         </div>
+        {calendar}
         <div className="tag-sizing" aria-hidden="true"><div className="tags" ref={tagMeasure}>
           {tags.map(tag => <button key={tag} type="button" tabIndex={-1} disabled>{tag}</button>)}
         </div></div>
@@ -10746,13 +10841,17 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
             </button>}
         </div>
         </>}
+        {voiceHint && <p className="receipt-status" role="status">{voiceHint}</p>}
         {(reading || receiptMode) && <p className="receipt-status" role="status">
           {reading ? "читаю чек…" : "перевір суму, позиції та категорію перед збереженням"}
         </p>}
         {error && <p role="alert" className="form-error">{error}</p>}
-            <button type="submit" className="send save" data-testid="money-save-btn" disabled={saving || reading || !canSave}>
-              {saving ? "зберігаю…" : compact ? (direction === "out" ? "зберегти витрату" : "зберегти надходження") : "зберегти"}
-            </button>
+        {listening ? <button key="stop" type="button" className="send save voice-stop" onClick={toggleVoice} disabled={voicePhase === "stopping"}>
+          <span className={voicePhase === "recording" ? "voice-bars active" : "voice-bars"} aria-hidden="true"><i /><i /><i /></span>
+          {voicePhase === "stopping" ? "завершую…" : "завершити диктування"}
+        </button> : <button key="save" type="submit" className="send save" data-testid="money-save-btn" disabled={saving || reading || !canSave}>
+          {saving ? "зберігаю…" : compact ? (direction === "out" ? "зберегти витрату" : "зберегти надходження") : "зберегти"}
+        </button>}
       </form>
     </dialog>
   );
@@ -10824,7 +10923,7 @@ const MoneyEntryEditor = ({ entry, events, onClose, onSaved }) => {
           </label>
           <div className="grid grid-cols-2 gap-3">
             <label>сума, ₴<Input required inputMode="decimal" value={draft.amount} onChange={event => patch({ amount: event.target.value })} /></label>
-            <label>дата<Input required type="date" value={draft.date} onChange={event => patch({ date: event.target.value })} /></label>
+            <label>дата<GardenDateButton label="дата запису" value={draft.date} onChange={date => patch({ date })} /></label>
           </div>
           <label className="block">категорія
             <select className="w-full rounded-md p-2" value={draft.category} onChange={event => patch({ category: event.target.value })}>
@@ -10862,8 +10961,10 @@ function MoneyPeriodPicker({ compact, period, range, options, onScale, onChoose,
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      setMenu(null);
-      trigger.current?.focus();
+      if (menu === "date") {
+        setMenu("period");
+        requestAnimationFrame(() => picker.current?.querySelector(".other-date")?.focus());
+      } else { setMenu(null); trigger.current?.focus(); }
     };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", escape);
@@ -10905,7 +11006,12 @@ function MoneyPeriodPicker({ compact, period, range, options, onScale, onChoose,
       onClick={event => { trigger.current = event.currentTarget; setMenu(menu ? null : "period"); }}>
       {range.title}<ChevronDown size={14} />
     </button>
-    {menu && <div className="menu">
+    {menu === "date" && <div className="menu period-calendar">
+      <GardenDatePicker selected={moneyLocalDate(range.from)} disabled={{ after: moneyLocalDate(moneyToday()) }} onSelect={date => {
+        if (date) { onChoose(formatDateLocal(date)); setMenu(null); trigger.current?.focus(); }
+      }} />
+    </div>}
+    {menu === "period" && <div className="menu">
       <label className="scale-label">показати за
         <select value={period} onChange={event => onScale(event.target.value)}>
           {Object.entries(MONEY_PERIODS).map(([id,label]) => <option value={id} key={id}>{label}</option>)}
@@ -10915,13 +11021,7 @@ function MoneyPeriodPicker({ compact, period, range, options, onScale, onChoose,
         onClick={() => { onChoose(item.from); setMenu(null); trigger.current?.focus(); }}>
         <span className="nm">{item.title}</span><span className={`pr ${profits[item.from] < 0 ? "minus" : ""}`}>{formatMoney(profits[item.from])}</span>
       </button>)}
-      {period !== "all" && <label className="scale-label">інша дата
-        <input type="date" aria-label="перейти до дати" max={moneyToday()} onChange={event => {
-          const value = event.target.value;
-          if (!value || value > moneyToday()) return;
-          onChoose(value); setMenu(null); trigger.current?.focus();
-        }} />
-      </label>}
+      {period !== "all" && <button className="other-date" type="button" onClick={() => setMenu("date")}>інша дата <CalendarIcon size={15} /></button>}
     </div>}
   </div>;
   return <div className="pick" ref={picker}>
@@ -10976,11 +11076,11 @@ const MoneyContent = ({ onClose }) => {
 
   useEffect(() => {
     const handleKeyDown = event => {
-      if (event.key === "Escape" && !event.defaultPrevented && !composer && !editing) onClose();
+      if (isPhone && event.key === "Escape" && !event.defaultPrevented && !composer && !editing) onClose();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [composer, editing, onClose]);
+  }, [isPhone, composer, editing, onClose]);
 
   const refresh = () => setVersion(value => value + 1);
   const todayKey = moneyToday();
@@ -11015,29 +11115,29 @@ const MoneyContent = ({ onClose }) => {
     }
   };
 
+  const periodPicker = <MoneyPeriodPicker compact={isPhone} period={period} range={range} options={options}
+                onScale={value => { setPeriod(value); setAnchor(today); }}
+                onChoose={value => setAnchor(moneyLocalDate(value))}
+                onShift={steps => setAnchor(offsetMoneyAnchor(period, anchor, steps))} />;
+  const entryActions = <div className="acts">
+              {isPhone ? <button type="button" className="btn btn-lime mobile-add" aria-haspopup="dialog"
+                onClick={() => setComposer(ledger)}><Plus size={18} />додати запис</button> : Object.entries(MONEY_DIRECTIONS).map(([direction,label]) =>
+                <button type="button" key={direction} className={`btn act-${direction}`}
+                  aria-haspopup="dialog" onClick={() => setComposer(direction)}>{label}</button>)}
+            </div>;
+
   return (
     <div className={`money-screen${isPhone ? " money-phone" : ""}`} data-testid="money-screen">
       <style>{MONEY_STYLES}</style>
       <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" />
       <div className="page">
         <main aria-busy={loading}>
-          {!isPhone && <button type="button" className="money-home" onClick={onClose}><ChevronLeft size={16} />poriadok</button>}
-          <header className="top">
-            <div className="head">
-              <div><div className="date">{today.toLocaleDateString("uk-UA", {weekday:"long", day:"numeric", month:"long"})}</div>
-                <h1>гроші</h1></div>
-              <MoneyPeriodPicker compact={isPhone} period={period} range={range} options={options}
-                onScale={value => { setPeriod(value); setAnchor(today); }}
-                onChoose={value => setAnchor(moneyLocalDate(value))}
-                onShift={steps => setAnchor(offsetMoneyAnchor(period, anchor, steps))} />
-            </div>
-            <div className="acts">
-              {isPhone ? <button type="button" className="btn btn-lime mobile-add" aria-haspopup="dialog"
-                onClick={() => setComposer(ledger)}><Plus size={18} />додати запис</button> : Object.entries(MONEY_DIRECTIONS).map(([direction,label]) =>
-                <button type="button" key={direction} className={`btn act-${direction} ${direction === "out" ? "btn-lime" : "btn-soft"}`}
-                  aria-haspopup="dialog" onClick={() => setComposer(direction)}>{label}</button>)}
-            </div>
-          </header>
+          {isPhone ? <header className="top">
+            <div className="head"><h1>гроші</h1>{periodPicker}</div>
+            {entryActions}
+          </header> : <DesktopScreenHeader title="гроші" onClose={onClose} testId="money-close">
+            {periodPicker}{entryActions}
+          </DesktopScreenHeader>}
           {isPhone ? <div className="mobile-profit">
             <span>прибуток</span><strong>{formatMoney(current?.profit)} <small>₴</small></strong>
             <p className="profit-note">{moneyProfitNote}</p>
@@ -11093,17 +11193,6 @@ const StatsContent = ({ onClose, settings }) => {
   const [periodType, setPeriodType] = useState('week'); // 'week' or 'month'
   const [currentPeriod, setCurrentPeriod] = useState(new Date());
   const [selectedTask, setSelectedTask] = useState(null);
-
-  // ESC key handler
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape' && onClose) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
 
   // SMM task name lookup
   const getSMMTaskName = (taskId) => {
@@ -11489,7 +11578,7 @@ const StatsContent = ({ onClose, settings }) => {
     const total = onTime.length + late.length + uncompleted.length;
     const allOnTime = total > 0 && late.length === 0 && uncompleted.length === 0;
     return (
-    <div className="desktop-column">
+    <div className="desktop-column work-panel panel-sand">
       <div className="flex items-center justify-between px-4 py-3">
         <div className="flex items-center gap-2">
           <span className="text-sm font-semibold tracking-wide">{title}</span>
@@ -11566,11 +11655,7 @@ const StatsContent = ({ onClose, settings }) => {
 
   return (
     <div className="desktop-dashboard">
-      <header className="desktop-header" style={{position: 'relative'}}>
-        <div className="desktop-header-left">
-          <span className="text-xl font-semibold">аналітика</span>
-        </div>
-        <div style={{position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)'}} className="flex items-center gap-3">
+      <DesktopScreenHeader title="аналітика" onClose={onClose} testId="analytics-close-area">
           <button
             className={`px-4 py-1.5 rounded-full text-sm font-medium transition-colors ${periodType === 'week' ? 'bg-[#1A1717] text-[#F6F5F1]' : 'bg-black/5 text-[#1A1717] hover:bg-black/10'}`}
             onClick={() => setPeriodType('week')}
@@ -11592,20 +11677,10 @@ const StatsContent = ({ onClose, settings }) => {
               <ChevronRight className="w-4 h-4" />
             </button>
           </div>
-        </div>
-        <div className="desktop-header-right cursor-pointer" onClick={onClose} style={{marginRight: '-24px', paddingRight: '24px'}} data-testid="analytics-close-area">
-          <div className="desktop-header-btn relative">
-            <X className="w-5 h-5" />
-            <span className="absolute left-full top-1/2 -translate-y-1/2 ml-2 text-xs text-secondary flex items-center gap-1 whitespace-nowrap pointer-events-none font-normal">або <kbd className="px-1.5 py-0.5 bg-[rgba(243,238,226,0.1)] rounded text-[10px] font-mono border border-[rgba(243,238,226,0.16)]">ESC</kbd> щоб закрити</span>
-          </div>
-          <div className="desktop-header-btn opacity-0 pointer-events-none"><FileText className="w-5 h-5" /></div>
-          <div className="btn-dark opacity-0 pointer-events-none"><Plus className="w-4 h-4" /><span>подія</span></div>
-          <div className="desktop-header-btn opacity-0 pointer-events-none"><Settings className="w-5 h-5" /></div>
-        </div>
-      </header>
+                </DesktopScreenHeader>
       <div className="desktop-columns-4">
         {/* ПОДІЇ */}
-        <div className="desktop-column">
+        <div className="desktop-column work-panel panel-moss">
           <div className="px-4 py-3">
             <span className="text-sm font-semibold tracking-wide">ПОДІЇ</span>
           </div>
@@ -11723,12 +11798,13 @@ const EventsDesktopExpanded = () => {
   // Selected event lives in the URL (?event=ID) so /events?event=ID is a
   // shareable, auto-updating link and back/forward works.
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
   const selectedEventId = searchParams.get("event");
   const setSelectedEventId = (id) => setSearchParams(p => {
     const n = new URLSearchParams(p);
     if (id) n.set("event", id); else n.delete("event");
     return n;
-  }, { replace: true });
+  }, { replace: true, state: location.state });
   const [currentMonth, setCurrentMonth] = useState(new Date());
   const [openRoles, setOpenRoles] = useState({ management: false, smm: false, marketing: false });
   const [exportingEvent, setExportingEvent] = useState(false);
@@ -11767,13 +11843,6 @@ const EventsDesktopExpanded = () => {
       });
     }
   }, [selectedEvent]);
-
-  // ESC closes the expanded view and returns to the dashboard.
-  useEffect(() => {
-    const h = (e) => { if (e.key === 'Escape' && !anyOverlayOpen()) navigate('/'); };
-    document.addEventListener('keydown', h);
-    return () => document.removeEventListener('keydown', h);
-  }, [navigate]);
 
   // Detail-card actions (same behaviour as the popup version in DesktopDashboard).
   const handleExportCalendar = async () => {
@@ -11852,28 +11921,12 @@ const EventsDesktopExpanded = () => {
     return result;
   }, [selectedEvent, allTaskDefs, smmTasksDefinition, settings, todayStr]);
 
-  const todayFormatted = formatDateWithWeekday(new Date());
 
   return (
     <div className="desktop-dashboard" data-testid="events-desktop-expanded">
-      <header className="desktop-header">
-        <div className="desktop-header-left gap-4">
-          <h1 className="logo" style={{ textTransform: 'none' }}>Poriadok</h1>
-          <span className="text-sm text-secondary lowercase">{todayFormatted.weekday} • {todayFormatted.day} {todayFormatted.month} · події</span>
-        </div>
-        <div className="desktop-header-right">
+      <DesktopScreenHeader title="події" onClose={() => navigate("/")} testId="events-expand-close-btn">
           <button className="btn-dark" onClick={() => navigate("/event/new")} data-testid="events-expand-new-btn"><Plus className="w-4 h-4" /><span>подія</span></button>
-          <button
-            className="flex items-center gap-2 rounded-full pl-2 transition-colors hover:bg-black/5"
-            onClick={() => navigate('/')}
-            title="закрити"
-            data-testid="events-expand-close-btn"
-          >
-            <span className="text-xs text-secondary flex items-center gap-1 whitespace-nowrap font-normal">або <kbd className="px-1.5 py-0.5 bg-[rgba(243,238,226,0.1)] rounded text-[10px] font-mono border border-[rgba(243,238,226,0.16)]">ESC</kbd> щоб закрити</span>
-            <span className="desktop-header-btn"><X className="w-5 h-5" /></span>
-          </button>
-        </div>
-      </header>
+      </DesktopScreenHeader>
 
       <div className="desktop-columns-4">
         {/* Col 1: Calendar — has its own scroll so it stays put as list scrolls. */}

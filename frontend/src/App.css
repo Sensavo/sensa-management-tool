@@ -968,7 +968,7 @@
   font-weight: 700;
   color: #1A1717;
 }
-.overdue-cleanup-card-main button:hover { text-decoration: underline; }
+
 .overdue-cleanup-card-event {
   margin: 6px 0 0 37px;
   overflow: hidden;

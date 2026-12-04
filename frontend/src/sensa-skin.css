@@ -603,7 +603,7 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
   .sensa-home .dsk-secondary-menu { min-width: 200px; padding: 6px; background: var(--garden-sand); color: var(--garden-coal); }
   .dsk-secondary-menu [role="menuitem"] { min-height: 42px; gap: 10px; padding-inline: 12px; border-radius: 14px; cursor: pointer; }
   .dsk-secondary-menu [role="menuitem"][data-highlighted] { background: var(--garden-moss); color: var(--garden-sand); }
-  .dsk-date-clear { margin-left: auto; padding: 4px 8px; text-decoration: underline; }
+  .dsk-date-clear { margin-left: auto; padding: 4px 8px; border-radius: 8px; }
   .sensa-home :is(.dsk-task-dialog, .overdue-cleanup-dialog):not(.m-sheet) {
     --d-bg: var(--garden-coal);
     --d-card: var(--garden-sand);
@@ -655,3 +655,156 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
   .dsk-new-task .task-create { min-height: 48px; border-radius: 24px; background: var(--garden-lime); color: var(--garden-coal); font-weight: 600; }
   .dsk-new-task .task-create:disabled { background: var(--d-soft); color: var(--d-muted); }
 }
+
+/* The right half closes the page; header controls remain independently clickable. */
+.sensa-home .section-header {
+  display:flex; align-items:center; justify-content:flex-start; flex-wrap:wrap; gap:12px 24px;
+  position:relative; isolation:isolate; flex-shrink:0; min-height:88px; padding:20px 210px 20px 28px;
+  color:var(--garden-sand); background:var(--garden-coal);
+}
+.sensa-home .section-header h1 { margin:0; font:700 32px/1.15 Geist,Arial,sans-serif; letter-spacing:-.035em; }
+.section-header-tools { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.section-header-tools > * { position:relative; z-index:1; }
+.sensa-home .section-header .section-close {
+  position:absolute; inset:0 0 0 50%; display:flex; align-items:center; justify-content:flex-end;
+  gap:8px; padding:0 28px 0 0; border:0; background:transparent; color:var(--garden-sand); cursor:pointer;
+}
+.section-close-hint { display:flex; align-items:center; gap:4px; white-space:nowrap; font:400 12px/1.4 Geist,Arial,sans-serif; color:var(--d-muted); }
+.section-close-hint kbd { padding:2px 6px; border:1px solid rgba(243,238,226,.16); border-radius:4px; background:rgba(243,238,226,.1); font:400 10px/1.2 monospace; }
+.section-close:is(:hover,:focus-visible) .desktop-header-btn { background:#302c24; }
+.money-screen .section-header { width:100vw; margin-left:calc(50% - 50vw); margin-top:-28px; margin-bottom:20px; }
+.money-screen .section-header .pick { margin:0; }
+@media(max-width:1023px){ .section-close-hint {display:none;} .sensa-home .section-header {padding-right:76px;} }
+
+@media (min-width: 1024px) {
+  .work-panel.panel-sand {
+    --d-card: var(--garden-sand);
+    --d-soft: var(--garden-sand-field);
+    --d-soft-2: #c9b99b;
+    --d-ink: var(--garden-coal);
+    --d-muted: var(--garden-sand-muted);
+    --d-faint: #635846;
+    --d-green: #36511f;
+    --d-red: #813c24;
+    --d-on-ink: var(--garden-sand);
+  }
+  .work-panel.panel-moss {
+    --d-card: var(--garden-moss);
+    --d-soft: #3b482e;
+    --d-soft-2: #49573b;
+    --d-ink: var(--garden-sand);
+    --d-muted: var(--garden-moss-dim);
+    --d-faint: var(--garden-moss-dim);
+    --d-green: var(--garden-lime);
+    --d-red: var(--garden-clay);
+    --d-on-ink: var(--garden-coal);
+  }
+  .sensa-home .work-panel {
+    --d-ink-2: var(--d-ink);
+    --d-line: color-mix(in srgb, var(--d-ink) 9%, transparent);
+    background: var(--d-card); color: var(--d-ink);
+  }
+  .sensa-home .work-panel .bg-gray-50,
+  .sensa-home .work-panel .form-input { background: var(--d-soft); color: var(--d-ink); }
+  .sensa-home .panel-sand :is(input,select,textarea) { color: var(--d-ink); color-scheme: light; }
+  .sensa-home .panel-sand ::placeholder { color: var(--d-faint); opacity: 1; }
+  .sensa-home .work-panel :is(.text-emerald-600,.text-green-600) { color: var(--d-green); }
+  .sensa-home .work-panel .text-orange-500 { color: var(--d-red); }
+  .sensa-home .work-panel :is(.text-emerald-800,.text-red-800,.text-orange-800) { color: var(--d-ink) !important; }
+  .sensa-home .content-page .content-filter-check { color: var(--garden-sand); }
+  .sensa-home .panel-sand .calendar-today-visible:not([aria-selected="true"]) {
+    background: var(--garden-coal) !important; color: var(--garden-sand) !important; box-shadow: none;
+  }
+  .sensa-home .work-panel .section-header-mini { color: var(--d-muted) !important; }
+  .sensa-home .work-panel .bg-\[\#1A1717\] { background: var(--d-ink); color: var(--d-on-ink); }
+  .sensa-home .work-panel .hover\:bg-black\/5:hover { background: var(--d-soft-2); }
+  .sensa-home .work-panel .task-icon { color: var(--d-muted); }
+  .sensa-home .work-panel .text-\[\#1A1717\]\/50,
+  .sensa-home .work-panel .text-\[\#1A1717\]\/60 { color: var(--d-muted); }
+  .sensa-home .overdue-cleanup-dialog .section-close-hint { color: var(--garden-muted); }
+}
+
+/* Use the row surface for pointer feedback. Its label and trailing count stay still. */
+.sensa-home .panel-action { border-radius: 6px; }
+.sensa-home .dsk-task-main, .sensa-home .dsk-ev { text-align: start; }
+.sensa-home :is(.dsk-task-main, .dsk-ev-main) > span { display: block; }
+.sensa-home .dsk-ev-cnt, .sensa-home .dsk-task-when { font-variant-numeric: tabular-nums; }
+.sensa-home .dsk-task { margin-inline: -8px; padding-inline: 8px; border-radius: 14px; align-items: center; }
+.sensa-home .dsk-task-when, .sensa-home .dsk-ev-cnt { padding-top: 0; }
+.sensa-home .dsk-ev { align-items: center; }
+.sensa-home :is(.dsk-task-main,.dsk-ev,.panel-action,.dsk-date-clear):focus-visible {
+  outline: 2px solid currentColor; outline-offset: 2px;
+}
+@media (hover: hover) {
+  .sensa-home :is(.dsk-task,.panel-action,.dsk-date-clear):hover {
+    background-color: color-mix(in srgb, currentColor 9%, transparent);
+  }
+  .sensa-home .dsk-ev:hover { background-color: #302c24; }
+  .sensa-home .overdue-cleanup-card:has(.overdue-cleanup-card-main button:hover) {
+    background-color: var(--garden-sand-field);
+  }
+}
+
+/* Portal-mounted forms use the same paper, fields and ink as today's task panel. */
+.sensa-home :is(.poriadok-dialog,.poriadok-popover):not(.overdue-cleanup-dialog):not(.money-entry-editor) {
+  --d-card: var(--garden-sand); --m-card: var(--garden-sand); --m-sheet: var(--garden-sand);
+  --d-ink: var(--garden-coal); --m-ink: var(--garden-coal); --m-ink-2: var(--garden-sand-muted);
+  --d-ink-2: var(--garden-sand-muted); --d-muted: var(--garden-sand-muted); --m-muted: var(--garden-sand-muted);
+  --d-faint: #655947; --m-faint: #655947; --d-soft: var(--garden-sand-field); --m-soft: var(--garden-sand-field);
+  --d-soft-2: #ccbb9e; --d-on-ink: var(--garden-sand); --m-on-ink: var(--garden-sand);
+  --d-line: #0e0d0b12; --m-line: #0e0d0b12; --m-line-strong: #b09e81;
+  --d-red: #913c24; --m-red: #913c24; --primary: 88 26% 18%; --primary-foreground: 39 43% 83%;
+  --foreground: 40 12% 5%; --background: 39 40% 84%; --muted-foreground: 40 15% 26%;
+  --accent: 39 30% 77%; --accent-foreground: 40 12% 5%; --ring: 88 26% 18%;
+  background: var(--garden-sand) !important; color: var(--garden-coal); color-scheme: light;
+  overscroll-behavior: contain;
+}
+.sensa-home .poriadok-dialog:not(.money-entry-editor) :is(h2,.text-\[\#1A1717\],.teamwork-label) { color:var(--d-ink); }
+.sensa-home .poriadok-dialog:not(.money-entry-editor) :is([class*="text-[#1A1717]/"],.text-secondary,.teamwork-hint,.teamwork-time-row span) { color:var(--d-muted); }
+.sensa-home .poriadok-dialog:not(.money-entry-editor) :is(.form-input,input.form-input,textarea.form-input,.m-field input,.m-field textarea,.m-field select,.teamwork-time-row label,.teamwork-member-pill) { background:var(--d-soft);color:var(--d-ink);color-scheme:light; }
+.sensa-home .poriadok-dialog:not(.money-entry-editor) :is(input,textarea)::placeholder { color:var(--d-faint);opacity:1; }
+.sensa-home .poriadok-dialog:not(.money-entry-editor) :is(select,input) { color-scheme:light; }
+.sensa-home .poriadok-dialog:not(.money-entry-editor) :is(.bg-black\/5,.bg-\[\#F1EEE7\],.bg-\[\#E3DACC\],.teamwork-fields,.teamwork-fields.active) { background:var(--d-soft);color:var(--d-ink); }
+.sensa-home .poriadok-dialog:not(.money-entry-editor) :is(.bg-\[\#1A1717\],.teamwork-member-pill.selected,.m-ghost[aria-pressed=true],.m-ghost[aria-checked=true]) { background:var(--garden-moss);color:var(--garden-sand); }
+.sensa-home .poriadok-dialog:not(.money-entry-editor) button.h-12.bg-\[\#1A1717\] { background:var(--garden-lime);color:var(--garden-coal); }
+.sensa-home .poriadok-dialog .m-btn--danger { color:var(--d-red);background:var(--d-soft); }
+.sensa-home .poriadok-dialog .m-confirm-actions .m-btn--plain { color:var(--d-ink);background:var(--d-soft); }
+.sensa-home .poriadok-dialog .m-btn:disabled { background:var(--d-soft);color:var(--d-faint); }
+.sensa-home .poriadok-dialog .teamwork-time-row input {color:var(--d-ink)}
+.sensa-home .poriadok-dialog .poriadok-close { width:36px;height:36px;background:var(--d-soft);color:var(--d-muted); }
+.sensa-home .poriadok-dialog .poriadok-close:hover { background:var(--d-soft-2);color:var(--d-ink); }
+.sensa-home .poriadok-dialog .poriadok-close:focus-visible,
+.sensa-home .poriadok-dialog button:focus-visible {outline:2px solid currentColor;outline-offset:2px;}
+.sensa-home .poriadok-dialog.m-sheet::before { background:#b7a688; }
+.sensa-home .task-key-guide {background:var(--garden-inner);color:var(--garden-sand);font-variant-numeric:tabular-nums;}
+.sensa-home .task-key-guide kbd {background:transparent !important;color:var(--garden-muted);border:0;}
+.sensa-home .garden-date-picker {width:min(100%,320px);margin:8px auto;}
+.sensa-home .garden-date-picker .dsk-calcard {border-radius:22px;overflow:hidden;color:var(--garden-coal);}
+.sensa-home .garden-date-picker .dsk-cal-d.is-selected {background:var(--garden-coal);color:var(--garden-sand);}
+.sensa-home .garden-date-picker .dsk-cal-d:disabled {opacity:.4;}
+.sensa-home .poriadok-popover:has(.garden-date-picker) {width:min(320px,calc(100vw - 24px));padding:0;background:var(--garden-clay) !important;}
+.sensa-home .poriadok-popover .garden-date-picker {margin:0;}
+.sensa-home .poriadok-dialog:has(> .picker-heading) {max-width:380px;}
+.sensa-home .picker-heading {padding-right:42px;margin-bottom:12px;font-size:20px;font-weight:600;}
+.sensa-home .poriadok-dialog .garden-date-picker .dsk-cal-d {height:36px !important;min-height:36px;font-size:14px !important;}
+.sensa-home .poriadok-dialog .garden-date-picker .dsk-mini {height:32px !important;min-height:32px;width:32px;}
+.sensa-home .poriadok-dialog-overlay[data-state=open] ~ .poriadok-dialog-overlay[data-state=open] { z-index:162; }
+.sensa-home .poriadok-dialog-overlay[data-state=open] ~ .poriadok-dialog-overlay[data-state=open] + .poriadok-dialog { z-index:163; }
+.sensa-home .poriadok-dialog.dialog-content .garden-date-picker button.dsk-cal-d { height:36px !important;font-size:14px !important; }
+.sensa-home .poriadok-dialog.dialog-content .garden-date-picker button.dsk-mini { height:32px !important;width:32px;padding:0; }
+.sensa-home .garden-date-button { display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 14px;background:var(--garden-sand-field);color:var(--garden-coal);border-radius:16px; }
+.sensa-home .poriadok-popover[role=dialog]:has(.garden-date-picker) {background:var(--garden-clay) !important;}
+.sensa-home .money-screen.money-phone .mobile-period .period-calendar {width:min(320px,calc(100vw - 24px));padding:0;}
+.sensa-home .period-calendar .garden-date-picker {margin:0;}
+.sensa-home .post-type-options {display:flex;gap:8px;}
+.sensa-home .post-type-options button {display:inline-flex;align-items:center;gap:6px;border-radius:99px;background:var(--garden-sand-field);color:var(--garden-coal);padding:0 16px;}
+.sensa-home .post-type-options button[aria-pressed=true] {background:var(--garden-moss);color:var(--garden-sand);}
+.sensa-home .money-entry-editor[role=dialog] form {font-size:14px;}
+.sensa-home .money-entry-editor[role=dialog] form label {display:grid;gap:4px;}
+.sensa-home .money-entry-editor[role=dialog] form :is(input,select,.garden-date-button) {min-width:0;width:100%;height:42px;border-radius:14px;padding-inline:12px;}
+.sensa-home .money-entry-editor[role=dialog] form :is(input,select):focus-visible {outline:2px solid var(--garden-moss);outline-offset:1px;box-shadow:none;}
+
+.sensa-home .series-options.poriadok-popover button { color:var(--garden-coal); }
+.sensa-home .series-options.poriadok-popover button:disabled {background:var(--garden-moss);color:var(--garden-sand);}
+.sensa-home .series-options.poriadok-popover button span {color:inherit;}
+.sensa-home .series-options.poriadok-popover button:enabled:hover {background:var(--garden-sand-field);}
