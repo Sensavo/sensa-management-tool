@@ -12216,9 +12216,9 @@ const AccessGate = ({ onUnlock }) => {
   return (
     <div className="app-container min-h-screen flex items-center justify-center px-6">
       <Toaster position="top-center" richColors />
-      <form onSubmit={handleSubmit} className="access-gate w-full max-w-sm rounded-[32px] p-8 shadow-sm" style={{ background: 'var(--panel-bg, #F1EEE7)' }}>
-        <h1 className="logo mb-8 text-center" style={{ textTransform: 'none' }}>Poriadok</h1>
-        <label className="block text-sm font-semibold text-secondary mb-2">код доступу</label>
+      <form onSubmit={handleSubmit} className="access-gate w-full max-w-sm rounded-[32px] p-8">
+        <h1 className="logo mb-8 text-center">Poriadok</h1>
+        <label htmlFor="access-code" className="block text-sm font-semibold mb-2">код доступу</label>
         <input
           autoFocus
           inputMode="numeric"
@@ -12226,10 +12226,12 @@ const AccessGate = ({ onUnlock }) => {
           onChange={(event) => { setCode(event.target.value); setError(""); }}
           className="w-full h-14 rounded-2xl px-5 text-center text-2xl font-semibold outline-none border border-black/10 bg-white/45 focus:border-black"
           type="password"
-          aria-label="код доступу"
+          id="access-code"
+          aria-invalid={Boolean(error)}
+          aria-describedby={error ? "access-code-error" : undefined}
         />
         <button type="submit" className="btn-dark w-full h-12 mt-5" disabled={submitting}>{submitting ? "перевіряю" : "увійти"}</button>
-        {error && <p className="text-center text-sm mt-4" style={{ color: '#FF8370' }}>{error}</p>}
+        {error && <p id="access-code-error" role="alert" className="access-error text-center text-sm mt-4">{error}</p>}
       </form>
     </div>
   );

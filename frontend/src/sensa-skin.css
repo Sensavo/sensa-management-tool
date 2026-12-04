@@ -504,14 +504,23 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
   .sensa-home .m-new-task-teamwork { border-bottom: 0; }
 }
 
-/* вхід і завантаження на мобайлі */
+/* Форма доступу використовує світлу робочу поверхню на обох ширинах. */
+.sensa-home .access-gate {
+  background: var(--garden-sand);
+  color: var(--garden-coal);
+  color-scheme: light;
+  font-family: Geist, Arial, sans-serif;
+}
+.sensa-home .access-gate .logo { color: inherit; text-transform: none; }
+.sensa-home .access-gate label { color: var(--garden-sand-muted); }
+.sensa-home .access-gate input { background: var(--garden-sand-field); color: var(--garden-coal); border: 1px solid #80735e; }
+.sensa-home .access-gate input:focus-visible { outline: 2px solid var(--garden-moss); outline-offset: 2px; }
+.sensa-home .access-gate .btn-dark { background: var(--garden-lime); color: var(--garden-coal); }
+.sensa-home .access-gate .access-error { color: #81371f; }
 @media (max-width: 1023px) {
-  .sensa-home .access-gate { background: var(--garden-inner) !important; box-shadow: none; font-family: Geist, Arial, sans-serif; }
-  .sensa-home .access-gate .logo, .sensa-home .app-container .logo { color: var(--garden-sand); font-family: Geist, Arial, sans-serif; }
-  .sensa-home .access-gate .text-secondary, .sensa-home .app-container .text-secondary { color: var(--garden-muted); }
-  .sensa-home .access-gate input { background: #302c24; border-color: transparent; color: var(--garden-sand); }
-  .sensa-home .access-gate input:focus { border-color: var(--garden-sand); }
-  .sensa-home .access-gate .btn-dark { background: var(--garden-lime); color: var(--garden-coal); }
+  .sensa-home .app-container .logo { font-family: Geist, Arial, sans-serif; }
+  .sensa-home .app-container .logo:not(.access-gate .logo) { color: var(--garden-sand); }
+  .sensa-home .app-container .text-secondary { color: var(--garden-muted); }
 }
 @media (max-width: 1023px) {
   .sensa-home .m-sheet, .sensa-home .m-sheet[role="dialog"] { background: var(--garden-inner) !important; border: 0 !important; }
