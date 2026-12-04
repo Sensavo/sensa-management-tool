@@ -2952,7 +2952,7 @@ const EventDetailPage = () => {
     const activeTier = getEventActiveTier(event, todayStr);
     const regularPrice = event.base_price ?? event.price;
     const hasBookings = event.altegio_booked_count !== null && event.altegio_booked_count !== undefined;
-    const bookedN = hasBookings ? (Number(event.altegio_booked_count) || 0) : 0;
+    const bookedN = hasBookings ? (Number(event.altegio_booked_count) || 0) : null;
     const spots = event.spots || 10;
     const altegioWarningText = {
       no_service: "послугу не знайдено в Altegio—подія не зʼявиться для запису",
@@ -3055,7 +3055,7 @@ const EventDetailPage = () => {
               <div className="m-c" style={{ marginTop: 2 }}>{activeTier ? `до ${fmtDay(activeTier.until)}, далі ${regularPrice}` : "ціна"}</div>
             </div>
             <div>
-              <div className="m-n m-n-28"><span className={bookedN === 0 ? "m-red" : ""}>{bookedN}</span><span className="m-faint">/{spots}</span></div>
+              <div className="m-n m-n-28"><span className={bookedN === 0 ? "m-red" : ""}>{bookedN ?? "—"}</span><span className="m-faint">/{spots}</span></div>
               <div className="m-c" style={{ marginTop: 2 }}>записались</div>
             </div>
             <div>
@@ -8617,7 +8617,7 @@ const DesktopDashboard = () => {
                   const key = getEventDateKey(event);
                   const [ey, em, ed] = key.split('-').map(Number);
                   const evDate = new Date(ey, (em || 1) - 1, ed || 1);
-                  const booked = event.altegio_booked_count != null ? Number(event.altegio_booked_count) || 0 : 0;
+                  const booked = event.altegio_booked_count != null ? Number(event.altegio_booked_count) || 0 : null;
                   const spots = event.spots || 10;
                   return (
                     <button type="button" key={event.id} className={`dsk-ev${getEventArchiveClass(event, today)}`} onClick={() => handleEventClick(event.id)} data-event-date={key} data-testid={`desktop-event-${event.id}`}>
@@ -8626,7 +8626,7 @@ const DesktopDashboard = () => {
                         <span className="dsk-ev-sub">{UK_WEEKDAYS_SHORT[evDate.getDay()]}, {evDate.getDate()} {UK_MONTHS[evDate.getMonth()]}{event.start_time ? ` · ${event.start_time}` : ""}</span>
                       </span>
                       <EventArchiveIcon event={event} today={today} />
-                      <span className="dsk-ev-cnt"><span className={booked === 0 ? "is-zero" : ""}>{booked}</span><span className="dsk-ev-of">/{spots}</span></span>
+                      <span className="dsk-ev-cnt"><span className={booked === 0 ? "is-zero" : ""}>{booked ?? "—"}</span><span className="dsk-ev-of">/{spots}</span></span>
                     </button>
                   );
                 })}
@@ -8842,18 +8842,10 @@ const DesktopDashboard = () => {
                           {selectedEvent.altegio_booked_count}/{selectedEvent.spots || 10}
                         </span>
                       ) : (
-                        <span className="font-medium">0/{selectedEvent.spots || 10}</span>
+                        <span className="font-medium">—</span>
                       )}
                     </div>
                     <TaskDraftsSection eventId={selectedEvent.id} />
-                    {selectedEvent.altegio_paid_count !== null && selectedEvent.altegio_paid_count !== undefined && (
-                      <div className="flex justify-between items-center py-2 border-b border-[#E8E5DC]">
-                        <span className="text-secondary text-sm">оплачено</span>
-                        <span className={`font-medium ${selectedEvent.altegio_paid_count < (Number(selectedEvent.altegio_booked_count) || 0) ? 'text-orange-600' : ''}`}>
-                          {selectedEvent.altegio_paid_count} з {Number(selectedEvent.altegio_booked_count) || 0}
-                        </span>
-                      </div>
-                    )}
                     {selectedEvent.description && (
                       <div className="py-2">
                         <span className="text-secondary text-sm block mb-1">опис</span>
@@ -11946,18 +11938,10 @@ const EventsDesktopExpanded = () => {
                           {selectedEvent.altegio_booked_count}/{selectedEvent.spots || 10}
                         </span>
                       ) : (
-                        <span className="font-medium">0/{selectedEvent.spots || 10}</span>
+                        <span className="font-medium">—</span>
                       )}
                     </div>
                     <TaskDraftsSection eventId={selectedEvent.id} />
-                    {selectedEvent.altegio_paid_count !== null && selectedEvent.altegio_paid_count !== undefined && (
-                      <div className="flex justify-between items-center py-2 border-b border-[#E8E5DC]">
-                        <span className="text-secondary text-sm">оплачено</span>
-                        <span className={`font-medium ${selectedEvent.altegio_paid_count < (Number(selectedEvent.altegio_booked_count) || 0) ? 'text-orange-600' : ''}`}>
-                          {selectedEvent.altegio_paid_count} з {Number(selectedEvent.altegio_booked_count) || 0}
-                        </span>
-                      </div>
-                    )}
                     {selectedEvent.description && (
                       <div className="py-2">
                         <span className="text-secondary text-sm block mb-1">опис</span>
