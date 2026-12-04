@@ -727,7 +727,7 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
   .sensa-home .work-panel .section-header-mini { color: var(--d-muted) !important; }
   .sensa-home .work-panel .bg-\[\#1A1717\] { background: var(--d-ink); color: var(--d-on-ink); }
   .sensa-home .work-panel .hover\:bg-black\/5:hover { background: var(--d-soft-2); }
-  .sensa-home .work-panel .task-icon { color: var(--d-muted); }
+
   .sensa-home .work-panel .text-\[\#1A1717\]\/50,
   .sensa-home .work-panel .text-\[\#1A1717\]\/60 { color: var(--d-muted); }
   .sensa-home .overdue-cleanup-dialog .section-close-hint { color: var(--garden-muted); }
@@ -827,3 +827,19 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
   .content-page .desktop-columns-4 {grid-template-columns:minmax(260px,1fr) repeat(3,minmax(0,1fr));}
   .content-page .desktop-columns-4 .work-panel {min-width:0;}
 }
+
+
+/* Keep the glyph and its backing on the same surface palette. */
+.sensa-home .task-icon {background:var(--d-soft);color:var(--d-ink);}
+.sensa-home .task-icon:is(.orange,.red,.pink,.purple,.blue,.teal,.emerald,.smm) {
+  color:color-mix(in srgb,var(--task-accent) 55%,var(--d-ink));
+}
+.task-icon.orange {--task-accent:#c4703d;}
+.task-icon.red,.task-icon.pink {--task-accent:#ff8370;}
+.task-icon.purple {--task-accent:#9333ea;}
+.task-icon.blue {--task-accent:#3b82f6;}
+.task-icon.teal {--task-accent:#14b8a6;}
+.task-icon.emerald,.task-icon.smm {--task-accent:#059669;}
+.sensa-home .task-icon svg {width:16px;height:16px;stroke-width:2;}
+.sensa-home .m-task-icon {color:var(--m-ink);}
+.sensa-home .m-task-icon[aria-pressed=true] {background:var(--garden-moss);color:var(--garden-sand);}

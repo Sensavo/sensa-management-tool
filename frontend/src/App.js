@@ -1022,12 +1022,7 @@ const getColorClass = (color) => {
   return "manager";
 };
 
-// Text-related SMM tasks (use file icon)
-const TEXT_WORK_SMM_TASKS = new Set([
-  "smm_text_announcement",
-  "smm_text_video",
-  "smm_approve_texts",
-]);
+const eventTaskIcon = (definition, override) => override?.icon || definition.icon || SMM_ICONS[definition.id] || "circle";
 
 const getIconComponent = (iconName) => ICONS[iconName] || Circle;
 
@@ -2892,21 +2887,21 @@ const EventDetailPage = () => {
     const date = event.reminders?.[rt.id];
     if (!date) return null;
     const ov = taskOverrides[rt.id] || {};
-    return { id: rt.id, name: ov.title || rt.name, date, icon: ov.icon || rt.icon, completed: !!event.completed_tasks?.[rt.id], type: 'management', condition: (mgmtDefMap[rt.id] || rt).condition, assignee: ov.assignee };
+    return { id: rt.id, name: ov.title || rt.name, date, icon: eventTaskIcon(rt, ov), completed: !!event.completed_tasks?.[rt.id], type: 'management', condition: (mgmtDefMap[rt.id] || rt).condition, assignee: ov.assignee };
   }).filter(Boolean).sort((a, b) => new Date(a.date) - new Date(b.date));
 
   const smmTasks = smmDefs.map(td => {
     const date = event.smm_tasks?.[td.id];
     if (!date) return null;
     const ov = taskOverrides[td.id] || {};
-    return { id: td.id, name: ov.title || td.name, date, icon: SMM_ICONS[td.id] || 'circle', completed: !!event.completed_smm_tasks?.[td.id], type: 'smm', is_announcement: td.is_announcement, is_teamwork: td.is_teamwork, condition: td.condition, assignee: ov.assignee };
+    return { id: td.id, name: ov.title || td.name, date, icon: eventTaskIcon(td, ov), completed: !!event.completed_smm_tasks?.[td.id], type: 'smm', is_announcement: td.is_announcement, is_teamwork: td.is_teamwork, condition: td.condition, assignee: ov.assignee };
   }).filter(Boolean).sort((a, b) => new Date(a.date) - new Date(b.date));
 
   const marketingTasks = mktgDefs.map(td => {
     const date = event.marketing_tasks?.[td.id];
     if (!date) return null;
     const ov = taskOverrides[td.id] || {};
-    return { id: td.id, name: ov.title || td.name, date, icon: ov.icon || td.icon || 'circle', completed: !!event.completed_marketing_tasks?.[td.id], type: 'marketing', condition: td.condition, assignee: ov.assignee };
+    return { id: td.id, name: ov.title || td.name, date, icon: eventTaskIcon(td, ov), completed: !!event.completed_marketing_tasks?.[td.id], type: 'marketing', condition: td.condition, assignee: ov.assignee };
   }).filter(Boolean).sort((a, b) => new Date(a.date) - new Date(b.date));
 
   const TaskColumn = ({ title, tasks, colorCls, onToggle }) => (
@@ -2919,10 +2914,10 @@ const EventDetailPage = () => {
         {tasks.length > 0 ? tasks.map(task => {
           const IconComponent = getIconComponent(task.icon);
           return (
-            <div key={task.id} className={`task-item cursor-pointer ${task.completed ? 'opacity-40' : ''}`} onClick={() => onToggle(task.id, !task.completed)} data-testid={`detail-task-${task.id}`}>
+            <div key={task.id} className="task-item cursor-pointer" onClick={() => onToggle(task.id, !task.completed)} data-testid={`detail-task-${task.id}`}>
               <div className={`task-icon ${colorCls}`}><IconComponent /></div>
               <div className="flex-1 min-w-0">
-                <p className="text-sm font-medium truncate">{task.name}</p>
+                <p className={`text-sm font-medium truncate${task.completed ? " line-through" : ""}`}>{task.name}</p>
                 <p className="text-xs text-secondary">{formatDateUkrainian(task.date)}</p>
               </div>
               <button className={`task-checkbox ${task.completed ? "checked" : ""}`} onClick={(e) => { e.stopPropagation(); onToggle(task.id, !task.completed); }}>
@@ -4490,7 +4485,7 @@ const AltegioSyncSection = ({ mui = false, children = null }) => {
       <p className="text-xs text-secondary mb-4">синхронізація з Altegio</p>
       <div className="reminder-item">
         <div className="flex items-center gap-3">
-          <div className="task-icon" style={{ background: altegioStatus.connected ? '#059669' : '#9CA3AF' }}>
+          <div className="task-icon" style={{ background: altegioStatus.connected ? '#059669' : '#9CA3AF', color: 'var(--garden-coal)' }}>
             <RefreshCw className="w-4 h-4" />
           </div>
           <div>
@@ -6167,7 +6162,7 @@ const SettingsPage = () => {
     };
     const openEdit = (task) => {
       if (activeTab === "management") { setEditingReminder({ ...task, column: task.column || "management" }); setShowEditDialog(true); }
-      else if (activeTab === "smm") { setEditingSMM({ ...task, column: task.column || "smm", icon: SMM_ICONS[task.id] || "instagram" }); setShowEditSMMDialog(true); }
+      else if (activeTab === "smm") { setEditingSMM({ ...task, column: task.column || "smm", icon: task.icon || SMM_ICONS[task.id] || "instagram" }); setShowEditSMMDialog(true); }
       else { setEditingSMM({ ...task, column: task.column || "marketing", icon: task.icon || "circle" }); setShowEditSMMDialog(true); }
     };
     const openAdd = () => { setNewReminder({ name: "", days_before: 7, column: activeTab, frequency: "event", is_announcement: false, is_teamwork: false, series_master_only: false, condition: null }); setShowAddDialog(true); };
@@ -6383,9 +6378,9 @@ const SettingsPage = () => {
           <div className="section-card">
             <p className="text-xs text-secondary mb-4">автоматичні завдання для SMM команди</p>
             {(allTaskDefs.smm || []).sort((a, b) => b.days_before - a.days_before).map(task => {
-              const IconComponent = getIconComponent(SMM_ICONS[task.id] || "instagram");
+              const IconComponent = getIconComponent(task.icon || SMM_ICONS[task.id] || "instagram");
               return (
-                <div key={task.id} className="reminder-item" onClick={() => { setEditingSMM({ ...task, column: task.column || "smm", icon: SMM_ICONS[task.id] || "instagram" }); setShowEditSMMDialog(true); }}>
+                <div key={task.id} className="reminder-item" onClick={() => { setEditingSMM({ ...task, column: task.column || "smm", icon: task.icon || SMM_ICONS[task.id] || "instagram" }); setShowEditSMMDialog(true); }}>
                   <div className="flex items-center gap-3">
                     <div className="task-icon"><IconComponent /></div>
                     <div><p className="text-sm font-medium">{task.name}</p><p className="text-xs text-secondary">за {task.days_before} {pluralUa(Number(task.days_before) || 0, "день", "дні", "днів")}</p></div>
@@ -6973,7 +6968,7 @@ const M_ASSIGNEE_CHIPS = [{ v: 'manager', l: 'менеджер' }, { v: 'smm', l
 const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, events = [], calendarOpen, setCalendarOpen, onSubmit, onDelete, positionChips = null, linkedEventTitle = '', onOpenEvent = null, testPrefix }) => {
   const [moreOpen, setMoreOpen] = useState(false);
   const isNew = mode === 'new';
-  const selectedHex = M_TASK_COLOR_MAP[task.color] || '#1A1717';
+
   const dateChips = [
     { label: 'сьогодні', value: todayStr },
     { label: 'завтра', value: shiftDateLocal(todayStr, 1) },
@@ -7073,7 +7068,7 @@ const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, ev
               <div className="m-c m-task-label">іконка</div>
               <div className="m-task-icons">
                 {TASK_ICONS.map(opt => { const IC = getIconComponent(opt.value); return (
-                  <button key={opt.value} type="button" className="m-task-icon" aria-pressed={task.icon === opt.value} style={{ color: selectedHex }} onClick={() => setTask({ ...task, icon: opt.value })} aria-label={opt.value}><IC /></button>
+                  <button key={opt.value} type="button" className="m-task-icon" aria-pressed={task.icon === opt.value} onClick={() => setTask({ ...task, icon: opt.value })} aria-label={opt.label}><IC /></button>
                 ); })}
               </div>
               {positionChips && (
@@ -8923,7 +8918,7 @@ const DesktopDashboard = () => {
                     const reminderDate = selectedEvent.reminders?.[rt.id];
                     const isCompleted = !!selectedEvent.completed_tasks?.[rt.id];
                     if (!reminderDate) return null;
-                    const IconComponent = getIconComponent(rt.icon || "circle");
+                    const IconComponent = getIconComponent(eventTaskIcon(rt, selectedEvent.task_overrides?.[rt.id]));
                     const condBadge = formatTaskCondition(rt.condition);
                     return (
                       <div key={rt.id} className="task-item" onClick={() => handleToggleTaskInPopup(rt.id, !isCompleted)}>
@@ -8957,9 +8952,7 @@ const DesktopDashboard = () => {
                     const taskDate = selectedEvent.smm_tasks?.[t.id];
                     const isCompleted = !!selectedEvent.completed_smm_tasks?.[t.id];
                     if (!taskDate) return null;
-                    const isTextWork = TEXT_WORK_SMM_TASKS.has(t.id);
-                    const iconName = isTextWork ? "file" : (SMM_ICONS[t.id] || "circle");
-                    const IconComponent = getIconComponent(iconName);
+                    const IconComponent = getIconComponent(eventTaskIcon(t, selectedEvent.task_overrides?.[t.id]));
                     const condBadge = formatTaskCondition(t.condition);
                     return (
                       <div key={t.id} className="task-item" onClick={() => handleToggleSMMTaskInPopup(t.id, !isCompleted)}>
@@ -8993,7 +8986,7 @@ const DesktopDashboard = () => {
                     const taskDate = selectedEvent.marketing_tasks?.[t.id];
                     const isCompleted = !!selectedEvent.completed_marketing_tasks?.[t.id];
                     if (!taskDate) return null;
-                    const IconComponent = getIconComponent(t.icon || "circle");
+                    const IconComponent = getIconComponent(eventTaskIcon(t, selectedEvent.task_overrides?.[t.id]));
                     const condBadge = formatTaskCondition(t.condition);
                     return (
                       <div key={t.id} className="task-item" onClick={async () => {
@@ -9228,7 +9221,7 @@ const DesktopDashboard = () => {
                           className="aspect-square rounded-xl flex items-center justify-center transition-colors active:scale-95"
                           style={{
                             background: sel ? selectedHex : 'transparent',
-                            color: sel ? '#FFFFFF' : '#1A1717',
+                            color: sel && selectedHex === '#1A1717' ? '#FFFFFF' : '#0e0d0b',
                             boxShadow: sel ? `0 4px 10px ${selectedHex}40` : 'none',
                           }}
                         ><opt.Icon className="w-4 h-4" /></button>
