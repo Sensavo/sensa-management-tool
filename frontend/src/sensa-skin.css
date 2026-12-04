@@ -179,6 +179,15 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
 .sensa-home .dsk-cal-d:has(.event-dot), .sensa-home .dsk-cal-d:has(.event-dot):hover {
   background: var(--garden-coal); color: var(--garden-sand); font-weight: 700;
 }
+/* Round day marks on the home calendar keep a gap even in narrow columns. */
+.sensa-home .dsk-home .dsk-cal-cell { padding-block: 3px; }
+.sensa-home .dsk-home .dsk-cal-d {
+  width: min(30px, calc(100% - 6px));
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: 50%;
+}
+.sensa-home .dsk-home .dsk-cal-d::after { content: ""; position: absolute; inset: -3px; }
 .sensa-home .dsk-calcard .event-dot { display: none; }
 
 /* Mobile home screen. The existing dashboard and navigation supply all controls. */
