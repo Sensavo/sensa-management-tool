@@ -100,21 +100,21 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
 .sensa-home .m-ui .m-list > .m-row:not(:last-child) { border-bottom-color: transparent; }
 .sensa-home .desktop-header-btn svg, .sensa-home .dsk-plus svg, .sensa-home .m-nav svg { stroke-width: 1.6; }
 /* Existing desktop22/mobile24 control boxes and mobile hit expansion retained. */
-.sensa-home .dsk-home .dsk-chk, .sensa-home .m-ui .m-chk, .sensa-home .dsk-home .dsk-chk.is-done, .sensa-home .m-ui .m-chk[aria-checked="true"], .sensa-home .m-ui .m-chk.is-done {
+.sensa-home :is(.dsk-home,.plan-list) .dsk-chk, .sensa-home .m-ui .m-chk, .sensa-home :is(.dsk-home,.plan-list) .dsk-chk.is-done, .sensa-home .m-ui .m-chk[aria-checked="true"], .sensa-home .m-ui .m-chk.is-done {
   position: relative; background: transparent; border-color: transparent;
 }
-.sensa-home .dsk-home .dsk-chk::before, .sensa-home .m-ui .m-chk::before {
+.sensa-home :is(.dsk-home,.plan-list) .dsk-chk::before, .sensa-home .m-ui .m-chk::before {
   content: ''; position: absolute;
   width: 14px; height: 14px; left: 50%; top: 50%;
   transform: translate(-50%, -50%); box-sizing: border-box;
   border: 1px solid var(--garden-check); border-radius: 50%; pointer-events: none;
 }
-.sensa-home .dsk-home .dsk-chk:hover::before, .sensa-home .m-ui .m-chk:hover::before { border-color: currentColor; background: #e6dac414; }
-.sensa-home .dsk-home .dsk-chk.is-overdue::before, .sensa-home .m-ui .m-chk--overdue::before { border-color: var(--d-red); }
-.sensa-home .dsk-home .dsk-chk.is-done::before, .sensa-home .m-ui .m-chk[aria-checked="true"]::before, .sensa-home .m-ui .m-chk.is-done::before {
+.sensa-home :is(.dsk-home,.plan-list) .dsk-chk:hover::before, .sensa-home .m-ui .m-chk:hover::before { border-color: currentColor; background: #e6dac414; }
+.sensa-home :is(.dsk-home,.plan-list) .dsk-chk.is-overdue::before, .sensa-home .m-ui .m-chk--overdue::before { border-color: var(--d-red); }
+.sensa-home :is(.dsk-home,.plan-list) .dsk-chk.is-done::before, .sensa-home .m-ui .m-chk[aria-checked="true"]::before, .sensa-home .m-ui .m-chk.is-done::before {
   background: #56742e; border-color: #56742e;
 }
-.sensa-home .dsk-home .dsk-chk svg, .sensa-home .m-ui .m-chk svg { position: relative; width: 9px; height: 9px; color: var(--garden-sand); stroke: currentColor; }
+.sensa-home :is(.dsk-home,.plan-list) .dsk-chk svg, .sensa-home .m-ui .m-chk svg { position: relative; width: 9px; height: 9px; color: var(--garden-sand); stroke: currentColor; }
 .sensa-home .dsk-home :focus-visible, .sensa-home .m-ui :focus-visible, .sensa-home .m-nav :focus-visible { outline-color: currentColor; }
 
 /* On moss, selected tasks use the source sand-on-moss active-control pair. */
@@ -817,3 +817,13 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
 .sensa-home .series-options.poriadok-popover button:disabled {background:var(--garden-moss);color:var(--garden-sand);}
 .sensa-home .series-options.poriadok-popover button span {color:inherit;}
 .sensa-home .series-options.poriadok-popover button:enabled:hover {background:var(--garden-sand-field);}
+
+.sensa-home .plan-list .plan-row {box-shadow:none;}
+.sensa-home .plan-list .plan-row.is-done {cursor:default;}
+.sensa-home .content-page .plan-column-head {display:flex;align-items:center;min-height:56px;}
+
+.sensa-home .plan-mobile-title {white-space:normal;overflow-wrap:anywhere;}
+@media (min-width:1024px) {
+  .content-page .desktop-columns-4 {grid-template-columns:repeat(4,minmax(0,1fr));}
+  .content-page .desktop-columns-4 .work-panel {min-width:0;}
+}

@@ -4998,6 +4998,26 @@ const CalendarFullPage = () => {
 };
 
 // ==================== CONTENT PAGE ====================
+const ContentPlanRow = ({ title, detail, date, done, onOpen, onToggle, testId, toggleId }) => {
+  const label = <>
+    <span className="dsk-task-title">{title}</span>
+    {detail && <span className="dsk-task-sub">{detail}</span>}
+  </>;
+  return (
+    <div className={`dsk-task plan-row${done ? " is-done" : ""}`} data-testid={testId}
+      onClick={onOpen ? event => { if (!event.target.closest("button")) onOpen(); } : undefined}>
+      <button type="button" className={`dsk-chk${done ? " is-done" : ""}`}
+        role="checkbox" aria-checked={Boolean(done)} aria-label={`${done ? "повернути" : "позначити виконаним"}: ${title}`}
+        onClick={onToggle} data-testid={toggleId}>
+        {done && <Check aria-hidden="true" strokeWidth={3} />}
+      </button>
+      {onOpen ? <button type="button" className="dsk-task-main" onClick={onOpen}>{label}</button>
+        : <div className="dsk-task-main">{label}</div>}
+      <time className="dsk-task-when" dateTime={date}>{formatShortDateUk(date)}</time>
+    </div>
+  );
+};
+
 const ContentPage = () => {
   const { events, smmTasksDefinition, refreshEvents } = useApp();
   const navigate = useNavigate();
@@ -5207,14 +5227,8 @@ const ContentPage = () => {
   // Filter by current month + split completed
   const monthStr = `${currentMonth.getFullYear()}-${String(currentMonth.getMonth() + 1).padStart(2, '0')}`;
   const monthAnnouncements = announcements.filter(a => a.date.startsWith(monthStr));
-  const activeAnnouncements = monthAnnouncements.filter(a => !a.completed);
-  const completedAnnouncements = monthAnnouncements.filter(a => a.completed);
   const monthStories = stories.filter(s => s.date.startsWith(monthStr));
-  const activeStories = monthStories.filter(s => !s.completed);
-  const completedStories = monthStories.filter(s => s.completed);
   const monthPosts = infoPosts.filter(p => p.date.startsWith(monthStr));
-  const activePosts = monthPosts.filter(p => !p.completed);
-  const completedPosts = monthPosts.filter(p => p.completed);
 
 
   // ==================== MOBILE ====================
@@ -5295,7 +5309,7 @@ const ContentPage = () => {
             {item.completed && <Check className="m-ev-chk-icon" strokeWidth={3} aria-hidden="true" />}
           </button>
           <span style={{ flex: 1, minWidth: 0 }}>
-            <span className={`m-b m-ellipsis${item.completed ? ' m-done' : ''}`} style={{ display: 'block' }}>{item.title}</span>
+            <span className={`m-b plan-mobile-title${item.completed ? ' m-done' : ''}`} style={{ display: 'block' }}>{item.title}</span>
             <span className="m-c m-ellipsis" style={{ display: 'block' }}>{item.sub}</span>
           </span>
           {item.completed && <span className="m-c" style={{ whiteSpace: 'nowrap' }}>{formatDateUkrainian(parseYmdLocal(item.date))}</span>}
@@ -5510,6 +5524,59 @@ const ContentPage = () => {
     );
   }
 
+  const planColumn = (rows, expanded, setExpanded, emptyLabel) => {
+    const finished = rows.filter(row => row.done);
+    const active = rows.filter(row => !row.done);
+    const renderRow = row => <ContentPlanRow key={row.testId} {...row} />;
+    return <div className="column-content plan-list">
+      {finished.length > 0 && <>
+        <button type="button" className="section-header-mini w-full" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          виконані ({finished.length}) <ChevronDown size={16} className={expanded ? "ml-auto rotate-180" : "ml-auto"} />
+        </button>
+        {expanded && finished.map(renderRow)}
+      </>}
+      {active.map(renderRow)}
+      {!active.length && <p className="text-secondary text-center py-8 text-sm">{emptyLabel}</p>}
+    </div>;
+  };
+  const openPlanTask = task => {
+    setEditingTask(task);
+    setShowTaskEditCalendar(false);
+    setShowTaskEditDialog(true);
+  };
+  const announcementRows = monthAnnouncements.map(item => ({
+    title: item.event_title, date: item.date, done: item.completed,
+    testId: `${item.completed ? "completed-" : ""}announcement-${item.id}`,
+    toggleId: `complete-announcement-${item.id}`,
+    onOpen: !item.completed && (() => openPlanTask({...item, type: "announcement", task_name: item.event_title})),
+    onToggle: () => handleToggleSmmCompletion(item.event_id, item.tasks.map(task => task.task_id), item.completed),
+  }));
+  const storyRows = monthStories.map(item => ({
+    title: item.task_name, detail: item.event_title, date: item.date, done: item.completed,
+    testId: `${item.completed ? "completed-" : ""}story-${item.id}`, toggleId: `complete-story-${item.id}`,
+    onOpen: !item.completed && (() => openPlanTask({...item, type: "story"})),
+    onToggle: () => handleToggleSmmCompletion(item.event_id, item.task_id, item.completed),
+  }));
+  const postRows = [];
+  for (const post of monthPosts) {
+    const story = post.post_type === "story";
+    const detail = story ? "вручну" : post.post_type === "meme" ? "мем" : "інфо";
+    const open = () => {
+      if (story) {
+        setEditingPost({...post}); setShowEditPostCalendar(false); setShowPostDialog(true);
+      } else {
+        openPlanTask({id: post.id, post_id: post.id, task_name: post.title, date: post.date, event_title: detail, type: "post"});
+      }
+    };
+    const prefix = story ? (post.completed ? "completed-story" : "story-post") : (post.completed ? "completed-post" : "post");
+    (story ? storyRows : postRows).push({
+      title: post.title, detail, date: post.date, done: post.completed, onOpen: !post.completed && open,
+      testId: `${prefix}-${post.id}`, toggleId: `${post.completed ? "undo" : "complete"}-${story ? "story" : "post"}-${post.id}`,
+      onToggle: () => handleTogglePostCompletion(post.id, Boolean(post.completed)),
+    });
+  }
+  storyRows.sort((a,b) => a.date.localeCompare(b.date));
+
   return (
     <div className="desktop-dashboard content-page" data-testid="content-page">
       <DesktopScreenHeader title="контент-план" onClose={() => navigate("/")} testId="content-close-area" />
@@ -5517,7 +5584,7 @@ const ContentPage = () => {
       <div className="desktop-columns-4">
         {/* КАЛЕНДАР */}
         <div className="desktop-column work-panel panel-sand">
-          <div className="flex items-center justify-between px-4 py-3">
+          <div className="plan-column-head flex items-center justify-between px-4 py-3">
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold tracking-wide" style={{color:'#1A1717'}}>КАЛЕНДАР</span>
               <div className="flex items-center gap-1 relative">
@@ -5588,190 +5655,25 @@ const ContentPage = () => {
           </div>
         </div>
 
-        {/* АНОНСИ */}
         <div className="desktop-column work-panel panel-moss">
-          <div className="px-4 py-3">
+          <div className="plan-column-head px-4 py-3">
             <span className="text-sm font-semibold tracking-wide" style={{color:'#1A1717'}}>АНОНСИ</span>
           </div>
-          <div className="column-content">
-            {completedAnnouncements.length > 0 && (
-              <div className="mb-3">
-                <button className="section-header-mini w-full text-left" style={{color: '#9CA3AF'}} onClick={() => setCompletedAnnouncementsOpen(!completedAnnouncementsOpen)}>
-                  <span>виконані ({completedAnnouncements.length})</span>
-                  <ChevronDown className={`w-4 h-4 ml-auto transition-transform ${completedAnnouncementsOpen ? "rotate-180" : ""}`} />
-                </button>
-                {completedAnnouncementsOpen && completedAnnouncements.map(item => (
-                  <div key={item.id} className="event-card-desktop opacity-40" data-testid={`completed-announcement-${item.id}`}>
-                    <div className="date-badge-desktop" style={{background: '#141414', color: 'white'}}>
-                      <span className="date-badge-month" style={{color: 'rgba(255,255,255,0.8)'}}>{UK_MONTHS_SHORT[new Date(item.date).getMonth()]}</span>
-                      <span className="date-badge-day">{new Date(item.date).getDate()}</span>
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-semibold truncate line-through">{item.event_title}</p>
-                    </div>
-                    <button className="task-checkbox checked" onClick={(e) => { e.stopPropagation(); handleToggleSmmCompletion(item.event_id, item.tasks.map(t => t.task_id), true); }}>
-                      <Check className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-            {activeAnnouncements.length > 0 ? (
-              <div className="space-y-1">
-                {Object.entries(activeAnnouncements.reduce((g, a) => { if (!g[a.date]) g[a.date] = []; g[a.date].push(a); return g; }, {})).map(([date, items]) => (
-                  <div key={date} className="mb-2">
-                    <p className="text-xs text-secondary font-medium mb-1 px-1">{formatDateUkrainian(date)}</p>
-                    {items.map(item => (
-                      <div key={item.id} className="event-card-desktop cursor-pointer" onClick={() => { setEditingTask({ ...item, type: 'announcement', task_name: item.event_title }); setShowTaskEditCalendar(false); setShowTaskEditDialog(true); }} data-testid={`announcement-${item.id}`}>
-                        <div className="date-badge-desktop" style={{background: '#141414', color: 'white'}}>
-                          <span className="date-badge-month" style={{color: 'rgba(255,255,255,0.8)'}}>{UK_MONTHS_SHORT[new Date(item.date).getMonth()]}</span>
-                          <span className="date-badge-day">{new Date(item.date).getDate()}</span>
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <p className="text-sm font-semibold truncate">{item.event_title}</p>
-                        </div>
-                        <button className="task-checkbox" onClick={(e) => { e.stopPropagation(); handleToggleSmmCompletion(item.event_id, item.tasks.map(t => t.task_id), false); }} data-testid={`complete-announcement-${item.id}`}>
-                          <Check className="w-4 h-4" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                ))}
-              </div>
-            ) : <p className="text-secondary text-center py-8 text-sm">немає анонсів</p>}
-          </div>
+          {planColumn(announcementRows, completedAnnouncementsOpen, setCompletedAnnouncementsOpen, "немає анонсів")}
         </div>
-
-        {/* ІСТОРІЇ */}
         <div className="desktop-column work-panel panel-moss">
-          <div className="flex items-center justify-between px-4 py-3">
+          <div className="plan-column-head flex items-center justify-between px-4 py-3">
             <span className="text-sm font-semibold tracking-wide" style={{color:'#1A1717'}}>ІСТОРІЇ</span>
-            <button className="add-btn" onClick={() => { setNewStory({ title: '', date: todayStr, notes: '' }); setShowNewStoryCalendar(false); setShowNewStoryDialog(true); }} data-testid="add-story-btn"><Plus className="w-4 h-4" /></button>
+            <button className="add-btn" onClick={() => { setNewStory({ title: '', date: todayStr, notes: '' }); setShowNewStoryCalendar(false); setShowNewStoryDialog(true); }} aria-label="додати історію" data-testid="add-story-btn"><Plus className="w-4 h-4" /></button>
           </div>
-          <div className="column-content">
-            {/* Completed stories accordion */}
-            {(() => {
-              const completedUserStories = posts.filter(p => p.post_type === 'story' && p.completed && p.date.startsWith(monthStr));
-              const completedEventStories = monthStories.filter(s => s.completed);
-              const allCompleted = [...completedEventStories, ...completedUserStories.map(p => ({ id: p.id, task_name: p.title, event_title: 'вручну', date: p.date, type: 'user-story', post_id: p.id, completed: true }))];
-              if (allCompleted.length === 0) return null;
-              return (
-                <div className="mb-3">
-                  <button className="section-header-mini w-full text-left" style={{color: '#9CA3AF'}} onClick={() => setCompletedStoriesOpen(!completedStoriesOpen)}>
-                    <span>виконані ({allCompleted.length})</span>
-                    <ChevronDown className={`w-4 h-4 ml-auto transition-transform ${completedStoriesOpen ? "rotate-180" : ""}`} />
-                  </button>
-                  {completedStoriesOpen && allCompleted.map(item => (
-                    <div key={item.id} className="task-item opacity-40" data-testid={`completed-story-${item.id}`}>
-                      <div className="task-icon" style={{background: '#F3F3F1', color: '#8B8B88'}}><Camera className="w-4 h-4" /></div>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-medium truncate line-through">{item.task_name}</p>
-                        <p className="text-xs text-secondary truncate">{item.event_title}</p>
-                      </div>
-                      <button className="task-checkbox checked" onClick={(e) => { e.stopPropagation(); item.type === 'user-story' ? handleTogglePostCompletion(item.post_id, true) : handleToggleSmmCompletion(item.event_id, item.task_id, true); }}>
-                        <Check className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              );
-            })()}
-            {/* Active user-created stories */}
-            {posts.filter(p => p.post_type === 'story' && !p.completed && p.date.startsWith(monthStr)).map(post => (
-              <div key={post.id} className="task-item cursor-pointer" onClick={() => { setEditingPost({...post}); setShowEditPostCalendar(false); setShowPostDialog(true); }} data-testid={`story-post-${post.id}`}>
-                <div className="task-icon" style={{background: '#F3F3F1', color: '#8B8B88'}}><Camera className="w-4 h-4" /></div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium truncate">{post.title}</p>
-                  <p className="text-xs text-secondary">вручну</p>
-                </div>
-                <button className="task-checkbox" onClick={(e) => { e.stopPropagation(); handleTogglePostCompletion(post.id, false); }} data-testid={`complete-story-${post.id}`}>
-                  <Check className="w-4 h-4" />
-                </button>
-              </div>
-            ))}
-            {/* Active event-based stories */}
-            {activeStories.length > 0 ? (
-              <div className="space-y-1">
-                {Object.entries(activeStories.reduce((g, s) => { if (!g[s.date]) g[s.date] = []; g[s.date].push(s); return g; }, {})).map(([date, items]) => (
-                  <div key={date} className="mb-2">
-                    <p className="text-xs text-secondary font-medium mb-1 px-1">{formatDateUkrainian(date)}</p>
-                    {items.map(item => (
-                      <div key={item.id} className="task-item cursor-pointer" onClick={() => { setEditingTask({ ...item, type: 'story' }); setShowTaskEditCalendar(false); setShowTaskEditDialog(true); }} data-testid={`story-${item.id}`}>
-                        <div className="task-icon" style={{background: '#F3F3F1', color: '#8B8B88'}}><Camera className="w-4 h-4" /></div>
-                        <div className="flex-1 min-w-0">
-                          <p className="text-sm font-medium truncate">{item.task_name}</p>
-                          <p className="text-xs text-secondary truncate">{item.event_title}</p>
-                        </div>
-                        <button className="task-checkbox" onClick={(e) => { e.stopPropagation(); handleToggleSmmCompletion(item.event_id, item.task_id, false); }} data-testid={`complete-story-${item.id}`}>
-                          <Check className="w-4 h-4" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                ))}
-              </div>
-            ) : (posts.filter(p => p.post_type === 'story' && !p.completed && p.date.startsWith(monthStr)).length === 0 && <p className="text-secondary text-center py-8 text-sm">немає історій</p>)}
-          </div>
+          {planColumn(storyRows, completedStoriesOpen, setCompletedStoriesOpen, "немає історій")}
         </div>
-
-        {/* ІНФО-ПОСТИ */}
         <div className="desktop-column work-panel panel-moss">
-          <div className="flex items-center justify-between px-4 py-3">
+          <div className="plan-column-head flex items-center justify-between px-4 py-3">
             <span className="text-sm font-semibold tracking-wide" style={{color:'#1A1717'}}>ІНФО-ПОСТИ</span>
-            <button className="add-btn" onClick={() => { setNewPost({ title: '', date: todayStr, notes: '', post_type: 'info' }); setShowNewPostCalendar(false); setShowNewPostDialog(true); }} data-testid="add-post-btn"><Plus className="w-4 h-4" /></button>
+            <button className="add-btn" onClick={() => { setNewPost({ title: '', date: todayStr, notes: '', post_type: 'info' }); setShowNewPostCalendar(false); setShowNewPostDialog(true); }} aria-label="додати пост" data-testid="add-post-btn"><Plus className="w-4 h-4" /></button>
           </div>
-          <div className="column-content">
-            {completedPosts.length > 0 && (
-              <div className="mb-3">
-                <button className="section-header-mini w-full text-left" style={{color: '#9CA3AF'}} onClick={() => setCompletedPostsOpen(!completedPostsOpen)}>
-                  <span>виконані ({completedPosts.length})</span>
-                  <ChevronDown className={`w-4 h-4 ml-auto transition-transform ${completedPostsOpen ? "rotate-180" : ""}`} />
-                </button>
-                {completedPostsOpen && completedPosts.map(post => {
-                  const isInfo = !post.post_type || post.post_type === 'info';
-                  const badgeColor = isInfo ? '#8B8B88' : '#C4C4C1';
-                  return (
-                    <div key={post.id} className="event-card-desktop opacity-40" data-testid={`completed-post-${post.id}`}>
-                      <div className="date-badge-desktop" style={{background: badgeColor, color: 'white'}}>
-                        <span className="date-badge-month" style={{color: 'rgba(255,255,255,0.8)'}}>{UK_MONTHS_SHORT[new Date(post.date).getMonth()]}</span>
-                        <span className="date-badge-day">{new Date(post.date).getDate()}</span>
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-semibold truncate line-through">{post.title}</p>
-                        <p className="text-xs text-secondary">{isInfo ? 'інфо' : 'мем'}</p>
-                      </div>
-                      <button className="task-checkbox checked" onClick={(e) => { e.stopPropagation(); handleTogglePostCompletion(post.id, true); }} data-testid={`undo-post-${post.id}`}>
-                        <Check className="w-4 h-4" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            {activePosts.length > 0 ? activePosts.map(post => {
-              const isInfo = !post.post_type || post.post_type === 'info';
-              const badgeColor = isInfo ? '#8B8B88' : '#C4C4C1';
-              return (
-                <div key={post.id} className="event-card-desktop" data-testid={`post-${post.id}`}>
-                  <div className="date-badge-desktop" style={{background: badgeColor, color: 'white'}}>
-                    <span className="date-badge-month" style={{color: 'rgba(255,255,255,0.8)'}}>{UK_MONTHS_SHORT[new Date(post.date).getMonth()]}</span>
-                    <span className="date-badge-day">{new Date(post.date).getDate()}</span>
-                  </div>
-                  <div className="flex-1 min-w-0 cursor-pointer" onClick={() => {
-                    setEditingTask({ id: post.id, post_id: post.id, task_name: post.title, date: post.date, event_title: isInfo ? 'інфо' : 'мем', type: 'post' });
-                    setShowTaskEditCalendar(false);
-                    setShowTaskEditDialog(true);
-                  }}>
-                    <p className="text-sm font-semibold truncate">{post.title}</p>
-                    <p className="text-xs text-secondary">{isInfo ? 'інфо' : 'мем'}</p>
-                  </div>
-                  <button className="task-checkbox" onClick={(e) => { e.stopPropagation(); handleTogglePostCompletion(post.id, false); }} data-testid={`complete-post-${post.id}`}>
-                    <Check className="w-4 h-4" />
-                  </button>
-                </div>
-              );
-            }) : <p className="text-secondary text-center py-8 text-sm">немає постів</p>}
-          </div>
+          {planColumn(postRows, completedPostsOpen, setCompletedPostsOpen, "немає постів")}
         </div>
       </div>
 
