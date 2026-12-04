@@ -824,6 +824,6 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
 
 .sensa-home .plan-mobile-title {white-space:normal;overflow-wrap:anywhere;}
 @media (min-width:1024px) {
-  .content-page .desktop-columns-4 {grid-template-columns:repeat(4,minmax(0,1fr));}
+  .content-page .desktop-columns-4 {grid-template-columns:minmax(260px,1fr) repeat(3,minmax(0,1fr));}
   .content-page .desktop-columns-4 .work-panel {min-width:0;}
 }
