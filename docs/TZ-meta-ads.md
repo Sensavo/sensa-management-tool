@@ -53,8 +53,16 @@
 
 `META_ACCESS_TOKEN` (токен системного користувача з `ads_management`, `ads_read`,
 `pages_read_engagement`), `META_AD_ACCOUNT_ID` (вигляду `act_…`), `META_PAGE_ID`,
-`META_INSTAGRAM_ID`, `META_API_VERSION` (дефолт `v21.0`), `ADS_DRY_RUN`.
+`META_INSTAGRAM_ID`, `META_API_VERSION` (дефолт `v25.0`), `ADS_DRY_RUN`.
 Токен ніколи не логувати і не віддавати в API.
+
+Значення, що не є секретом (05.12.2026): компанія sensa_mindfulness `802873411718145`,
+сторінка Sensa Mindfulness `261958723675100`, Інстаграм @sensa_people, системний
+користувач `poriadok-ads` `61597126565862` з правами «керувати кампаніями» на
+рекламному кабінеті та «оголошення + статистика» на сторінці й Інстаграмі.
+Фінансів кабінету в нього немає. ID кабінету й Інстаграму `/api/admin/ads/status`
+має знаходити сам через `me/adaccounts` і `page?fields=instagram_business_account`,
+якщо змінні не задані.
 
 ## Креатив і посилання
 
