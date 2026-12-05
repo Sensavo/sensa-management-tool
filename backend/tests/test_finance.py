@@ -162,3 +162,27 @@ def test_explicit_date_wins_over_event_date(monkeypatch):
         server._parse_finance_text("вчора заплатив олі за кадл")
     )
     assert parsed["date"] == "2026-11-25"
+
+
+def test_browser_payment_replay_returns_the_original_entry(monkeypatch):
+    import asyncio
+    import uuid
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from pymongo.errors import DuplicateKeyError
+
+    entries = SimpleNamespace(insert_one=AsyncMock(), find_one=AsyncMock())
+    monkeypatch.setattr(server, "db", SimpleNamespace(cash_entries=entries))
+    request_id = uuid.uuid4()
+    draft = server.CashEntryCreate(amount=150, direction="in", date="2026-12-05")
+    first = asyncio.run(server.save_cash_request(request_id, draft))
+    saved = entries.insert_one.call_args.args[0]
+    entries.insert_one.side_effect = DuplicateKeyError("duplicate request")
+    entries.find_one.return_value = saved
+    replay = asyncio.run(server.save_cash_request(request_id, draft))
+    assert first.id == replay.id
+    entries.find_one.assert_awaited_with({"_id": f"entry-request:{request_id}"})
+    changed = draft.model_copy(update={"amount": 200})
+    with pytest.raises(HTTPException) as conflict:
+        asyncio.run(server.save_cash_request(request_id, changed))
+    assert conflict.value.status_code == 409

@@ -890,6 +890,7 @@ class RecurringExpenseUpdate(BaseModel):
 
 
 class CashEntryCreate(BaseModel):
+    request_id: Optional[uuid.UUID] = None
     date: Optional[str] = None                   # за замовчуванням — сьогодні в Києві
     direction: str = "out"
     amount: float = 0.0
@@ -3306,7 +3307,10 @@ def _build_altegio_warning(state: Optional[dict], service_id: Optional[int], tit
       (prepaid_off was removed: the service flag does not drive checkout and
        fired on every event — unpaid bookings are swept separately.)
     """
-    if not service_id or state is None:
+    if service_id and state is None:
+        return {"type": "service_unverified", "service_id": service_id, "service_title": title,
+                "message": "Не вдалося перевірити стан послуги в Altegio."}
+    if not service_id:
         return {
             "type": "no_service",
             "service_title": title,
@@ -7414,11 +7418,11 @@ class AltegioClient:
         result = await self.get_records_result(date_from=date_from, date_to=date_to, count=count)
         return result.get("data", [])
 
-    async def get_records_result(self, date_from: str = None, date_to: str = None, count: int = 500):
+    async def get_records_result(self, date_from: str = None, date_to: str = None, count: int = 500, page: int = 1):
         """Same as get_records, but preserves the error for callers that must
         distinguish «no bookings» from «we could not ask»."""
         url = f"{self.base_url}/records/{self.company_id}"
-        params = {"count": count}
+        params = {"count": count, "page": page}
         if date_from:
             params["start_date"] = date_from
         if date_to:
@@ -8134,6 +8138,38 @@ async def push_single_event_to_altegio(event_id: str):
     }
 
 
+@api_router.get("/events/{event_id}/participants")
+async def list_event_participants(event_id: str):
+    event = await db.events.find_one({"id": event_id}, {"date": 1, "altegio_id": 1, "altegio_activity_id": 1})
+    if not event:
+        raise HTTPException(status_code=404, detail="Подію не знайдено.")
+    activity = event.get("altegio_id") or event.get("altegio_activity_id")
+    if not activity:
+        raise HTTPException(status_code=409, detail="Подію ще не пов’язано з Altegio.")
+    day = event["date"][:10]
+    participants = []
+    seen = set()
+    page = 1
+    while True:
+        result = await altegio_client.get_records_result(day, day, count=200, page=page)
+        if not result.get("ok"):
+            message = "Перевірте доступ Poriadok до Altegio." if result.get("status_code") in (401, 403) else "Не вдалося отримати записи з Altegio."
+            raise HTTPException(status_code=502, detail=message)
+        rows = result["data"]
+        page_ids = {row.get("id") for row in rows}
+        if None in page_ids or seen.intersection(page_ids) or len(page_ids) != len(rows):
+            raise HTTPException(status_code=502, detail="Altegio повернув непослідовні записи. Онови список.")
+        seen.update(page_ids)
+        for row in rows:
+            if row.get("deleted") or str(row.get("activity_id")) != str(activity):
+                continue
+            participants.append({"id": row["id"], "name": (row.get("client") or {}).get("name"),
+                                 "seats": _record_seats(row), "paid": str(row.get("paid_full")) == "1"})
+        if len(rows) < 200:
+            return {"participants": participants}
+        page += 1
+
+
 @api_router.get("/altegio/event/{event_id}/bookings")
 async def get_event_bookings_from_altegio(event_id: str):
     """
@@ -8233,7 +8269,7 @@ async def sync_single_event_from_altegio(event_id: str):
         if svc_id:
             state = await _altegio_service_state(int(svc_id))
             warn = _build_altegio_warning(state, int(svc_id), event.get("title") or "", price=event.get("price"))
-            if warn:
+            if warn and (warn["type"] != "service_unverified" or not (event.get("altegio_id") or event.get("altegio_activity_id"))):
                 await db.events.update_one({"id": event_id}, {"$set": {"altegio_warning": warn}})
                 return {"event_id": event_id, "altegio_warning": warn, "message": "сервіс вимкнений в Altegio"}
             if event.get("altegio_warning"):
@@ -8290,6 +8326,8 @@ async def sync_single_event_from_altegio(event_id: str):
                         "message": "Синхронізовано"
                     }
             
+            if svc_id and state is None:
+                raise HTTPException(status_code=502, detail="Не вдалося підтвердити прив’язану подію та послугу в Altegio.")
             await db.events.update_one(
                 {"id": event_id},
                 {"$set": {
@@ -9049,11 +9087,35 @@ async def create_cash_entry(payload: CashEntryCreate):
     _finance_validate(payload.direction, payload.category, payload.status, payload.source)
     if payload.amount < 0:
         raise HTTPException(status_code=400, detail="сума не може бути відʼємною")
-    data = payload.model_dump()
+    data = payload.model_dump(exclude={"request_id"})
     data["date"] = payload.date or _today_kyiv()
     entry = CashEntry(**data)
-    await db.cash_entries.insert_one(entry.model_dump())
+    document = entry.model_dump()
+    if payload.request_id:
+        document["_id"] = f"entry-request:{payload.request_id}"
+    try:
+        await db.cash_entries.insert_one(document)
+    except DuplicateKeyError:
+        if not payload.request_id:
+            raise
+        previous = await db.cash_entries.find_one({"_id": document["_id"]})
+        if not previous or any(previous.get(k) != v for k, v in data.items()):
+            raise HTTPException(status_code=409, detail="Початковий запис уже збережено. Перевір його в грошах.")
+        return CashEntry(**previous)
     return entry
+
+
+@api_router.get("/finance/requests/{request_id}", response_model=CashEntry)
+async def find_cash_request(request_id: uuid.UUID):
+    previous = await db.cash_entries.find_one({"_id": f"entry-request:{request_id}"})
+    if not previous:
+        raise HTTPException(status_code=404, detail="Запис за цим запитом відсутній.")
+    return CashEntry(**previous)
+
+
+@api_router.put("/finance/requests/{request_id}", response_model=CashEntry)
+async def save_cash_request(request_id: uuid.UUID, payload: CashEntryCreate):
+    return await create_cash_entry(payload.model_copy(update={"request_id": request_id}))
 
 
 @api_router.patch("/finance/entries/{entry_id}")

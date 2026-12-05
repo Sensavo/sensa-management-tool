@@ -579,6 +579,34 @@ const EarlyBirdTiers = ({ tiers, onChange, eventDate, regularPrice }) => {
   );
 };
 
+function EventParticipants({ eventId }) {
+  const [open, setOpen] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState(null);
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    setResult(null);
+    axios.get(`${API}/events/${eventId}/participants`, { signal: controller.signal })
+      .then(({ data }) => setResult({ rows: data.participants }))
+      .catch(error => {
+        if (!controller.signal.aborted) setResult({ error: getApiErrorMessage(error, "Не вдалося отримати список учасників.") });
+      });
+    return () => controller.abort();
+  }, [eventId, open, attempt]);
+  return <section className="py-2 text-sm">
+    <button type="button" className="underline" aria-expanded={open} onClick={() => setOpen(!open)}>
+      {open ? "сховати список учасників" : "показати список учасників"}
+    </button>
+    {open && <div className="mt-2" role="status">
+      {!result ? "завантажую…" : result.error ? <>{result.error} <button type="button" className="underline" onClick={() => setAttempt(n => n + 1)}>повторити</button></>
+        : !result.rows.length ? "Записів на подію немає." : <ul>{result.rows.map(person => <li key={person.id} className="py-1">
+          {person.name || "Ім’я не вказано"} · місць: {person.seats} · {person.paid ? "оплачено" : "оплату не підтверджено"}
+        </li>)}</ul>}
+    </div>}
+  </section>;
+}
+
 const getAltegioActivityUrl = async (eventId) => {
   const response = await api.getEventAltegioUrl(eventId);
   const url = response.data?.activity_url;
@@ -2960,8 +2988,10 @@ const EventDetailPage = () => {
       service_disabled: "послуга вимкнена або не онлайн—подія прихована в Altegio",
       prepaid_off: "для послуги вимкнена передоплата—записуються без оплати",
     };
-    const altegioIssue = event.altegio_warning
-      ? (altegioWarningText[event.altegio_warning.type] || event.altegio_warning.message || "проблема з Altegio")
+    const displayedWarning = event.altegio_warning?.type === "no_service" && event.altegio_service_id && (event.altegio_id || event.altegio_activity_id)
+      ? { type: "service_unverified", message: "Не вдалося перевірити стан послуги в Altegio." } : event.altegio_warning;
+    const altegioIssue = displayedWarning
+      ? (altegioWarningText[displayedWarning.type] || displayedWarning.message || "проблема з Altegio")
       : event.altegio_last_error;
     const seriesEvents = seriesData?.events || [];
     const otherSeriesEvents = seriesEvents.filter(inst => inst.id !== eventId);
@@ -3111,6 +3141,7 @@ const EventDetailPage = () => {
             </>
           )}
 
+          <EventParticipants key={event.id} eventId={event.id} />
           <div className="m-list" style={{ marginTop: 20 }} data-testid="detail-sync">
             <div className="m-row">
               <span className={`m-dot${altegioIssue ? " m-dot--warn" : event.altegio_last_sync ? "" : " m-dot--idle"}`} />
@@ -3118,7 +3149,7 @@ const EventDetailPage = () => {
                 <span className="m-b" style={{ display: "block" }}>Altegio</span>
                 <span className="m-c">{altegioIssue ? "є проблема" : event.altegio_last_sync ? `синхронізовано ${fmtAgo(event.altegio_last_sync)}` : "ще не синхронізовано"}</span>
                 {altegioIssue && <span className="m-c m-red" style={{ display: "block", overflowWrap: "anywhere" }}>{altegioIssue}</span>}
-                {event.altegio_warning && <button type="button" className="m-txt" style={{ paddingLeft: 0 }} onClick={() => emitAltegioWarning(event.altegio_warning)}>як виправити</button>}
+                {event.altegio_warning && <button type="button" className="m-txt" style={{ paddingLeft: 0 }} onClick={() => emitAltegioWarning({ ...displayedWarning, eventId: event.id, linked: Boolean(event.altegio_id || event.altegio_activity_id) })}>як виправити</button>}
               </span>
               <button type="button" className="m-txt" style={{ marginRight: -8 }} onClick={handleSyncAltegio} disabled={syncing}>{syncing ? "оновлюю…" : "оновити"}</button>
             </div>
@@ -3212,6 +3243,7 @@ const EventDetailPage = () => {
               </div>
             </div>
             <div className="space-y-2 pt-2 border-t border-[#E8E5DC]">
+              <EventParticipants key={event.id} eventId={event.id} />
               <p className="text-xs text-secondary">синхронізація</p>
               <div className="grid grid-cols-2 gap-2">
                 <button className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg border text-xs hover:bg-gray-50" onClick={handleExportCalendar} disabled={exporting}>
@@ -8845,6 +8877,7 @@ const DesktopDashboard = () => {
                         <span className="font-medium">—</span>
                       )}
                     </div>
+                    <EventParticipants key={selectedEvent.id} eventId={selectedEvent.id} />
                     <TaskDraftsSection eventId={selectedEvent.id} />
                     {selectedEvent.description && (
                       <div className="py-2">
@@ -10257,7 +10290,7 @@ const MoneyBook = ({ compact, direction, entries, eventTitles, onEdit, onSync, s
             <time className="d" dateTime={entry.date}>{entry.date.slice(5).split("-").reverse().join(".")}</time>
             {entry.source === "altegio" ? <span className="w">{content}</span> :
               <button type="button" className="w" onClick={() => onEdit(entry)}>{content}</button>}
-            <span className={`a n ${direction}`}>{formatMoney(entry.amount)}</span>
+            <span className={`a n ${direction}`}>{entry.source === "manual" ? <button type="button" onClick={() => onEdit(entry)} aria-label={`Редагувати або видалити запис на ${entry.amount} грн`}>{formatMoney(entry.amount)} <Edit size={13} className="inline" /></button> : formatMoney(entry.amount)}</span>
           </div>;
         })}
         {!sorted.length && <p className="row foot">{loading ? "завантажую…" : "за цей період записів немає"}</p>}
@@ -10344,6 +10377,8 @@ function suggestReceiptCategory(text, direction) {
   return "інше";
 }
 
+const MONEY_PENDING_KEY = "poriadok.money.pending.v1";
+
 const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
   const [direction, setDirection] = useState(initialDirection);
   const [text, setText] = useState("");
@@ -10382,6 +10417,7 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
     }
     let session;
     let restartTimer;
+    let stopTimer;
     let stopping = false;
     let completed = "";
     let words = "";
@@ -10392,6 +10428,7 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
     const finish = message => {
       if (recognitionRef.current !== control) return;
       clearTimeout(restartTimer);
+      clearTimeout(stopTimer);
       recognitionRef.current = null;
       setVoicePhase("idle");
       const transcript = join(completed, words);
@@ -10411,10 +10448,12 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
         if (!session) { finish(); return; }
         setVoicePhase("stopping");
         setVoiceHint("завершую диктування…");
+        stopTimer = setTimeout(() => { finish(); session?.abort(); }, 1500);
         try { session.stop(); } catch { finish(); }
       },
       abort() {
         clearTimeout(restartTimer);
+        clearTimeout(stopTimer);
         session?.abort();
       },
     };
@@ -10479,6 +10518,26 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
   const dialogRef = useRef(null);
   const textareaRef = useRef(null);
   const saveInProgress = useRef(false);
+  const [restored] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem(MONEY_PENDING_KEY)); }
+    catch { return null; }
+  });
+  const pendingRequest = useRef(restored);
+  const finishSave = entry => {
+    sessionStorage.removeItem(MONEY_PENDING_KEY);
+    pendingRequest.current = null;
+    onSaved(entry);
+  };
+  useEffect(() => {
+    if (!restored) return;
+    const controller = new AbortController();
+    axios.get(`${API}/finance/requests/${restored.request_id}`, { signal: controller.signal })
+      .then(({ data }) => { if (!controller.signal.aborted && pendingRequest.current) finishSave(data); })
+      .catch(() => {});
+    return () => controller.abort();
+    // Only restore the request that was pending when this form opened.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restored]);
   useEffect(() => {
     const field = textareaRef.current;
     if (listening && field) field.scrollTop = field.scrollHeight;
@@ -10583,36 +10642,52 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
 
   const save = async (event) => {
     event.preventDefault();
-    if (recognitionRef.current || reading || saveInProgress.current || !canSave) return;
+    if (recognitionRef.current || reading || saveInProgress.current || (!canSave && !pendingRequest.current)) return;
     saveInProgress.current = true;
     setSaving(true);
     setError("");
     try {
-      const data = hasAmount ? {
-        amount: numericAmount,
-        category: selectedCategory || suggestReceiptCategory(text, direction), comment: text.trim(),
-      } : (await api.parseFinanceEntry(text.trim())).data;
-      if (!Number.isFinite(data.amount) || data.amount <= 0) {
-        setError(receiptMode ? "перевір суму чека" : "вкажи суму в тексті");
-        return;
+      if (!pendingRequest.current) {
+        const data = hasAmount ? {
+          amount: numericAmount,
+          category: selectedCategory || suggestReceiptCategory(text, direction), comment: text.trim(),
+        } : (await api.parseFinanceEntry(text.trim())).data;
+        if (!Number.isFinite(data.amount) || data.amount <= 0) {
+          setError(receiptMode ? "перевір суму чека" : "вкажи суму в тексті");
+          return;
+        }
+        const categoryFromApi = tags.includes(data.category) ? data.category : "інше";
+        pendingRequest.current = {
+          request_id: crypto.randomUUID(),
+          direction,
+          amount: data.amount,
+          date,
+          category: selectedCategory || categoryFromApi,
+          counterparty: data.counterparty || null,
+          event_id: data.event_id || null,
+          comment: data.comment || "",
+          raw_text: compact && hasAmount ? [text.trim(), amountText.trim()].filter(Boolean).join(" · ") : text.trim(),
+          confidence: data.confidence,
+          source: "manual",
+          status: "confirmed",
+        };
       }
-      const categoryFromApi = tags.includes(data.category) ? data.category : "інше";
-      const result = await api.createFinanceEntry({
-        direction,
-        amount: data.amount,
-        date,
-        category: selectedCategory || categoryFromApi,
-        counterparty: data.counterparty || null,
-        event_id: data.event_id || null,
-        comment: data.comment || "",
-        raw_text: compact && hasAmount ? [text.trim(), amountText.trim()].filter(Boolean).join(" · ") : text.trim(),
-        confidence: data.confidence,
-        source: "manual",
-        status: "confirmed",
-      });
-      onSaved(result.data);
+      sessionStorage.setItem(MONEY_PENDING_KEY, JSON.stringify(pendingRequest.current));
+      const requestUrl = `${API}/finance/requests/${pendingRequest.current.request_id}`;
+      let result;
+      try {
+        result = await axios.put(requestUrl, pendingRequest.current);
+      } catch (firstError) {
+        if (firstError.response && firstError.response.status < 500) throw firstError;
+        result = await axios.put(requestUrl, pendingRequest.current);
+      }
+      if (pendingRequest.current) finishSave(result.data);
     } catch (error) {
-      setError(getApiErrorMessage(error, "не вдалося зберегти запис"));
+      if ([400, 422].includes(error.response?.status)) {
+        sessionStorage.removeItem(MONEY_PENDING_KEY);
+        pendingRequest.current = null;
+      }
+      setError(getApiErrorMessage(error, "Немає підтвердження. Повтори збереження цього запису."));
     } finally {
       saveInProgress.current = false;
       setSaving(false);
@@ -10643,6 +10718,7 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
       }}
       onClick={event => { if (event.target === event.currentTarget) close(); }}>
       <form className={compact ? "modal phone-entry" : "modal"} onSubmit={save} aria-busy={saving}>
+        <fieldset disabled={saving || Boolean(pendingRequest.current)} style={{ display: "contents" }}>
         <div className="grab" aria-hidden="true" />
         <div className="modal-top mtop">
           <div className="switch seg" aria-label="напрямок">
@@ -10732,12 +10808,14 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
         {(reading || receiptMode) && <p className="receipt-status" role="status">
           {reading ? "читаю чек…" : "перевір суму, позиції та категорію перед збереженням"}
         </p>}
+        </fieldset>
+        {pendingRequest.current && !saving && <p role="status">Перевірка попереднього запису · {formatMoney(pendingRequest.current.amount)} ₴ · {pendingRequest.current.date}</p>}
         {error && <p role="alert" className="form-error">{error}</p>}
         {listening ? <button key="stop" type="button" className="send save voice-stop" onClick={toggleVoice} disabled={voicePhase === "stopping"}>
           <span className={voicePhase === "recording" ? "voice-bars active" : "voice-bars"} aria-hidden="true"><i /><i /><i /></span>
           {voicePhase === "stopping" ? "завершую…" : "завершити диктування"}
-        </button> : <button key="save" type="submit" className="send save" data-testid="money-save-btn" disabled={saving || reading || !canSave}>
-          {saving ? "зберігаю…" : compact ? (direction === "out" ? "зберегти витрату" : "зберегти надходження") : "зберегти"}
+        </button> : <button key="save" type="submit" className="send save" data-testid="money-save-btn" disabled={saving || reading || (!canSave && !pendingRequest.current)}>
+          {saving ? "зберігаю…" : pendingRequest.current ? "повторити збереження" : compact ? (direction === "out" ? "зберегти витрату" : "зберегти надходження") : "зберегти"}
         </button>}
       </form>
     </dialog>
@@ -10986,7 +11064,7 @@ const MoneyContent = ({ onClose }) => {
     setEditing(null);
     if (entry && (entry.date < range.from || entry.date > range.to)) setAnchor(moneyLocalDate(entry.date));
     refresh();
-    toast.success(entry ? "збережено" : "видалено");
+    toast.success(entry ? `Збережено · ${formatMoney(entry.amount)} ₴` : "Запис видалено");
   };
   const sync = async () => {
     setSyncing(true);
@@ -11941,6 +12019,7 @@ const EventsDesktopExpanded = () => {
                         <span className="font-medium">—</span>
                       )}
                     </div>
+                    <EventParticipants key={selectedEvent.id} eventId={selectedEvent.id} />
                     <TaskDraftsSection eventId={selectedEvent.id} />
                     {selectedEvent.description && (
                       <div className="py-2">
@@ -12163,9 +12242,10 @@ const AltegioWarningHost = () => {
   const onClose = () => setWarning(null);
   const w = warning || {};
   const svc = w.service_title || "послуга";
-  const url = w.altegio_url || "https://app.alteg.io/";
+  const url = w.type === "service_unverified" && w.linked && w.eventId ? undefined : w.altegio_url || "https://app.alteg.io/";
 
-  const headline = w.type === "no_service"
+  const unverified = w.type === "service_unverified";
+  const headline = unverified ? "Стан послуги не вдалося перевірити" : w.type === "no_service"
     ? "Подію створено, але в Altegio її немає"
     : w.type === "push_error"
       ? "Подію створено, але Altegio не оновився"
@@ -12175,7 +12255,7 @@ const AltegioWarningHost = () => {
           ? "Подію створено, але запис без оплати"
           : "Подію створено, але вона прихована в Altegio";
 
-  const lead = w.type === "no_service"
+  const lead = unverified ? "Перевір доступ Poriadok до Altegio та онови подію." : w.type === "no_service"
     ? `Для «${svc}» в Altegio немає активної послуги, тож подія не зʼявиться в записі, поки ти її не створиш і не увімкнеш.`
     : w.type === "push_error"
       ? `Подію збережено в Poriadok, але синхронізація з Altegio не пройшла${w.detail ? `: ${w.detail}` : "."}`
@@ -12195,7 +12275,7 @@ const AltegioWarningHost = () => {
           <DialogDescription>{lead}</DialogDescription>
         </DialogHeader>
 
-        <div className="mt-3 rounded-2xl border border-black/10 overflow-hidden">
+        {!unverified && <div className="mt-3 rounded-2xl border border-black/10 overflow-hidden">
           <div className="px-4 py-2.5 bg-black/[0.03] text-[10px] uppercase tracking-wide text-secondary font-semibold">
             Altegio → Послуги → «{svc}»
           </div>
@@ -12219,7 +12299,7 @@ const AltegioWarningHost = () => {
               </div>
             )}
           </div>
-        </div>
+        </div>}
 
         <DialogFooter className="mt-5">
           <button
@@ -12227,8 +12307,20 @@ const AltegioWarningHost = () => {
             className="h-11 px-5 rounded-full text-sm font-medium text-[#1A1717]/60 hover:bg-black/5 transition-colors"
           >пізніше</button>
           <a
-            href={url} target="_blank" rel="noopener noreferrer"
-            onClick={onClose}
+            href={url || "#"} target="_blank" rel="noopener noreferrer"
+            onClick={async event => {
+              if (!url) {
+                event.preventDefault();
+                const tab = window.open("", "_blank");
+                if (tab) tab.opener = null;
+                try {
+                  const link = await getAltegioActivityUrl(w.eventId);
+                  if (tab) tab.location.href = link;
+                  else window.location.href = link;
+                } catch { tab?.close(); toast.error("Не вдалося відкрити подію в Altegio."); return; }
+              }
+              onClose();
+            }}
             className="h-11 px-5 rounded-full text-sm font-medium bg-[#1A1717] text-[#F5F5F0] hover:bg-[#333] transition-colors inline-flex items-center gap-2"
           >
             <ExternalLink className="w-4 h-4" /> відкрити Altegio
