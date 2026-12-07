@@ -33,7 +33,8 @@ else:
     import meta_ads
 
 try:
-    from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
+    from telegram import BotCommand, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
+    from telegram.error import TelegramError
     from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 except Exception:  # pragma: no cover - keeps the API alive when TG deps are absent
     BotCommand = None
@@ -300,6 +301,7 @@ async def start_telegram_bot():
         telegram_app.add_handler(CommandHandler("start", telegram_start_command))
         telegram_app.add_handler(CommandHandler("help", telegram_help_command))
         telegram_app.add_handler(CommandHandler("link", telegram_link_command))
+        telegram_app.add_handler(CommandHandler("ads", telegram_ads_command))
         telegram_app.add_handler(CommandHandler("recurring", telegram_recurring_command))
         telegram_app.add_handler(CommandHandler("today", telegram_today_command))
         telegram_app.add_handler(CommandHandler("overdue", telegram_overdue_command))
@@ -308,9 +310,11 @@ async def start_telegram_bot():
         telegram_app.add_handler(CommandHandler("unlink", telegram_unlink_command))
         if CallbackQueryHandler:
             telegram_app.add_handler(CallbackQueryHandler(telegram_task_run_callback, pattern=r"^run:"))
+            telegram_app.add_handler(CallbackQueryHandler(telegram_ads_callback, pattern=r"^ad:"))
             telegram_app.add_handler(CallbackQueryHandler(telegram_recurring_callback, pattern=r"^rec:"))
             telegram_app.add_handler(CallbackQueryHandler(telegram_finance_callback, pattern=r"^fin:"))
         telegram_app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, telegram_voice_entry))
+        telegram_app.add_handler(MessageHandler(filters.PHOTO, _telegram_ads_reply))
         telegram_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, telegram_text_command))
 
         await telegram_app.initialize()
@@ -503,11 +507,13 @@ async def lifespan(app: FastAPI):
     recurring_task = asyncio.create_task(recurring_expenses_loop())
     asyncio.create_task(finance_sync_loop())
     asyncio.create_task(ai_executor_loop())
+    ads_task = asyncio.create_task(ads_autostop_loop())
 
     yield
     
     recurring_task.cancel()
-    await asyncio.gather(recurring_task, return_exceptions=True)
+    ads_task.cancel()
+    await asyncio.gather(recurring_task, ads_task, return_exceptions=True)
 
     # Shutdown: Cancel background task
     if altegio_sync_task:
@@ -2109,6 +2115,7 @@ async def telegram_overdue_cleanup_loop():
 
 
 TELEGRAM_TEXT_ACTIONS = {
+    "реклама": "ads",
     "сьогодні": "today",
     "today": "today",
     "протерміновано": "overdue",
@@ -2144,6 +2151,7 @@ def _telegram_main_keyboard():
             ["сьогодні", "відкрити poriadok"],
             ["протерміновано", "вимкнути"],
             ["увімкнути", "відвʼязати"],
+            ["реклама"],
         ],
         resize_keyboard=True,
         is_persistent=True,
@@ -2190,6 +2198,7 @@ async def _telegram_set_bot_commands():
             BotCommand("mute", "вимкнути сповіщення"),
             BotCommand("unmute", "увімкнути сповіщення"),
             BotCommand("recurring", "постійні витрати"),
+            BotCommand("ads", "реклама"),
             BotCommand("unlink", "відвʼязати чат"),
             BotCommand("help", "підказка"),
         ])
@@ -2251,6 +2260,8 @@ async def telegram_link_command(update, context):
 
 
 async def telegram_text_command(update, context):
+    if await _telegram_ads_reply(update, context):
+        return
     text = (update.message.text or "").strip()
     action = TELEGRAM_TEXT_ACTIONS.get(text.lower())
     if text.isdigit() and len(text) == 6:
@@ -2259,6 +2270,8 @@ async def telegram_text_command(update, context):
         await telegram_today_command(update, context)
     elif action == "overdue":
         await telegram_overdue_command(update, context)
+    elif action == "ads":
+        await telegram_ads_command(update, context)
     elif action in {"morning_ok", "review_day", "move_tasks", "open_poriadok"}:
         await telegram_morning_action(update, context, action)
     elif action == "mute":
@@ -4300,6 +4313,14 @@ async def telegram_task_run_callback(update, context):
         await query.answer()
         return
     _, decision, run_id = parts
+    run = await db.task_runs.find_one({"id": run_id}, {"_id": 0})
+    if run and run.get("task_id") in TARGETING_TASK_KINDS:
+        if not await _telegram_is_marketer(update):
+            await query.answer("ця кнопка доступна лише маркетологу")
+            return
+        if TARGETING_TASK_KINDS[run["task_id"]] == "start":
+            await _telegram_ad_plan_decision(query, context, run, decision)
+            return
     chat_doc = await db.user_settings.find_one({"telegram_chat_id": query.message.chat.id}, {"_id": 0}) if query.message else None
     result = await _decide_task_run(run_id, decision, decided_by=(chat_doc or {}).get("id") or "telegram")
     await query.answer(result.get("message") or "")
@@ -4800,7 +4821,10 @@ async def update_event(event_id: str, event_data: EventUpdate):
     if not existing:
         raise HTTPException(status_code=404, detail="Event not found")
 
-    update_dict = {k: v for k, v in event_data.model_dump().items() if v is not None}
+    update_dict = {
+        key: value for key, value in event_data.model_dump(exclude_unset=True).items()
+        if value is not None or key == "booking_url"
+    }
     # Regenerate reminders/smm_tasks only on a real date change — resending the
     # same date must not wipe manually moved task dates.
     if "date" in update_dict and str(update_dict["date"])[:10] == str(existing.get("date") or "")[:10]:
@@ -9644,9 +9668,353 @@ async def finance_sync_loop():
         await asyncio.sleep(60 * 60)
 
 
-# Include router
 async def _ads_executor():
     return meta_ads.Executor(db, await get_settings(), send_telegram, _event_fill_state)
+
+
+async def _telegram_is_marketer(update) -> bool:
+    chat, sender = update.effective_chat, update.effective_user
+    if not chat or chat.type != "private" or not sender or sender.id != chat.id:
+        return False
+    user = await _find_user_by_chat(chat.id)
+    return (user or {}).get("user_id") == "marketer"
+
+
+def _ad_keyboard(campaign_id: str, *buttons):
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(label, callback_data=f"ad:{action}:{campaign_id}")
+        for label, action in buttons
+    ]])
+
+
+async def _ask_for_ad_input(message, run_id: str, kind: str, text: str):
+    prompt = await message.reply_text(text, reply_markup=ForceReply())
+    await db.task_runs.update_one(
+        {"id": run_id, "status": "draft"},
+        {"$set": {"ads_prompt": {"chat_id": prompt.chat_id, "message_id": prompt.message_id, "kind": kind}}},
+    )
+
+
+async def _telegram_ad_prepare(message, context, run: dict, executor):
+    event = await executor.event(run["event_id"])
+    file_id = run.get("ads_photo_file_id")
+    has_image = event.get("ad_image_hash") or (executor.graph.dry and event.get("ad_image_hash_dry"))
+    title = event.get("title") or event["id"]
+    if not has_image and not file_id:
+        await _ask_for_ad_input(message, run["id"], "photo", f"надішли фото для «{title}» у відповідь на це повідомлення")
+        return
+    try:
+        meta_ads.landing_url(event)
+    except ValueError:
+        await _ask_for_ad_input(message, run["id"], "url", f"надішли посилання на запис для «{title}» у відповідь на це повідомлення")
+        return
+
+    image_bytes = None
+    if not has_image and file_id:
+        try:
+            photo = await context.bot.get_file(file_id)
+            image_bytes = bytes(await photo.download_as_bytearray())
+        except TelegramError:
+            await db.task_runs.update_one({"id": run["id"]}, {"$unset": {"ads_photo_file_id": ""}})
+            await _ask_for_ad_input(message, run["id"], "photo", "не вдалося завантажити фото. надішли його ще раз")
+            return
+    row = await executor.create(run["id"], image_bytes)
+    await db.task_runs.update_one(
+        {"id": run["id"]}, {"$unset": {"ads_prompt": "", "ads_photo_file_id": ""}},
+    )
+    await _telegram_ad_summary(message, row, title)
+
+
+async def _telegram_ad_summary(message, row: dict, title: str):
+    if row.get("activated_at") or (row["status"] != "paused" and not row.get("activation_pending")):
+        await message.reply_text("кампанія вже пройшла погодження. відкрий «реклама»")
+        return
+    plan = row["plan"]
+    rendered = _render_campaign_plan({**plan, "total_budget": row["daily_budget"] * plan["days"]})
+    mode = " · dry-run" if row["dry_run"] else ""
+    status = "запуск ще не підтверджено" if row.get("activation_pending") else "кампанія на паузі"
+    summary = f"«{title}» · {status}{mode}\n\n{rendered}"
+    if row.get("unmatched_interests"):
+        summary += "\n\nне знайдено в meta: " + ", ".join(row["unmatched_interests"])
+    keyboard = _ad_keyboard(row["id"], ("запустити", "start"), ("переробити", "redo"), ("скасувати", "cancel"))
+    for offset in range(0, len(summary), 3800):
+        await message.reply_text(summary[offset:offset + 3800],
+                                 reply_markup=keyboard if offset + 3800 >= len(summary) else None)
+
+
+async def _telegram_ad_plan_decision(query, context, run: dict, decision: str):
+    await query.answer()
+    message = query.message
+    if run["status"] != "draft":
+        await message.reply_text("цю чернетку вже закрито")
+        return
+    try:
+        executor = await _ads_executor()
+        campaign = await db.ad_campaigns.find_one({
+            "run_id": run["id"], "dry_run": executor.graph.dry, "status": {"$in": ["paused", "active"]},
+        })
+        if campaign:
+            if decision == "ok":
+                await _telegram_ad_summary(message, campaign, run.get("event_title") or campaign["event_id"])
+            else:
+                await message.reply_text("для цього плану вже є кампанія. скористайся її кнопками")
+        elif decision == "ok":
+            await _telegram_ad_prepare(message, context, run, executor)
+        elif decision in ("redo", "mine"):
+            await db.task_runs.update_one(
+                {"id": run["id"]}, {"$unset": {"ads_prompt": "", "ads_photo_file_id": ""}},
+            )
+            result = await _decide_ad_task_run(run["id"], decision)
+            await message.reply_text(result["message"])
+            if result["ok"]:
+                await query.edit_message_reply_markup(reply_markup=None)
+        else:
+            await message.reply_text("цю чернетку вже закрито")
+    except meta_ads.AdsError as exc:
+        await message.reply_text(f"кампанію не підготовлено. {exc}")
+
+
+async def _decide_ad_task_run(run_id: str, decision: str) -> dict:
+    result = await _decide_task_run(run_id, decision, decided_by="marketer")
+    if decision == "redo" and not result["ok"]:
+        # Дозволяємо повтор після невдалої генерації. Успішний redo закриває стару чернетку.
+        await db.task_runs.update_one({"id": run_id, "status": "rejected"}, {
+            "$set": {"status": "draft", "decided_at": None, "decided_by": None},
+        })
+    return result
+
+
+async def _telegram_ads_reply(update, context) -> bool:
+    message = update.message
+    reply = message.reply_to_message if message else None
+    if not reply:
+        return False
+    run = await db.task_runs.find_one({
+        "status": "draft", "ads_prompt.chat_id": message.chat_id, "ads_prompt.message_id": reply.message_id,
+    }, {"_id": 0})
+    if not run:
+        return False
+    if not await _telegram_is_marketer(update):
+        await message.reply_text("цю відповідь може надіслати лише маркетолог")
+        return True
+
+    prompt = run["ads_prompt"]
+    try:
+        executor = await _ads_executor()
+        if prompt["kind"] == "photo":
+            if not message.photo:
+                await _ask_for_ad_input(message, run["id"], "photo", "надішли фото у відповідь на це повідомлення")
+                return True
+            file_id = message.photo[-1].file_id
+            await db.task_runs.update_one({"id": run["id"]}, {"$set": {"ads_photo_file_id": file_id}})
+            run["ads_photo_file_id"] = file_id
+        else:
+            url = (message.text or "").strip()
+            try:
+                if any(char.isspace() for char in url):
+                    raise ValueError
+                meta_ads.landing_url({"id": run["event_id"], "booking_url": url})
+            except ValueError:
+                await _ask_for_ad_input(message, run["id"], "url", "надішли одне посилання, що починається з https:// або http://")
+                return True
+            await db.events.update_one({"id": run["event_id"]}, {"$set": {"booking_url": url}})
+        await _telegram_ad_prepare(message, context, run, executor)
+    except meta_ads.AdsError as exc:
+        await message.reply_text(f"кампанію не підготовлено. {exc}")
+    return True
+
+
+async def telegram_ads_command(update, context):
+    if not await _telegram_is_marketer(update):
+        await update.message.reply_text("меню реклами доступне лише маркетологу")
+        return
+    executor = await _ads_executor()
+    campaigns = await db.ad_campaigns.find({
+        "dry_run": executor.graph.dry,
+        "$or": [{"status": "active"}, {"status": "paused", "activated_at": {"$ne": None}}],
+    }, {"_id": 0, "ops": 0, "plan": 0}).sort("created_at", -1).to_list(None)
+    if not campaigns:
+        await update.message.reply_text("активних або призупинених кампаній немає")
+    for row in campaigns:
+        event = await db.events.find_one({"id": row["event_id"]}, {"title": 1})
+        title = (event or {}).get("title") or row["event_id"]
+        active = row["status"] == "active"
+        action = ("пауза", "pause") if active else ("відновити", "resume")
+        status = "активна" if active else "на паузі"
+        await update.message.reply_text(
+            f"«{title}» · {status} · {row['daily_budget']:g} ₴/день",
+            reply_markup=_ad_keyboard(row["id"], action, ("зупинити", "stop")),
+        )
+
+
+async def telegram_ads_callback(update, context):
+    query = update.callback_query
+    if not await _telegram_is_marketer(update):
+        await query.answer("ця кнопка доступна лише маркетологу")
+        return
+    parts = (query.data or "").split(":", 2)
+    operations = {
+        "start": ("activate", "рекламу запущено"),
+        "redo": ("stop_campaign", ""),
+        "cancel": ("stop_campaign", "кампанію скасовано"),
+        "pause": ("pause_campaign", "кампанію призупинено"),
+        "resume": ("activate", "показ відновлено"),
+        "stop": ("stop_campaign", "кампанію зупинено"),
+    }
+    if len(parts) != 3 or parts[1] not in operations or not parts[2]:
+        await query.answer("невідома дія")
+        return
+    _, action, cid = parts
+    await query.answer()
+    message = query.message
+    try:
+        executor = await _ads_executor()
+        row = await executor.get(cid)
+        status = row["status"]
+        launched = bool(row.get("activated_at"))
+        proposal = not launched and (status == "paused" or row.get("activation_pending"))
+        if action in ("start", "redo", "cancel"):
+            run = await db.task_runs.find_one({"id": row["run_id"], "status": "draft"}, {"_id": 1})
+            if not proposal or not run:
+                await message.reply_text("цю пропозицію вже закрито. відкрий «реклама»")
+                return
+        if (status not in ("active", "paused")
+                or action == "resume" and (status != "paused" or not launched)
+                or action == "pause" and status != "active"
+                or action == "stop" and not (launched or status == "active")):
+            await message.reply_text("стан кампанії змінився. відкрий «реклама»")
+            return
+
+        op, reply_text = operations[action]
+        if op == "activate":
+            state = _event_fill_state(await executor.event(row["event_id"]))
+            reason = _ads_stop_reason(state)
+            if reason:
+                await message.reply_text(f"показ недоступний · {reason}")
+                return
+            if action == "start":
+                await db.ad_campaigns.update_one({"id": cid}, {"$set": {"booked_at_start": state["booked"]}})
+        await executor.operate(cid, {"op": op}, by="vo", trusted=True)
+        if action in ("start", "redo", "cancel"):
+            decision = {"start": "ok", "redo": "redo", "cancel": "mine"}[action]
+            result = await _decide_ad_task_run(row["run_id"], decision)
+            if action == "redo":
+                reply_text = result["message"]
+                if not result["ok"]:
+                    reply_text += ". повтори «переробити» під чернеткою"
+        await message.reply_text(reply_text)
+        await query.edit_message_reply_markup(reply_markup=None)
+    except meta_ads.AdsError as exc:
+        await message.reply_text(f"не вдалося змінити кампанію. {exc}")
+
+
+async def _ads_autostop():
+    executor = await _ads_executor()
+    await _run_with_job_lock("ads_autostop", 10 * 60, lambda: _ads_stop_eligible(executor))
+    tokenless_dry_run = executor.graph.dry and not TELEGRAM_BOT_TOKEN
+    if telegram_app or tokenless_dry_run:
+        await _run_with_job_lock(
+            "ads_autostop_reports", 10 * 60, lambda: _ads_deliver_stop_reports(executor, tokenless_dry_run),
+        )
+
+
+async def _ads_stop_eligible(executor):
+    running = {
+        "dry_run": executor.graph.dry,
+        "$or": [
+            {"status": "active"},
+            {"status": "paused", "activated_at": {"$ne": None}},
+        ],
+    }
+    async for row in db.ad_campaigns.find(running, {"ops": 0, "plan": 0}):
+        try:
+            await _ads_autostop_campaign(executor, row)
+        except (meta_ads.AdsError, PyMongoError):
+            logging.exception("Ads auto-stop failed for %s", row["id"])
+
+
+def _ads_stop_reason(state: dict) -> str:
+    days_left = state["days_left"]
+    if days_left is not None and days_left <= 1:
+        return "до події лишився день або менше"
+    if state["spots"] > 0 and state["booked"] * 5 >= state["spots"] * 4:
+        return "заповнено щонайменше 80% місць"
+    return ""
+
+
+async def _ads_autostop_campaign(executor, row: dict):
+    event = await executor.event(row["event_id"])
+    state = _event_fill_state(event)
+    reason = _ads_stop_reason(state)
+    if not reason:
+        return
+
+    booked_at_start = row.get("booked_at_start")
+    if booked_at_start is None:
+        booked_at_start = round(row["fill_at_start"] * state["spots"] / 100)
+    report = {
+        "title": event.get("title") or event["id"], "reason": reason,
+        "added": max(0, state["booked"] - booked_at_start),
+    }
+    await db.ad_campaigns.update_one({"id": row["id"], "status": row["status"]}, {"$set": {"auto_stop": report}})
+    await executor.operate(row["id"], {"op": "stop_campaign", "why": reason}, by="auto", trusted=True)
+
+
+async def _ads_deliver_stop_reports(executor, tokenless_dry_run: bool):
+    pending = {
+        "dry_run": executor.graph.dry, "status": "stopped",
+        "auto_stop.reason": {"$exists": True}, "auto_stop.complete": {"$ne": True},
+    }
+    async for row in db.ad_campaigns.find(pending, {"plan": 0}):
+        try:
+            # Executor журналює успішний POST PAUSED до запису status: stopped.
+            # Якщо ручна зупинка випередила автоматичну, підсумок не надсилаємо.
+            confirmed = any(
+                op["by"] == "auto" and op["op"] == "graph" and op["error"] is None
+                and op["args"]["method"] == "POST" and op["args"]["path"] == row["meta"]["campaign_id"]
+                and op["args"]["body"].get("status") == "PAUSED"
+                for op in row["ops"]
+            )
+            if confirmed:
+                await _ads_deliver_stop_report(executor, row, tokenless_dry_run)
+            else:
+                await db.ad_campaigns.update_one({"id": row["id"]}, {"$unset": {"auto_stop": ""}})
+        except (meta_ads.AdsError, PyMongoError):
+            logging.exception("Ads stop report failed for %s", row["id"])
+
+
+async def _ads_deliver_stop_report(executor, row: dict, tokenless_dry_run: bool):
+    cid, report = row["id"], row["auto_stop"]
+    message = report.get("message")
+    if not message:
+        spent = row["spent_total"]
+        spent_label = "витрачено"
+        try:
+            stats = await executor.stats(row)
+            spent = float(stats.get("maximum", {}).get("spend", spent))
+        except meta_ads.AdsError:
+            spent_label = "за останніми даними витрачено"
+            logging.exception("Ads final statistics unavailable for %s", cid)
+        added = report["added"]
+        cost = f"{spent / added:.2f} ₴" if added else "—"
+        title = _html_escape(report["title"])
+        message = (f"реклама для «{title}» зупинена · {report['reason']}\n"
+                   f"{spent_label} {spent:g} ₴ · додалося броней {added} · ціна броні {cost}")
+        await db.ad_campaigns.update_one({"id": cid}, {"$set": {"auto_stop.message": message}})
+    delivered = await send_telegram("marketer", message)
+    if delivered or tokenless_dry_run:
+        await db.ad_campaigns.update_one(
+            {"id": cid}, {"$set": {"auto_stop.complete": True, "auto_stop.delivered": delivered}},
+        )
+
+
+async def ads_autostop_loop():
+    while True:
+        try:
+            await _ads_autostop()
+        except Exception:
+            logging.exception("Ads auto-stop loop failed")
+        await asyncio.sleep(60)
 
 
 @app.exception_handler(meta_ads.AdsError)
