@@ -41,10 +41,14 @@ class AdsError(ValueError):
 
 
 class GraphRejected(AdsError):
-    def __init__(self, message, status, reason, *, code=None, http_status=400, transient=False):
+    def __init__(self, message, status, reason, *, code=None, subcode=None, http_status=400, transient=False):
         super().__init__(message, status)
         self.reason, self.code, self.http_status = reason, code, http_status
-        self.transient = transient
+        self.subcode, self.transient = subcode, transient
+
+    def is_access_or_temporary(self):
+        return (self.transient or self.http_status >= 500 or self.http_status == 429 or self.status == 401
+                or self.code in (1, 2, 4, 10, 17, 32, 190, 200, 613, 80004))
 
 
 class ReelsRejected(AdsError):
@@ -252,9 +256,7 @@ def reels_creative(plan, graph, url, profile=""):
             r"(?:[0-9]+|dry_[a-z0-9_]+)" if graph.dry else r"[0-9]+", media_id,
         ):
             raise AdsError("Некоректний Reels у плані")
-        # Meta відмовляє source_instagram_media_id на Reels: «завантажте відео
-        # у Facebook». Наявну публікацію вона бере за постійним посиланням.
-        source = {"instagram_permalink_url": media["permalink"]}
+        source = {"source_instagram_media_id": media_id}
     if not url:
         # Meta вимагає link навіть у креативі, що веде в Direct: він показує,
         # чий це профіль. Беремо адресу самого профілю.
@@ -266,8 +268,7 @@ def reels_creative(plan, graph, url, profile=""):
         }}
     else:
         action = {"type": "BOOK_NOW", "value": {"link": url}}
-    # Graph читає source_instagram_media_id на рівні AdCreative для наявної публікації.
-    return {"instagram_user_id": graph.instagram, **source, "call_to_action": action}
+    return {"object_id": graph.page, "instagram_user_id": graph.instagram, **source, "call_to_action": action}
 
 
 def placement_names(names, destination):
@@ -332,7 +333,7 @@ class Graph:
                     raise GraphRejected(
                         f"Meta відхилила запит (HTTP {response.status_code}, код {error.get('code', '—')})",
                         status, reason, code=error.get("code"), http_status=response.status_code,
-                        transient=error.get("is_transient") is True,
+                        subcode=error.get("error_subcode"), transient=error.get("is_transient") is True,
                     )
                 return data
         except (httpx.HTTPError, ValueError) as exc:
@@ -344,6 +345,8 @@ class Graph:
         key = "dry_" + hashlib.sha256(json.dumps([path, args], sort_keys=True).encode()).hexdigest()[:18]
         if path == "me/adaccounts":
             return {"data": [{"id": self.account or "dry_account", "name": "dry-run", "currency": "UAH"}]}
+        if method == "GET" and args.get("fields") == "status":
+            return {"status": {"video_status": "ready"}}
         if args.get("fields") == "username":
             return {"username": "dry_profile"}
         if args.get("fields") == "instagram_business_account":
@@ -371,6 +374,43 @@ class Graph:
         if method == "GET":
             return {"id": self.account or "dry_account", "name": "dry-run", "currency": "UAH"}
         return {"id": "dry_" + uuid.uuid4().hex} if "/" in path else {"success": True}
+
+    async def media_id_for_reel_url(self, call, permalink):
+        shortcode = reel_from_url(permalink)["media_id"]
+        args = {"fields": "id,shortcode", "limit": 100}
+        seen = set()
+        # Після 500 дописів пробуємо постійне посилання, не затримуючи інші кампанії.
+        for _ in range(5):
+            try:
+                page = await call("GET", self.instagram + "/media", args)
+            except GraphRejected as exc:
+                if exc.code in (10, 200) and not exc.transient:
+                    return None  # Залишається шлях за посиланням без доступу до стрічки.
+                raise
+            for item in page.get("data") or []:
+                if item.get("shortcode") == shortcode:
+                    return item["id"]
+            paging = page.get("paging") or {}
+            after = (paging.get("cursors") or {}).get("after")
+            if not paging.get("next") or not after or after in seen:
+                return None
+            seen.add(after)
+            args = {**args, "after": after}
+        return None
+
+    async def video_ready(self, call, video_id):
+        for attempt in range(16):
+            video = await call("GET", video_id, {"fields": "status"})
+            state = (video.get("status") or {}).get("video_status")
+            if state == "ready":
+                return True
+            if state == "error":
+                return False
+            if state != "processing":
+                raise AdsError("Meta не підтвердила готовність рекламного відео", 502)
+            if attempt < 15:
+                await asyncio.sleep(2)
+        raise AdsError("Meta ще обробляє відео. Повторіть створення пізніше", 503)
 
     async def instagram_basic(self):
         if self.dry:
@@ -543,6 +583,11 @@ class Executor:
         except asyncio.TimeoutError:
             await self.record(cid, by, "graph", audit, error="Час очікування відповіді Meta минув")
             raise AdsError("Час очікування відповіді Meta минув", 502) from None
+        except GraphRejected as exc:
+            await self.record(cid, by, "graph", audit, {"error": {
+                "code": exc.code, "error_subcode": exc.subcode, "reason": exc.reason,
+            }}, error=str(exc))
+            raise
         except AdsError as exc:
             await self.record(cid, by, "graph", audit, error=str(exc))
             raise
@@ -658,6 +703,44 @@ class Executor:
             await self.record(cid, "vo", "create", {"run_id": run_id}, {"status": "paused"})
             return await self.get(cid)
 
+    async def prepare_reel_video(self, call, reel):
+        if "instagram_permalink_url" in reel:
+            media_id = await self.graph.media_id_for_reel_url(call, reel["instagram_permalink_url"])
+            if not media_id:
+                return
+            del reel["instagram_permalink_url"]
+            reel["source_instagram_media_id"] = media_id
+
+        path = self.graph.account + "/advideos"
+        body = {"source_instagram_media_id": reel["source_instagram_media_id"]}
+        # Імпорт належить бібліотеці кабінету й переживає видалення кампанії.
+        match = {"args.method": "POST", "args.path": path, "args.body": body, "result.id": {"$exists": True}}
+        previous = await self.rows.find_one(
+            {"dry_run": self.graph.dry, "ops": {"$elemMatch": match}},
+            {"ops": {"$elemMatch": match}}, sort=[("created_at", -1)],
+        )
+        if previous:
+            video_id = previous["ops"][0]["result"]["id"]
+            try:
+                if await self.graph.video_ready(call, video_id):
+                    reel["video_id"] = video_id
+                    return
+            except GraphRejected as exc:
+                if (exc.code, exc.subcode) != (100, 33):
+                    raise
+
+        try:
+            video_id = (await call("POST", path, body)).get("id")
+        except GraphRejected as exc:
+            if exc.is_access_or_temporary() or exc.subcode == 1885183:
+                raise
+            raise ReelsRejected(f"Meta відхилила імпорт публікації. {exc.reason or str(exc)}", exc.status) from exc
+        if not video_id:
+            raise AdsError("Meta не повернула ID рекламного відео", 502)
+        if not await self.graph.video_ready(call, video_id):
+            raise ReelsRejected("Meta не змогла обробити відео для реклами", 502)
+        reel["video_id"] = video_id
+
     async def build(self, row, event, image_bytes):
         cid, plan, graph = row["id"], row["plan"], self.graph
         async def call(method, path, args):
@@ -689,9 +772,7 @@ class Executor:
             raise AdsError("Для взаємодії з Instagram Sensa виберіть одне вікно: 30 або 180 днів")
         image_field = "ad_image_hash_dry" if graph.dry else "ad_image_hash"
         image = None
-        if uses_reels:
-            reels_creative(plan, graph, url, profile)
-        else:
+        if not uses_reels:
             if not plan.get("creative_photo_reason"):
                 image = event.get(image_field) or (event.get("ad_image_hash") if graph.dry else None)
             if not image and not image_bytes:
@@ -699,6 +780,7 @@ class Executor:
             for creative in creatives:
                 creative_data(creative, url, image)
         await graph.identity(call)
+        reel = reels_creative(plan, graph, url, profile) if uses_reels else None
         custom_ids = await graph.custom_audience_ids(call, requested_names.keys())
         unmatched_custom = [name for key, name in requested_names.items() if key not in custom_ids]
         if unmatched_custom:
@@ -761,6 +843,8 @@ class Executor:
             groups.append((prepared, target, cents))
         if not groups:
             raise AdsError("У Meta не знайдено жодної теплої аудиторії з плану: " + ", ".join(unmatched_custom))
+        if reel:
+            await self.prepare_reel_video(call, reel)
         if not uses_reels and not image:
             encoded = base64.b64encode(image_bytes).decode()
             result = await call("POST", graph.account + "/adimages", {"bytes": encoded})
@@ -802,17 +886,19 @@ class Executor:
                 try:
                     result = await call("POST", graph.account + "/ads", {
                         "name": ad_name(plan.get("hook") or title), "adset_id": adset, "status": "PAUSED",
-                        "creative": reels_creative(plan, graph, url, profile),
+                        "creative": reel,
                     })
                 except GraphRejected as exc:
-                    if (exc.transient or exc.http_status >= 500 or exc.http_status == 429
-                            or exc.status == 401 or exc.code in (1, 2, 4, 10, 17, 32, 190, 200, 613, 80004)):
+                    if exc.is_access_or_temporary():
                         raise
                     # Уся спроба на паузі. Повтор можливий лише після підтвердженого видалення.
                     removed = await call("DELETE", campaign["id"], {})
                     if removed.get("success") is not True:
                         raise AdsError("Meta не підтвердила видалення пробної кампанії", 502) from exc
                     await self.rows.update_one({"id": cid}, {"$set": {"creation_started": False, "meta.campaign_id": None}})
+                    if exc.subcode == 1885183:
+                        reason = exc.reason or "Для створення оголошення застосунок Meta має бути в режимі Live"
+                        raise AdsError(reason, exc.status) from exc
                     raise ReelsRejected(
                         f"Meta відхилила публікацію. {exc.reason or str(exc)}", exc.status,
                     ) from exc
