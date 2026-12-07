@@ -688,7 +688,7 @@ class Executor:
         image_field = "ad_image_hash_dry" if graph.dry else "ad_image_hash"
         image = None
         if uses_reels:
-            reels_creative(plan, graph, url)
+            reels_creative(plan, graph, url, profile)
         else:
             if not plan.get("creative_photo_reason"):
                 image = event.get(image_field) or (event.get("ad_image_hash") if graph.dry else None)
