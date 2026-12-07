@@ -3,7 +3,8 @@ import os
 import unittest
 import uuid
 from datetime import datetime, timedelta
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -38,7 +39,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
                       "ad_image_hash_dry": "dry_photo"}
         audience = {"name": "Група", "geo": "Львів + 30 км", "age_min": 18, "age_max": 45,
                     "genders": "all", "interests": ["йога"]}
-        self.plan = {"kind": "start", "objective": "traffic", "daily_budget": 500, "days": 4,
+        self.plan = {"kind": "start", "destination": "link", "objective": "traffic", "daily_budget": 500, "days": 4,
                      "audiences": [audience, dict(audience)], "placements": ["instagram_feed", "reels"],
                      "creatives": [{"format": "пост", "hook": "Зустрінемось?", "primary_text": "Приходь у сад.",
                                     "headline": "Подія", "cta": "забронювати"}]}
@@ -78,11 +79,15 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         await self.db.ad_campaigns.insert_one(row)
         return row["id"]
 
+    async def draft(self, plan):
+        run = {"id": uuid.uuid4().hex, "event_id": self.eid, "status": "draft", "plan": plan}
+        await self.db.task_runs.insert_one(dict(run))
+        return run
+
     async def submit(self, **overrides):
-        rid = uuid.uuid4().hex
-        await self.db.task_runs.insert_one({"id": rid, "event_id": self.eid, "plan": {**self.plan, **overrides}})
-        response = await self.api.post("/api/ads", json={"run_id": rid})
-        row = await self.db.ad_campaigns.find_one({"run_id": rid})
+        run = await self.draft({**self.plan, **overrides})
+        response = await self.api.post("/api/ads", json={"run_id": run["id"]})
+        row = await self.db.ad_campaigns.find_one({"run_id": run["id"]})
         return response, row
 
     async def test_active_reserve_16000_refused(self):
@@ -109,8 +114,12 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(row["meta"]["campaign_id"].startswith("dry_"))
         calls = [x["args"] for x in row["ops"] if x["op"] == "graph" and x["args"]["method"] == "POST"]
         self.assertTrue(all(x["body"]["status"] == "PAUSED" for x in calls))
+        campaign = next(x["body"] for x in calls if x["path"].endswith("/campaigns"))
+        self.assertEqual(campaign["objective"], "OUTCOME_TRAFFIC")
         groups = [x["body"] for x in calls if x["path"].endswith("/adsets")]
         self.assertEqual([g["daily_budget"] for g in groups], [25000, 25000])
+        self.assertTrue(all(g["optimization_goal"] == "LINK_CLICKS" for g in groups))
+        self.assertTrue(all("destination_type" not in g for g in groups))
         ads = [x["body"] for x in calls if x["path"].endswith("/ads")]
         self.assertEqual(len(ads), 2)
         self.assertIn("utm_campaign=" + self.eid, ads[0]["creative"]["object_story_spec"]["link_data"]["link"])
@@ -160,3 +169,149 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.executor.get(cid))["daily_budget"], 550)
         await self.executor.operate(cid, {"op": "pause_campaign"}, trusted=True, by="vo")
         self.assertEqual((await self.executor.get(cid))["status"], "paused")
+
+
+    async def test_default_and_explicit_direct_without_booking_url(self):
+        await self.db.events.update_one({"id": self.eid}, {"$unset": {"booking_url": ""}})
+        plans = [dict(self.plan), {**self.plan, "destination": "direct", "objective": "engagement"}]
+        plans[0].pop("destination")
+        for plan in plans:
+            with self.subTest(destination=plan.get("destination")):
+                run = await self.draft(plan)
+                response = await self.api.post("/api/ads", json={"run_id": run["id"]})
+                self.assertEqual(response.status_code, 200, response.text)
+                row = response.json()
+                self.assertEqual(row["status"], "paused")
+                self.assertEqual(row["destination"], "direct")
+                self.assertTrue(row["dry_run"])
+                calls = [op["args"] for op in row["ops"] if op["op"] == "graph" and op["args"]["method"] == "POST"]
+                self.assertTrue(all(call["body"]["status"] == "PAUSED" for call in calls))
+                campaign = next(call["body"] for call in calls if call["path"].endswith("/campaigns"))
+                self.assertEqual(campaign["objective"], "OUTCOME_ENGAGEMENT")
+                groups = [call["body"] for call in calls if call["path"].endswith("/adsets")]
+                self.assertEqual(len(groups), 2)
+                for group in groups:
+                    self.assertEqual(group["destination_type"], "INSTAGRAM_DIRECT")
+                    self.assertEqual(group["optimization_goal"], "CONVERSATIONS")
+                    self.assertEqual(group["targeting"]["publisher_platforms"], ["instagram"])
+                ads = [call["body"] for call in calls if call["path"].endswith("/ads")]
+                self.assertEqual(len(ads), 2)
+                for ad in ads:
+                    data = ad["creative"]["object_story_spec"]["link_data"]
+                    self.assertEqual(data["image_hash"], "dry_photo")
+                    self.assertNotIn("link", data)
+                    self.assertEqual(data["call_to_action"], {
+                        "type": "INSTAGRAM_MESSAGE", "value": {"app_destination": "INSTAGRAM_DIRECT"},
+                    })
+
+    async def test_link_requires_booking_url_and_unknown_destination_never_calls_graph(self):
+        await self.db.events.update_one({"id": self.eid}, {"$unset": {"booking_url": ""}})
+        with patch.object(meta_ads.Graph, "request", side_effect=AssertionError("Неочікуваний виклик Meta")):
+            response, row = await self.submit()
+            self.assertEqual(response.status_code, 422, response.text)
+            self.assertIn("booking_url", response.json()["detail"])
+            self.assertEqual(row["status"], "failed")
+            for value in ("whatsapp", "", None, []):
+                with self.subTest(destination=value):
+                    response, row = await self.submit(destination=value)
+                    self.assertEqual(response.status_code, 422, response.text)
+                    self.assertIn("Невідомий destination", response.json()["detail"])
+                    self.assertIsNone(row)
+
+    async def test_direct_optimization_refusal_explains_and_never_falls_back(self):
+        original = meta_ads.Graph.simulate
+        rejection = "Оптимізація CONVERSATIONS недоступна для цього кабінету"
+
+        def simulate(graph, method, path, args):
+            if path.endswith("/adsets"):
+                self.assertEqual(args["optimization_goal"], "CONVERSATIONS")
+                self.assertEqual(args["destination_type"], "INSTAGRAM_DIRECT")
+                raise meta_ads.GraphRejected("Meta відхилила запит", 502, rejection)
+            return original(graph, method, path, args)
+
+        with patch.object(meta_ads.Graph, "simulate", simulate):
+            response, row = await self.submit(destination="direct")
+        self.assertEqual(response.status_code, 502)
+        self.assertIn(rejection, response.json()["detail"])
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["meta"]["adset_ids"], [])
+        calls = [op["args"] for op in row["ops"] if op["op"] == "graph" and op["args"]["method"] == "POST"]
+        self.assertEqual([call["path"].rsplit("/", 1)[-1] for call in calls], ["campaigns", "adsets"])
+        self.assertTrue(all(call["body"]["status"] == "PAUSED" for call in calls))
+
+    async def test_telegram_requests_photo_for_both_routes_and_booking_url_only_for_link(self):
+        await self.db.events.update_one({"id": self.eid}, {"$unset": {"booking_url": "", "ad_image_hash_dry": ""}})
+        prompt = SimpleNamespace(chat_id=42, message_id=10)
+        message = SimpleNamespace(reply_text=AsyncMock(return_value=prompt))
+        image = SimpleNamespace(download_as_bytearray=AsyncMock(return_value=bytearray(b"qa image")))
+        context = SimpleNamespace(bot=SimpleNamespace(get_file=AsyncMock(return_value=image)))
+        photo_reply = SimpleNamespace(
+            chat_id=42, reply_to_message=prompt, photo=[SimpleNamespace(file_id="qa-file")],
+            reply_text=message.reply_text,
+        )
+        for destination in ("direct", "link"):
+            with self.subTest(destination=destination):
+                await self.db.events.update_one({"id": self.eid}, {"$unset": {"ad_image_hash_dry": ""}})
+                run = await self.draft({**self.plan, "destination": destination})
+                await self.server._telegram_ad_prepare(message, context, run, self.executor)
+                self.assertIn("надішли фото", message.reply_text.await_args.args[0])
+                with patch.object(self.server, "_telegram_is_marketer", AsyncMock(return_value=True)):
+                    self.assertTrue(await self.server._telegram_ads_reply(SimpleNamespace(message=photo_reply), context))
+                    text = message.reply_text.await_args.args[0]
+                    if destination == "direct":
+                        self.assertIn("кампанія на паузі", text)
+                        self.assertIn("кнопка: написати", text)
+                        self.assertNotIn("facebook_reels", text)
+                        self.assertNotIn("надішли посилання", text)
+                        self.assertNotIn("booking_url", await self.db.events.find_one({"id": self.eid}))
+                    else:
+                        self.assertIn("надішли посилання", text)
+                        link_reply = SimpleNamespace(
+                            chat_id=42, reply_to_message=prompt, text="https://example.org/book",
+                            reply_text=message.reply_text,
+                        )
+                        self.assertTrue(await self.server._telegram_ads_reply(SimpleNamespace(message=link_reply), context))
+                        self.assertIn("кампанія на паузі", message.reply_text.await_args.args[0])
+                row = await self.db.ad_campaigns.find_one({"run_id": run["id"]})
+                self.assertEqual(row["status"], "paused")
+        self.assertEqual(context.bot.get_file.await_count, 2)
+
+    async def test_direct_new_ad_reuses_destination_without_booking_url(self):
+        await self.db.events.update_one({"id": self.eid}, {"$unset": {"booking_url": ""}})
+        response, row = await self.submit(destination="direct")
+        self.assertEqual(response.status_code, 200, response.text)
+        result = await self.executor.operate(row["id"], {
+            "op": "new_ad", "adset_id": row["meta"]["adset_ids"][0], "creative": self.plan["creatives"][0],
+        }, trusted=True)
+        self.assertEqual(result["op"], "new_ad")
+        updated = await self.executor.get(row["id"])
+        self.assertEqual(len(updated["meta"]["ad_ids"]), 3)
+
+    async def test_stop_report_uses_route_insights_and_preserves_bookings(self):
+        action_type = meta_ads.CONVERSATION_STARTED
+        for destination, fields, insights, expected in (
+            ("direct", "actions,cost_per_action_type", {
+                "actions": [{"action_type": "link_click", "value": "30"}, {"action_type": action_type, "value": "3"}],
+                "cost_per_action_type": [{"action_type": action_type, "value": "5.10"}],
+            }, "розпочаті розмови 3 · ціна розмови 5.10 ₴"),
+            ("link", "inline_link_clicks,cost_per_inline_link_click", {
+                "inline_link_clicks": "5", "cost_per_inline_link_click": "3.06", "clicks": "12",
+            }, "кліки за посиланням 5 · ціна кліку 3.06 ₴"),
+        ):
+            with self.subTest(destination=destination):
+                response, row = await self.submit(destination=destination)
+                self.assertEqual(response.status_code, 200, response.text)
+                report = {"title": self.event["title"], "reason": "тестова автозупинка", "added": 2}
+                await self.db.ad_campaigns.update_one({"id": row["id"]}, {"$set": {"auto_stop": report}})
+                report_row = await self.executor.get(row["id"])
+                if destination == "link":
+                    report_row.pop("destination")
+                request = AsyncMock(return_value={"data": [{**insights, "spend": "15.30"}]})
+                deliver = AsyncMock(return_value=False)
+                with patch.object(self.executor.graph, "request", request), patch.object(self.server, "send_telegram", deliver):
+                    await self.server._ads_deliver_stop_report(self.executor, report_row, tokenless_dry_run=True)
+                self.assertEqual(request.await_count, 2)
+                self.assertTrue(all(fields in call.args[2]["fields"] for call in request.await_args_list))
+                saved = (await self.executor.get(row["id"]))["auto_stop"]
+                self.assertIn(expected, saved["message"])
+                self.assertIn("додалося броней 2", saved["message"])

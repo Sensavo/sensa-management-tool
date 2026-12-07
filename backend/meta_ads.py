@@ -21,8 +21,7 @@ from pymongo.errors import DuplicateKeyError
 
 KYIV = ZoneInfo("Europe/Kyiv")
 DAY = timedelta(days=1)
-OBJECTIVES = {"traffic": "OUTCOME_TRAFFIC", "conversions": "OUTCOME_TRAFFIC",
-              "engagement": "OUTCOME_ENGAGEMENT"}
+CONVERSATION_STARTED = "onsite_conversion.messaging_conversation_started_7d"
 PLACEMENTS = {"instagram_stories": ("instagram", "story"), "instagram_feed": ("instagram", "stream"),
               "facebook_feed": ("facebook", "feed"), "instagram_reels": ("instagram", "reels"),
               "facebook_reels": ("facebook", "facebook_reels")}
@@ -33,6 +32,12 @@ class AdsError(ValueError):
     def __init__(self, message, status=422):
         super().__init__(message)
         self.status = status
+
+
+class GraphRejected(AdsError):
+    def __init__(self, message, status, reason):
+        super().__init__(message, status)
+        self.reason = reason
 
 
 class BudgetExceeded(AdsError):
@@ -136,6 +141,18 @@ def split_budget(daily, groups):
     return [cents + int(i < remainder) for i in range(groups)]
 
 
+def plan_destination(plan):
+    destination = plan.get("destination", "direct")
+    if destination not in ("direct", "link"):
+        raise AdsError("Невідомий destination у плані. Дозволено direct або link")
+    return destination
+
+
+def campaign_destination(row):
+    # Кампанії, створені до появи destination, вели на сторінку запису.
+    return row.get("destination", "link")
+
+
 def landing_url(event):
     url = urlsplit(event.get("booking_url") or "")
     if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password:
@@ -146,33 +163,49 @@ def landing_url(event):
     return urlunsplit(url._replace(query=urlencode(pairs)))
 
 
-def link_data(creative, url, image):
+def creative_data(creative, url, image):
     if not isinstance(creative, dict):
         raise AdsError("Некоректний креатив")
     hook, body, title = (creative.get(k) for k in ("hook", "primary_text", "headline"))
     if not all(isinstance(v, str) and v.strip() for v in (hook, body, title)):
         raise AdsError("У креативі потрібні hook, primary_text і headline")
     message = hook + "\n\n" + body
-    if len(title) > 40 or len(message) > 2200 or creative.get("cta") not in CTA:
-        raise AdsError("Перевірте довжину тексту, заголовок до 40 символів і CTA")
-    return {"link": url, "image_hash": image, "message": message, "name": title,
-            "call_to_action": {"type": CTA[creative["cta"]], "value": {"link": url}}}
+    if len(title) > 40 or len(message) > 2200:
+        raise AdsError("Перевірте довжину тексту й заголовок до 40 символів")
+    data = {"image_hash": image, "message": message, "name": title}
+    if url is None:
+        return {**data, "call_to_action": {
+            "type": "INSTAGRAM_MESSAGE", "value": {"app_destination": "INSTAGRAM_DIRECT"},
+        }}
+    if creative.get("cta") not in CTA:
+        raise AdsError("Для посилання потрібна кнопка «забронювати» або «дізнатися більше»")
+    return {**data, "link": url, "call_to_action": {"type": CTA[creative["cta"]], "value": {"link": url}}}
 
 
-def placements(names):
-    result = {"publisher_platforms": []}
+def placement_names(names, destination):
     if not isinstance(names, list) or not names:
         raise AdsError("Не вказано місця показу")
+    selected = []
     for name in names:
         if not isinstance(name, str):
             raise AdsError("Некоректне місце показу")
-        for key in (("instagram_reels", "facebook_reels") if name == "reels" else (name,)):
+        for key in ("instagram_reels", "facebook_reels") if name == "reels" else (name,):
             if key not in PLACEMENTS:
                 raise AdsError(f"Невідоме місце показу: {key}")
-            platform, position = PLACEMENTS[key]
-            for field, value in (("publisher_platforms", platform), (platform + "_positions", position)):
-                if value not in result.setdefault(field, []):
-                    result[field].append(value)
+            if key not in selected and (destination == "link" or PLACEMENTS[key][0] == "instagram"):
+                selected.append(key)
+    if not selected:
+        raise AdsError("Для Instagram Direct потрібне місце показу в Instagram")
+    return selected
+
+
+def placements(names, destination):
+    result = {"publisher_platforms": []}
+    for name in placement_names(names, destination):
+        platform, position = PLACEMENTS[name]
+        if platform not in result["publisher_platforms"]:
+            result["publisher_platforms"].append(platform)
+        result.setdefault(platform + "_positions", []).append(position)
     return result
 
 
@@ -202,7 +235,15 @@ class Graph:
                 if not isinstance(data, dict) or response.is_error or "error" in data:
                     error = data.get("error", {}) if isinstance(data, dict) else {}
                     status = 401 if error.get("code") == 190 or response.status_code == 401 else 502
-                    raise AdsError(f"Meta відхилила запит (HTTP {response.status_code}, код {error.get('code', '—')})", status)
+                    reason = error.get("error_user_msg") or error.get("message") or ""
+                    if not isinstance(reason, str):
+                        reason = ""
+                    # Відповідь Meta може повторити параметри запиту, зокрема токен.
+                    reason = reason.replace(self.token, "[приховано]")[:500]
+                    raise GraphRejected(
+                        f"Meta відхилила запит (HTTP {response.status_code}, код {error.get('code', '—')})",
+                        status, reason,
+                    )
                 return data
         except (httpx.HTTPError, ValueError) as exc:
             if isinstance(exc, AdsError):
@@ -325,9 +366,11 @@ class Executor:
         path = row["meta"]["campaign_id"] + "/insights"
         stats = {}
         month = self.clock().astimezone(KYIV).strftime("%Y-%m")
+        route_fields = ("actions,cost_per_action_type" if campaign_destination(row) == "direct"
+                        else "inline_link_clicks,cost_per_inline_link_click")
         for preset in ("maximum", "this_month"):
             data = await self.call(row["id"], "auto", "GET", path,
-                                   {"fields": "spend,clicks,cpc,impressions", "date_preset": preset})
+                                   {"fields": "spend,clicks,cpc,impressions," + route_fields, "date_preset": preset})
             stats[preset] = next(iter(data["data"]), {})
         if not self.graph.dry:
             await self.rows.update_one({"id": row["id"]}, {"$set": {
@@ -371,6 +414,8 @@ class Executor:
             run = await self.db.task_runs.find_one({"id": run_id}, {"_id": 0})
             if not run or not isinstance(run.get("plan"), dict):
                 raise AdsError("У task_runs не знайдено план", 404)
+            plan = run["plan"]
+            destination = plan_destination(plan)
             event = await self.event(run["event_id"])
             existing = await self.rows.find_one({"run_id": run_id, "dry_run": self.graph.dry,
                                                  "status": {"$ne": "failed"}}, {"_id": 0})
@@ -378,7 +423,6 @@ class Executor:
                 return existing
             if await self.rows.find_one({"run_id": run_id, "dry_run": self.graph.dry, "creation_started": True}):
                 raise AdsError("Створення вже починалося. Звірте ідентифікатори й останню операцію в журналі", 409)
-            plan = run["plan"]
             if plan.get("kind", "start") != "start":
                 raise AdsError("Нову кампанію можна створити лише з плану запуску")
             instant = self.clock()
@@ -387,7 +431,7 @@ class Executor:
                    "dry_run": self.graph.dry, "daily_budget": 0, "ends_at": None, "spent_total": 0,
                    "spent_by_month": {}, "meta": {"campaign_id": None, "adset_ids": [], "ad_ids": [],
                                                   "image_hash": None},
-                   "plan": plan, "ops": [], "pending_ops": [], "unmatched_interests": [],
+                   "plan": plan, "destination": destination, "ops": [], "pending_ops": [], "unmatched_interests": [],
                    "fill_at_start": self.fill_state(event)["fill_percent"], "created_at": instant.isoformat(),
                    "updated_at": instant.isoformat()}
             await self.rows.insert_one(dict(row))
@@ -413,11 +457,11 @@ class Executor:
         audiences, creatives = plan.get("audiences"), plan.get("creatives")
         if not isinstance(audiences, list) or not audiences or not isinstance(creatives, list) or not creatives:
             raise AdsError("План має містити аудиторії й креативи")
-        url = landing_url(event)
-        objective = OBJECTIVES.get(plan.get("objective"))
-        if not objective:
-            raise AdsError("Невідома ціль кампанії")
-        positions = placements(plan.get("placements"))
+        destination = campaign_destination(row)
+        direct = destination == "direct"
+        url = None if direct else landing_url(event)
+        objective = "OUTCOME_ENGAGEMENT" if direct else "OUTCOME_TRAFFIC"
+        positions = placements(plan.get("placements"), destination)
         amounts = split_budget(row["daily_budget"], len(audiences))
         city = self.settings.targeting_city
         radii = [geo_radius(a.get("geo"), city) for a in audiences]
@@ -428,7 +472,7 @@ class Executor:
         if not image and not image_bytes:
             raise AdsError("Потрібне фото події")
         for c in creatives:
-            link_data(c, url, image)
+            creative_data(c, url, image)
         await graph.identity(call)
         cities = (await call("GET", "search", {"type": "adgeolocation", "location_types": ["city"],
                                                "q": city, "locale": "uk_UA"}))["data"]
@@ -478,16 +522,27 @@ class Executor:
         for a, target, cents in zip(audiences, targets, amounts):
             args = {"name": a["name"], "campaign_id": campaign["id"], "daily_budget": cents,
                     "end_time": row["ends_at"], "billing_event": "IMPRESSIONS", "bid_strategy": "LOWEST_COST_WITHOUT_CAP",
-                    "optimization_goal": "POST_ENGAGEMENT" if objective == "OUTCOME_ENGAGEMENT" else "LINK_CLICKS",
+                    "optimization_goal": "CONVERSATIONS" if direct else "LINK_CLICKS",
                     "targeting": target, "status": "PAUSED"}
-            adset = (await call("POST", graph.account + "/adsets", args))["id"]
+            if direct:
+                args.update(destination_type="INSTAGRAM_DIRECT", promoted_object={"page_id": graph.page})
+            try:
+                adset = (await call("POST", graph.account + "/adsets", args))["id"]
+            except GraphRejected as exc:
+                if not direct:
+                    raise
+                reason = exc.reason or str(exc)
+                raise AdsError(
+                    f"Meta відхилила групу Instagram Direct з оптимізацією на розпочаті розмови. {reason}",
+                    exc.status,
+                ) from exc
             await self.rows.update_one({"id": cid}, {"$push": {"meta.adset_ids": adset}})
             for creative in creatives:
                 await self.add_ad(row, adset, creative, url, image, "vo", "PAUSED")
 
     async def add_ad(self, row, group, creative, url, image, by, status):
-        link = link_data(creative, url, image)
-        story = {"page_id": self.graph.page, "instagram_user_id": self.graph.instagram, "link_data": link}
+        data = creative_data(creative, url, image)
+        story = {"page_id": self.graph.page, "instagram_user_id": self.graph.instagram, "link_data": data}
         result = await self.call(row["id"], by, "POST", self.graph.account + "/ads",
                                  {"name": creative["headline"], "adset_id": group, "status": status,
                                   "creative": {"object_story_spec": story}})
@@ -542,7 +597,8 @@ class Executor:
         if op == "new_ad":
             if operation.get("adset_id") not in meta["adset_ids"]:
                 raise AdsError("Група не належить кампанії")
-            link_data(operation.get("creative"), landing_url(event), meta["image_hash"])
+            url = landing_url(event) if campaign_destination(row) == "link" else None
+            creative_data(operation.get("creative"), url, meta["image_hash"])
         state = self.fill_state(event)
         safe_stop = state["fill_percent"] >= 80 or state["days_left"] == 1
         if not trusted and (increasing or op == "new_ad" or (op == "stop_campaign" and not safe_stop)):
@@ -591,7 +647,7 @@ class Executor:
             await self.rows.update_one({"id": cid}, {"$set": update, "$unset": {"budget_pending": ""}})
         elif op == "new_ad":
             await self.graph.identity(call)
-            await self.add_ad(row, operation["adset_id"], operation["creative"], landing_url(event),
+            await self.add_ad(row, operation["adset_id"], operation["creative"], url,
                               meta["image_hash"], by, "ACTIVE" if row.get("activated_at") else "PAUSED")
         if op in ("pause_ad", "pause_adset") and not trusted:
             message = f"реклама для «{html.escape(event.get('title') or event['id'])}»: {op}. " + html.escape(str(operation.get("why", "")))

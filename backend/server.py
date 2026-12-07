@@ -4076,7 +4076,8 @@ TARGETING_TASK_KINDS = {
 }
 
 CAMPAIGN_PLAN_SCHEMA = """{
-  "objective": "traffic | conversions | engagement — ціль кампанії",
+  "destination": "direct | link — маршрут заявки, за замовчуванням direct",
+  "objective": "engagement для direct | traffic для link",
   "daily_budget": число у гривнях на день,
   "days": скільки днів крутити,
   "audiences": [
@@ -4088,7 +4089,7 @@ CAMPAIGN_PLAN_SCHEMA = """{
   "creatives": [
     {"format": "сторіс | пост | рілс", "hook": "перший рядок, що зупиняє",
      "primary_text": "основний текст оголошення", "headline": "заголовок до 40 символів",
-     "cta": "забронювати | дізнатися більше"}
+     "cta": "написати для direct | забронювати або дізнатися більше для link"}
   ],
   "kpi": {"target_bookings": число місць, які треба добрати, "max_cpa": гранична ціна за бронь у гривнях},
   "rationale": "два-три речення: чому такий бюджет і така структура"
@@ -4140,6 +4141,11 @@ async def _generate_campaign_plan(event: dict, kind: str, feedback: str = "") ->
 — денний бюджет від {budget_min} до {budget_max} ₴, не виходь за ці межі
 — реклама не має крутитися довше, ніж лишилось днів до події
 — сукупні витрати не мають перевищувати 20% від виручки, яку ще можна добрати
+— за замовчуванням destination: "direct" і objective: "engagement". Веди в Instagram Direct.
+  Використовуй тільки місця показу в Instagram, закликай написати, став CTA "написати" й не вставляй посилань.
+  Для звіту за цим маршрутом використовують розпочаті розмови й ціну розмови.
+— лише якщо в завданні явно обрано сторінку запису, став destination: "link", objective: "traffic"
+  і CTA "забронювати" або "дізнатися більше". Для звіту використовують кліки й ціну кліку.
 — аудиторії лише ті, які справді можна зібрати в Meta: гео, вік, стать, інтереси
 — тексти оголошень—за голосом sensa, у тих самих правилах, що й решта текстів
 
@@ -4222,13 +4228,18 @@ def _render_campaign_plan(plan: dict) -> str:
         "stop": "план згортання таргетингу",
     }.get(plan.get("kind"), "план таргетингу")
 
+    destination = plan.get("destination", "direct")
+    route_label = {
+        "direct": "Instagram Direct · розпочаті розмови",
+        "link": "сторінка запису · кліки",
+    }.get(destination, "невідомий маршрут") if isinstance(destination, str) else "невідомий маршрут"
     lines = [
         head,
         f"заповнено {state.get('fill_percent', 0)}%, вільних місць {state.get('left', 0)}, "
         f"недобрано {int(state.get('revenue_left') or 0)} ₴",
         "",
         f"бюджет: {plan.get('daily_budget')} ₴ на день × {plan.get('days')} дн = {plan.get('total_budget')} ₴",
-        f"ціль: {plan.get('objective') or '—'}",
+        f"маршрут заявки · {route_label}",
     ]
     kpi = plan.get("kpi") or {}
     if kpi:
@@ -4248,14 +4259,19 @@ def _render_campaign_plan(plan: dict) -> str:
 
     placements = plan.get("placements") or []
     if placements:
-        lines += ["", f"плейсменти: {', '.join(placements)}"]
+        try:
+            displayed = meta_ads.placement_names(placements, destination)
+            lines += ["", f"плейсменти: {', '.join(displayed)}"]
+        except meta_ads.AdsError as exc:
+            lines += ["", str(exc)]
 
     for creative in (plan.get("creatives") or []):
+        cta = "написати" if destination == "direct" else creative.get("cta") or ""
         lines += [
             "",
             f"креатив ({creative.get('format') or '—'}): {creative.get('hook') or ''}",
             f"  {creative.get('primary_text') or ''}",
-            f"  заголовок: {creative.get('headline') or ''} · кнопка: {creative.get('cta') or ''}",
+            f"  заголовок: {creative.get('headline') or ''} · кнопка: {cta}",
         ]
 
     if plan.get("rationale"):
@@ -9696,6 +9712,7 @@ async def _ask_for_ad_input(message, run_id: str, kind: str, text: str):
 
 
 async def _telegram_ad_prepare(message, context, run: dict, executor):
+    destination = meta_ads.plan_destination(run["plan"])
     event = await executor.event(run["event_id"])
     file_id = run.get("ads_photo_file_id")
     has_image = event.get("ad_image_hash") or (executor.graph.dry and event.get("ad_image_hash_dry"))
@@ -9703,11 +9720,12 @@ async def _telegram_ad_prepare(message, context, run: dict, executor):
     if not has_image and not file_id:
         await _ask_for_ad_input(message, run["id"], "photo", f"надішли фото для «{title}» у відповідь на це повідомлення")
         return
-    try:
-        meta_ads.landing_url(event)
-    except ValueError:
-        await _ask_for_ad_input(message, run["id"], "url", f"надішли посилання на запис для «{title}» у відповідь на це повідомлення")
-        return
+    if destination == "link":
+        try:
+            meta_ads.landing_url(event)
+        except ValueError:
+            await _ask_for_ad_input(message, run["id"], "url", f"надішли посилання на запис для «{title}» у відповідь на це повідомлення")
+            return
 
     image_bytes = None
     if not has_image and file_id:
@@ -9730,7 +9748,8 @@ async def _telegram_ad_summary(message, row: dict, title: str):
         await message.reply_text("кампанія вже пройшла погодження. відкрий «реклама»")
         return
     plan = row["plan"]
-    rendered = _render_campaign_plan({**plan, "total_budget": row["daily_budget"] * plan["days"]})
+    rendered = _render_campaign_plan({**plan, "destination": meta_ads.campaign_destination(row),
+                                      "total_budget": row["daily_budget"] * plan["days"]})
     mode = " · dry-run" if row["dry_run"] else ""
     status = "запуск ще не підтверджено" if row.get("activation_pending") else "кампанія на паузі"
     summary = f"«{title}» · {status}{mode}\n\n{rendered}"
@@ -9808,7 +9827,7 @@ async def _telegram_ads_reply(update, context) -> bool:
             file_id = message.photo[-1].file_id
             await db.task_runs.update_one({"id": run["id"]}, {"$set": {"ads_photo_file_id": file_id}})
             run["ads_photo_file_id"] = file_id
-        else:
+        elif meta_ads.plan_destination(run["plan"]) == "link":
             url = (message.text or "").strip()
             try:
                 if any(char.isspace() for char in url):
@@ -9989,23 +10008,45 @@ async def _ads_deliver_stop_report(executor, row: dict, tokenless_dry_run: bool)
     if not message:
         spent = row["spent_total"]
         spent_label = "витрачено"
+        insights = {}
         try:
             stats = await executor.stats(row)
-            spent = float(stats.get("maximum", {}).get("spend", spent))
+            insights = stats.get("maximum", {})
+            spent = float(insights.get("spend", spent))
         except meta_ads.AdsError:
             spent_label = "за останніми даними витрачено"
             logging.exception("Ads final statistics unavailable for %s", cid)
         added = report["added"]
         cost = f"{spent / added:.2f} ₴" if added else "—"
+        route_metrics = _ads_route_metrics(meta_ads.campaign_destination(row), insights)
         title = _html_escape(report["title"])
         message = (f"реклама для «{title}» зупинена · {report['reason']}\n"
-                   f"{spent_label} {spent:g} ₴ · додалося броней {added} · ціна броні {cost}")
+                   f"{spent_label} {spent:g} ₴ · додалося броней {added} · ціна броні {cost}\n"
+                   f"{route_metrics}")
         await db.ad_campaigns.update_one({"id": cid}, {"$set": {"auto_stop.message": message}})
     delivered = await send_telegram("marketer", message)
     if delivered or tokenless_dry_run:
         await db.ad_campaigns.update_one(
             {"id": cid}, {"$set": {"auto_stop.complete": True, "auto_stop.delivered": delivered}},
         )
+
+
+def _ads_route_metrics(destination: str, insights: dict) -> str:
+    if destination == "direct":
+        def conversation_value(field):
+            return next((item.get("value") for item in insights.get(field, [])
+                         if item.get("action_type") == meta_ads.CONVERSATION_STARTED), None)
+
+        count = conversation_value("actions")
+        cost = conversation_value("cost_per_action_type")
+        count_label, cost_label = "розпочаті розмови", "ціна розмови"
+    else:
+        count = insights.get("inline_link_clicks")
+        cost = insights.get("cost_per_inline_link_click")
+        count_label, cost_label = "кліки за посиланням", "ціна кліку"
+    count_text = count if count is not None else ("0" if insights else "—")
+    cost_text = f"{float(cost):.2f} ₴" if cost is not None else "—"
+    return f"{count_label} {count_text} · {cost_label} {cost_text}"
 
 
 async def ads_autostop_loop():
