@@ -252,9 +252,7 @@ def reels_creative(plan, graph, url, profile=""):
             r"(?:[0-9]+|dry_[a-z0-9_]+)" if graph.dry else r"[0-9]+", media_id,
         ):
             raise AdsError("Некоректний Reels у плані")
-        # Meta відмовляє source_instagram_media_id на Reels: «завантажте відео
-        # у Facebook». Наявну публікацію вона бере за постійним посиланням.
-        source = {"instagram_permalink_url": media["permalink"]}
+        source = {"source_instagram_media_id": media_id}
     if not url:
         # Meta вимагає link навіть у креативі, що веде в Direct: він показує,
         # чий це профіль. Беремо адресу самого профілю.
@@ -266,8 +264,10 @@ def reels_creative(plan, graph, url, profile=""):
         }}
     else:
         action = {"type": "BOOK_NOW", "value": {"link": url}}
-    # Graph читає source_instagram_media_id на рівні AdCreative для наявної публікації.
-    return {"instagram_user_id": graph.instagram, **source, "call_to_action": action}
+    # Meta просить і object_story_spec: без сторінки та профілю в ньому вона
+    # відповідає, що в рекламі не заповнені поля.
+    return {"instagram_user_id": graph.instagram, **source, "call_to_action": action,
+            "object_story_spec": {"page_id": graph.page, "instagram_user_id": graph.instagram}}
 
 
 def placement_names(names, destination):
