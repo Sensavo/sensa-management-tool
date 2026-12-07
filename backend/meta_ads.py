@@ -252,7 +252,9 @@ def reels_creative(plan, graph, url, profile=""):
             r"(?:[0-9]+|dry_[a-z0-9_]+)" if graph.dry else r"[0-9]+", media_id,
         ):
             raise AdsError("Некоректний Reels у плані")
-        source = {"source_instagram_media_id": media_id}
+        # Meta відмовляє source_instagram_media_id на Reels: «завантажте відео
+        # у Facebook». Наявну публікацію вона бере за постійним посиланням.
+        source = {"instagram_permalink_url": media["permalink"]}
     if not url:
         # Meta вимагає link навіть у креативі, що веде в Direct: він показує,
         # чий це профіль. Беремо адресу самого профілю.
