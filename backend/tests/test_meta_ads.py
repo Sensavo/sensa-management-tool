@@ -349,6 +349,274 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call["path"].rsplit("/", 1)[-1] for call in calls], ["campaigns", "adsets"])
         self.assertTrue(all(call["body"]["status"] == "PAUSED" for call in calls))
 
+    async def reels_draft(self, choice="dry_reel_1"):
+        payload = {**self.plan, "destination": "direct", "hook": "Практика у саду",
+                   "creative_media": {"media_id": choice, "permalink": "https://untrusted.example/",
+                                      "why": "У дописі показана практика майбутньої події."},
+                   "photo_creatives": self.plan["creatives"]}
+        payload.pop("creatives")
+        async def respond(system, prompt, **kwargs):
+            plan = payload if '"creative_media"' in prompt else self.plan
+            return json.dumps(plan, ensure_ascii=False)
+        llm = AsyncMock(side_effect=respond)
+        task_id = "mktg_start_targeting"
+        with patch.object(self.server, "_llm_text", llm), patch.object(
+            self.server, "_event_brief", AsyncMock(return_value="Подія · практика уваги"),
+        ):
+            run = await self.server._create_task_run(self.event, "marketing", task_id, {"id": task_id})
+        self.assertTrue(llm.await_args.kwargs["claude_only"])
+        return run
+
+    def reels_chat(self):
+        sends = []
+
+        async def send(text, reply_markup=None):
+            message = SimpleNamespace(chat_id=42, message_id=len(sends) + 1, reply_text=send)
+            sends.append((message, text, reply_markup))
+            return message
+
+        get_photo = AsyncMock(return_value=SimpleNamespace(
+            download_as_bytearray=AsyncMock(return_value=bytearray(b"qa photo")),
+        ))
+        context = SimpleNamespace(bot=SimpleNamespace(get_file=get_photo))
+        chat = SimpleNamespace(id=42, type="private")
+        user = SimpleNamespace(id=42)
+        find_user = patch.object(self.server, "_find_user_by_chat", AsyncMock(return_value={"user_id": "marketer"}))
+        find_user.start()
+        self.addCleanup(find_user.stop)
+
+        async def click(label, sent=None):
+            message, _, markup = sends[-1] if sent is None else sent
+            button = next(button for row in markup.inline_keyboard for button in row if button.text == label)
+            query = SimpleNamespace(data=button.callback_data, message=message, answer=AsyncMock())
+            await self.server.telegram_task_run_callback(
+                SimpleNamespace(callback_query=query, effective_chat=chat, effective_user=user), context,
+            )
+
+        async def say(text=None, *, reply=None, photo=None, change=None):
+            message = SimpleNamespace(chat_id=42, text=text, photo=photo, reply_to_message=reply, reply_text=send)
+            llm = AsyncMock(return_value=json.dumps(change or {}))
+            with patch.object(self.server, "_llm_text", llm):
+                await self.server.telegram_text_command(
+                    SimpleNamespace(message=message, effective_chat=chat, effective_user=user), context,
+                )
+            return llm
+
+        return SimpleNamespace(sends=sends, send=send, click=click, say=say, get_photo=get_photo)
+
+    async def notify_reels_draft(self, run, chat):
+        async def deliver(user, text, markup):
+            self.assertEqual(user, "marketer")
+            return await chat.send(text, markup)
+        delivery = AsyncMock(side_effect=deliver)
+        with patch.object(self.server, "telegram_app", object()), patch.object(
+            self.server, "_send_telegram_message", delivery,
+        ):
+            await self.server._notify_task_run(run, self.event, {"name": "запуск таргетингу"})
+        self.assertEqual(delivery.await_count, 1)
+
+    async def test_reels_draft_buttons_and_claude_text_share_validated_changes(self):
+        await self.db.events.update_one({"id": self.eid}, {"$unset": {"booking_url": "", "ad_image_hash_dry": ""}})
+        chat = self.reels_chat()
+        run = await self.reels_draft()
+        media = run["plan"]["creative_media"]
+        self.assertEqual(media, {"media_id": "dry_reel_1", "permalink": "https://www.instagram.com/reel/dry_run_1/",
+                                 "why": "У дописі показана практика майбутньої події."})
+        self.assertNotIn("creatives", run["plan"])
+        self.assertNotIn("photo_creatives", run["plan"])
+        await self.notify_reels_draft(run, chat)
+        original = chat.sends[-1]
+
+        def assert_plan(value):
+            _, text, markup = chat.sends[-1]
+            self.assertIn(value, text)
+            self.assertEqual([button.text for button in markup.inline_keyboard[0]],
+                             ["все підтвердити", "щось змінити"])
+
+        assert_plan(media["permalink"])
+        self.assertIn(media["why"], original[1])
+        await chat.click("щось змінити")
+        self.assertEqual([button.text for button in chat.sends[-1][2].inline_keyboard[0]],
+                         ["денний бюджет", "скільки днів", "інший Reels"])
+        await chat.click("денний бюджет")
+        llm = await chat.say("450", reply=chat.sends[-1][0], change={"kind": "daily_budget", "value": 450})
+        self.assertEqual(json.loads(llm.await_args.args[1])["requested_field"], "daily_budget")
+        assert_plan("450")
+        await chat.say("постав 400 на день", change={"kind": "daily_budget", "value": 400})
+        assert_plan("400")
+        with patch.object(self.server, "_telegram_finance_text", AsyncMock(return_value=True)) as finance:
+            llm = await chat.say("заплатив 900 за оренду")
+            finance.assert_awaited_once()
+            llm.assert_not_awaited()
+        await chat.click("щось змінити")
+        await chat.click("скільки днів")
+        await chat.say("5", reply=chat.sends[-1][0], change={"kind": "days", "value": 5})
+        assert_plan("5 дн")
+        await chat.say("крути 6 днів", change={"kind": "days", "value": 6})
+        assert_plan("6 дн")
+
+        await chat.click("щось змінити")
+        await chat.click("інший Reels")
+        self.assertIn("https://www.instagram.com/reel/dry_run_2/", chat.sends[-1][1])
+        await chat.click("2")
+        from_button = (await self.db.task_runs.find_one({"id": run["id"]}))["plan"]["creative_media"]
+        assert_plan(from_button["permalink"])
+        await chat.click("щось змінити")
+        await chat.click("інший Reels")
+        await chat.click("1")
+        await chat.say("візьми попередній рілс", change={"kind": "media", "value": "previous"})
+        assert_plan(from_button["permalink"])
+        before = await self.db.task_runs.find_one({"id": run["id"]})
+        self.assertEqual(before["plan"]["creative_media"], from_button)
+        latest = chat.sends[-1]
+
+        await chat.say("може, якось інакше", reply=latest[0])
+        self.assertIn("що саме змінити?", chat.sends[-1][1])
+        unchanged = await self.db.task_runs.find_one({"id": run["id"]})
+        self.assertEqual(unchanged["plan"], before["plan"])
+        self.assertEqual(unchanged["ads_revision"], before["ads_revision"])
+        await chat.say("зроби 390 на день", reply=chat.sends[-1][0],
+                       change={"kind": "daily_budget", "value": 390})
+        assert_plan("390")
+        await chat.click("щось змінити")
+        await chat.say("постав 400 на день", reply=chat.sends[-1][0],
+                       change={"kind": "daily_budget", "value": 400})
+        assert_plan("400")
+        before = await self.db.task_runs.find_one({"id": run["id"]})
+        latest = chat.sends[-1]
+        for request, change, refusal in (
+            ("постав 601", {"kind": "daily_budget", "value": 601}, "Денний бюджет"),
+            ("постав 550", {"kind": "daily_budget", "value": 550}, "Бюджет події"),
+            ("крути 25 днів", {"kind": "days", "value": 25}, "день перед"),
+            ("візьми невідомий", {"kind": "media", "value": "not_ours"}, "обери інше відео"),
+        ):
+            await chat.say(request, reply=latest[0], change=change)
+            self.assertIn(refusal, chat.sends[-1][1])
+        await self.seed("active", 0, 500)
+        await chat.say("постав 401", reply=latest[0], change={"kind": "daily_budget", "value": 401})
+        self.assertIn("Бюджет за 2026-12", chat.sends[-1][1])
+        await self.db.ad_campaigns.delete_many({"event_id": self.eid + "-other", "status": "active"})
+        unchanged = await self.db.task_runs.find_one({"id": run["id"]})
+        self.assertEqual(unchanged["plan"], before["plan"])
+        self.assertEqual(unchanged["ads_revision"], before["ads_revision"])
+
+        await chat.click("все підтвердити", original)
+        self.assertIn("план змінився", chat.sends[-1][1])
+        self.assertIsNone(await self.db.ad_campaigns.find_one({"run_id": run["id"]}))
+        await chat.click("все підтвердити", latest)
+        self.assertIn("кампанія на паузі", chat.sends[-1][1])
+        self.assertIn("запустити", [button.text for button in chat.sends[-1][2].inline_keyboard[0]])
+        row = await self.db.ad_campaigns.find_one({"run_id": run["id"]})
+        self.assertEqual(row["status"], "paused")
+        calls = [entry["args"] for entry in row["ops"] if entry["op"] == "graph"]
+        self.assertFalse(any(call["path"].endswith("/adimages") for call in calls))
+        self.assertNotIn("image_hash", json.dumps(calls))
+        creative = next(call["body"]["creative"] for call in calls if call["path"].endswith("/ads"))
+        self.assertEqual(creative, {
+            "instagram_user_id": "dry_instagram", "source_instagram_media_id": "dry_reel_2",
+            "call_to_action": {"type": "INSTAGRAM_MESSAGE", "value": {"app_destination": "INSTAGRAM_DIRECT"}},
+        })
+        chat.get_photo.assert_not_awaited()
+
+    async def test_reels_photo_fallback_without_video_or_after_explicit_meta_rejection(self):
+        simulate = meta_ads.Graph.simulate
+
+        def no_video(graph, method, path, args):
+            if path.endswith("/media"):
+                return {"data": []}
+            return simulate(graph, method, path, args)
+
+        def reject_reel(graph, method, path, args):
+            if path.endswith("/ads") and "source_instagram_media_id" in args["creative"]:
+                raise meta_ads.GraphRejected("Meta відхилила запит", 502, "у відео є захищена музика", code=100)
+            return simulate(graph, method, path, args)
+
+        for reason, simulation in (("немає придатного відео", no_video), ("захищена музика", reject_reel)):
+            with self.subTest(reason=reason), patch.object(meta_ads.Graph, "simulate", simulation):
+                chat = self.reels_chat()
+                run = await self.reels_draft()
+                await self.notify_reels_draft(run, chat)
+                await chat.click("все підтвердити")
+                self.assertIn(reason, chat.sends[-1][1])
+                self.assertIn("надішли фото", chat.sends[-1][1].lower())
+                await chat.say(reply=chat.sends[-1][0], photo=[SimpleNamespace(file_id="qa-photo")])
+                row = await self.db.ad_campaigns.find_one({"run_id": run["id"], "status": "paused"})
+                self.assertIsNotNone(row)
+                self.assertNotIn("creative_media", row["plan"])
+                self.assertTrue(any(entry["args"]["path"].endswith("/adimages")
+                                    for entry in row["ops"] if entry["op"] == "graph"))
+                if simulation is reject_reel:
+                    rejected = await self.db.ad_campaigns.find_one({"run_id": run["id"], "status": "failed"})
+                    self.assertFalse(rejected["creation_started"])
+                    self.assertTrue(any(op["args"]["method"] == "DELETE" and op["result"]["success"]
+                                        for op in rejected["ops"] if op["op"] == "graph"))
+
+    async def test_reels_rate_limit_does_not_request_a_photo(self):
+        simulate = meta_ads.Graph.simulate
+
+        def throttle(graph, method, path, args):
+            if path.endswith("/ads"):
+                raise meta_ads.GraphRejected("Meta обмежила частоту запитів", 502, "", code=80004)
+            return simulate(graph, method, path, args)
+
+        chat = self.reels_chat()
+        run = await self.reels_draft()
+        await self.notify_reels_draft(run, chat)
+        with patch.object(meta_ads.Graph, "simulate", throttle):
+            await chat.click("все підтвердити")
+        self.assertIn("обмежила частоту", chat.sends[-1][1])
+        draft = await self.db.task_runs.find_one({"id": run["id"]})
+        self.assertEqual(draft["plan"]["creative_media"], run["plan"]["creative_media"])
+        self.assertNotIn("ads_prompt", draft)
+
+    async def test_ads_status_reports_granted_and_missing_instagram_basic(self):
+        dry = (await self.api.get("/api/admin/ads/status")).json()
+        self.assertIsNone(dry["instagram_basic"])
+        for permission, expected in (
+            ("granted", True), ("declined", False), ("media_allowed", True),
+            ("media_denied", False), ("unknown", None),
+        ):
+            async def request(graph, method, path, args):
+                if path == "me/permissions":
+                    if permission in ("granted", "declined"):
+                        return {"data": [{"permission": "instagram_basic", "status": permission}]}
+                    raise meta_ads.GraphRejected("edge недоступний", 502, "", code=100)
+                if path.endswith("/media"):
+                    if permission == "media_denied":
+                        raise meta_ads.GraphRejected("доступ відхилено", 502, "", code=200)
+                    if permission == "unknown":
+                        raise meta_ads.AdsError("не вдалося зʼєднатися з Meta", 502)
+                return graph.simulate(method, path, args)
+            with patch.dict(os.environ, {"ADS_DRY_RUN": "0", "META_ACCESS_TOKEN": "fake"}), patch.object(
+                meta_ads.Graph, "request", request,
+            ):
+                response = await self.api.get("/api/admin/ads/status")
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.json()["token_valid"])
+            self.assertIs(response.json()["instagram_basic"], expected)
+
+    async def test_recent_instagram_media_filters_old_posts_and_uses_paging_cursor(self):
+        graph = meta_ads.Graph()
+        graph.instagram = "42"
+
+        def media(number, age, media_type, permalink=None):
+            return {"id": str(number), "timestamp": (self.fixed - timedelta(days=age)).isoformat(),
+                    "permalink": permalink or f"https://www.instagram.com/reel/{number}/",
+                    "media_type": media_type, "caption": "практика"}
+
+        request = AsyncMock(side_effect=[
+            {"data": [media(1, 3, "IMAGE"), media(2, 100, "VIDEO"), media(3, 4, "VIDEO")],
+             "paging": {"next": "https://example.org/?secret=ignored", "cursors": {"after": "cursor"}}},
+            {"data": [media(4, 5, "VIDEO", "https://another.example/4"),
+                      media(5, 2, "VIDEO"), {**media(6, 6, "OTHER"), "media_product_type": "REELS"}]},
+        ])
+        with patch.object(graph, "request", request):
+            candidates = await graph.recent_videos()
+        self.assertEqual([item["media_id"] for item in candidates], ["5", "3", "6"])
+        self.assertEqual(request.await_args.args[:2], ("GET", "42/media"))
+        self.assertEqual(request.await_args.args[2]["after"], "cursor")
+        self.assertIn("thumbnail_url", request.await_args.args[2]["fields"])
+
     async def test_telegram_requests_photo_for_both_routes_and_booking_url_only_for_link(self):
         await self.db.events.update_one({"id": self.eid}, {"$unset": {"booking_url": "", "ad_image_hash_dry": ""}})
         prompt = SimpleNamespace(chat_id=42, message_id=10)

@@ -21,6 +21,9 @@ from pymongo.errors import DuplicateKeyError
 
 KYIV = ZoneInfo("Europe/Kyiv")
 DAY = timedelta(days=1)
+MEDIA_FIELDS = "id,media_type,media_product_type,caption,permalink,timestamp,thumbnail_url"
+MEDIA_WINDOW = 90 * DAY
+MEDIA_LIMIT = 8
 CONVERSATION_STARTED = "onsite_conversion.messaging_conversation_started_7d"
 PLACEMENTS = {"instagram_stories": ("instagram", "story"), "instagram_feed": ("instagram", "stream"),
               "facebook_feed": ("facebook", "feed"), "instagram_reels": ("instagram", "reels"),
@@ -38,9 +41,14 @@ class AdsError(ValueError):
 
 
 class GraphRejected(AdsError):
-    def __init__(self, message, status, reason):
+    def __init__(self, message, status, reason, *, code=None, http_status=400, transient=False):
         super().__init__(message, status)
-        self.reason = reason
+        self.reason, self.code, self.http_status = reason, code, http_status
+        self.transient = transient
+
+
+class ReelsRejected(AdsError):
+    """Meta відхилила оголошення з публікації. Спробу безпечно завершено."""
 
 
 class BudgetExceeded(AdsError):
@@ -192,6 +200,28 @@ def creative_data(creative, url, image):
     return {**data, "link": url, "call_to_action": {"type": CTA[creative["cta"]], "value": {"link": url}}}
 
 
+def instagram_permalink(value):
+    return isinstance(value, str) and bool(re.fullmatch(
+        r"https://(?:www\.)?instagram\.com/(?:reel|p|tv)/[A-Za-z0-9_-]+/?", value,
+    ))
+
+
+def reels_creative(plan, graph, url):
+    media = plan["creative_media"]
+    if (not isinstance(media, dict) or not isinstance(media.get("media_id"), str)
+            or not re.fullmatch(r"(?:[0-9]+|dry_[a-z0-9_]+)" if graph.dry else r"[0-9]+", media["media_id"])
+            or not instagram_permalink(media.get("permalink"))
+            or not isinstance(media.get("why"), str) or not media["why"].strip()):
+        raise AdsError("Некоректний Reels у плані")
+    if not url:
+        action = {"type": "INSTAGRAM_MESSAGE", "value": {"app_destination": "INSTAGRAM_DIRECT"}}
+    else:
+        action = {"type": "BOOK_NOW", "value": {"link": url}}
+    # Graph читає source_instagram_media_id на рівні AdCreative для наявної публікації.
+    return {"instagram_user_id": graph.instagram, "source_instagram_media_id": media["media_id"],
+            "call_to_action": action}
+
+
 def placement_names(names, destination):
     if not isinstance(names, list) or not names:
         raise AdsError("Не вказано місця показу")
@@ -252,7 +282,8 @@ class Graph:
                     reason = reason.replace(self.token, "[приховано]")[:500]
                     raise GraphRejected(
                         f"Meta відхилила запит (HTTP {response.status_code}, код {error.get('code', '—')})",
-                        status, reason,
+                        status, reason, code=error.get("code"), http_status=response.status_code,
+                        transient=error.get("is_transient") is True,
                     )
                 return data
         except (httpx.HTTPError, ValueError) as exc:
@@ -275,6 +306,13 @@ class Graph:
                 {"id": "dry_" + hashlib.sha256(f"{path}/{name}".encode()).hexdigest()[:18], "name": name}
                 for name in DRY_CUSTOM_AUDIENCES
             ]}
+        if path.endswith("/media"):
+            return {"data": [
+                {"id": f"dry_reel_{index}", "media_type": "VIDEO", "media_product_type": "REELS",
+                 "caption": caption, "permalink": f"https://www.instagram.com/reel/dry_run_{index}/",
+                 "timestamp": (now() - index * DAY).isoformat()}
+                for index, caption in enumerate(("Медитація в саду", "Практика уваги і руху"), 1)
+            ]}
         if path.endswith("/insights"):
             return {"data": []}
         if path.endswith("/adimages"):
@@ -282,6 +320,73 @@ class Graph:
         if method == "GET":
             return {"id": self.account or "dry_account", "name": "dry-run", "currency": "UAH"}
         return {"id": "dry_" + uuid.uuid4().hex} if "/" in path else {"success": True}
+
+    async def instagram_basic(self):
+        if self.dry:
+            return None
+        try:
+            data = (await self.request("GET", "me/permissions", {})).get("data")
+        except AdsError:
+            data = None
+        if isinstance(data, list):
+            return any(isinstance(item, dict) and item.get("permission") == "instagram_basic"
+                       and item.get("status") == "granted" for item in data)
+
+        # Деякі типи токенів не підтримують me/permissions. Перевіряємо сам доступ до медіа.
+        try:
+            profile = await self.instagram_id(self.request)
+        except AdsError:
+            return None
+        try:
+            result = await self.request("GET", profile + "/media", {"fields": "id", "limit": 1})
+        except GraphRejected as exc:
+            return False if exc.code in (10, 200) or "instagram_basic" in exc.reason else None
+        except AdsError:
+            return None
+        return True if isinstance(result.get("data"), list) else None
+
+    async def instagram_id(self, call):
+        if not self.instagram:
+            page = await call("GET", self.page, {"fields": "instagram_business_account"})
+            self.instagram = (page.get("instagram_business_account") or {}).get("id")
+            if not self.instagram:
+                raise AdsError("До сторінки не підʼєднано Instagram")
+        return self.instagram
+
+    async def recent_videos(self):
+        profile = await self.instagram_id(self.request)
+        path = profile + "/media"
+        args = {"fields": MEDIA_FIELDS, "limit": 25}
+        cutoff = now() - MEDIA_WINDOW
+        videos = {}
+        for _ in range(3):
+            response = await self.request("GET", path, args)
+            for item in response.get("data") or []:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("media_type") != "VIDEO" and item.get("media_product_type") != "REELS":
+                    continue
+                media_id, permalink = item.get("id"), item.get("permalink")
+                if not isinstance(media_id, str) or not media_id or not instagram_permalink(permalink):
+                    continue
+                try:
+                    timestamp = datetime.fromisoformat(item["timestamp"].replace("Z", "+00:00"))
+                    if timestamp < cutoff:
+                        continue
+                except (KeyError, AttributeError, TypeError, ValueError):
+                    continue
+                videos[media_id] = (
+                    timestamp,
+                    {"media_id": media_id, "permalink": permalink, "timestamp": timestamp.isoformat(),
+                     "caption": str(item.get("caption") or "")[:500],
+                     "thumbnail_url": item.get("thumbnail_url") or ""},
+                )
+            paging = response.get("paging") or {}
+            after = (paging.get("cursors") or {}).get("after")
+            if len(videos) >= MEDIA_LIMIT or not paging.get("next") or not after or after == args.get("after"):
+                break
+            args = {**args, "after": after}
+        return [item for _, item in sorted(videos.values(), key=lambda entry: entry[0], reverse=True)[:MEDIA_LIMIT]]
 
     async def identity(self, call):
         if self.account:
@@ -295,11 +400,7 @@ class Graph:
             self.account = account["id"]
         if account.get("currency") != "UAH":
             raise AdsError("Валюта рекламного кабінету має бути UAH")
-        if not self.instagram:
-            page = await call("GET", self.page, {"fields": "instagram_business_account"})
-            self.instagram = (page.get("instagram_business_account") or {}).get("id")
-            if not self.instagram:
-                raise AdsError("До сторінки не підʼєднано Instagram")
+        await self.instagram_id(call)
         return account
 
     async def custom_audience_ids(self, call, names):
@@ -414,24 +515,27 @@ class Executor:
                 "spent_by_month." + month: float(money(stats["this_month"].get("spend", 0)))}})
         return stats
 
-    async def limits(self, row, event, daily, by):
-        instant = self.clock()
-        end = datetime.fromisoformat(row["ends_at"])
-        validate_end(event, end, instant)
-        state = self.fill_state(event)
+    async def check_budget(self, row, event, daily, instant):
+        validate_end(event, datetime.fromisoformat(row["ends_at"]), instant)
+        revenue_left = self.fill_state(event)["revenue_left"]
         query = {"dry_run": self.graph.dry}
         fields = {"ops": 0, "plan": 0}
+
         async def check():
             rows = await self.rows.find(query, fields).to_list(None)
-            budget_limits(row, rows, self.settings, state["revenue_left"], daily, instant)
+            budget_limits(row, rows, self.settings, revenue_left, daily, instant)
             return rows
+
+        rows = await check()
+        if not self.graph.dry:
+            for other in rows:
+                if other.get("meta", {}).get("campaign_id"):
+                    await self.stats(other)
+            await check()
+
+    async def limits(self, row, event, daily, by):
         try:
-            rows = await check()
-            if not self.graph.dry:
-                for other in rows:
-                    if other["meta"]["campaign_id"]:
-                        await self.stats(other)
-                await check()
+            await self.check_budget(row, event, daily, self.clock())
         except BudgetExceeded as exc:
             title = html.escape(str(event.get("title") or event["id"]))
             reason = html.escape(str(exc))
@@ -445,11 +549,19 @@ class Executor:
                                   {"dry_run": self.graph.dry, "delivered": delivered})
             raise
 
-    async def create(self, run_id, image_bytes=None):
+    async def validate_draft_budget(self, event, plan):
+        instant = self.clock()
+        candidate = {"id": None, "event_id": event["id"],
+                     "ends_at": plan_end(event, plan.get("days"), instant).isoformat()}
+        await self.check_budget(candidate, event, plan.get("daily_budget"), instant)
+
+    async def create(self, run_id, image_bytes=None, *, revision=None):
         async with self.writing():
             run = await self.db.task_runs.find_one({"id": run_id}, {"_id": 0})
             if not run or not isinstance(run.get("plan"), dict):
                 raise AdsError("У task_runs не знайдено план", 404)
+            if revision is not None and (run.get("ads_revision") != revision or run.get("status") != "draft"):
+                raise AdsError("план змінився. скористайся кнопками під останнім планом", 409)
             plan = run["plan"]
             destination = plan_destination(plan)
             event = await self.event(run["event_id"])
@@ -492,8 +604,11 @@ class Executor:
         async def call(method, path, args):
             return await self.call(cid, "vo", method, path, args)
         audiences, creatives = plan.get("audiences"), plan.get("creatives")
-        if not isinstance(audiences, list) or not audiences or not isinstance(creatives, list) or not creatives:
-            raise AdsError("План має містити аудиторії й креативи")
+        uses_reels = "creative_media" in plan
+        if not isinstance(audiences, list) or not audiences:
+            raise AdsError("План має містити аудиторії")
+        if not uses_reels and (not isinstance(creatives, list) or not creatives):
+            raise AdsError("План має містити креативи")
         destination = campaign_destination(row)
         direct = destination == "direct"
         url = None if direct else landing_url(event)
@@ -511,13 +626,16 @@ class Executor:
         if all(name.casefold() in requested_names for name in SENSA_ENGAGEMENT_WINDOWS):
             raise AdsError("Для взаємодії з Instagram Sensa виберіть одне вікно: 30 або 180 днів")
         image_field = "ad_image_hash_dry" if graph.dry else "ad_image_hash"
-        image = event.get(image_field)
-        if graph.dry and not image:
-            image = event.get("ad_image_hash")
-        if not image and not image_bytes:
-            raise AdsError("Потрібне фото події")
-        for c in creatives:
-            creative_data(c, url, image)
+        image = None
+        if uses_reels:
+            reels_creative(plan, graph, url)
+        else:
+            if not plan.get("creative_photo_reason"):
+                image = event.get(image_field) or (event.get("ad_image_hash") if graph.dry else None)
+            if not image and not image_bytes:
+                raise AdsError("Потрібне фото події")
+            for creative in creatives:
+                creative_data(creative, url, image)
         await graph.identity(call)
         custom_ids = await graph.custom_audience_ids(call, requested_names.keys())
         unmatched_custom = [name for key, name in requested_names.items() if key not in custom_ids]
@@ -577,7 +695,7 @@ class Executor:
             groups.append((prepared, target, cents))
         if not groups:
             raise AdsError("У Meta не знайдено жодної теплої аудиторії з плану: " + ", ".join(unmatched_custom))
-        if not image:
+        if not uses_reels and not image:
             encoded = base64.b64encode(image_bytes).decode()
             result = await call("POST", graph.account + "/adimages", {"bytes": encoded})
             image = next(iter(result["images"].values()))["hash"]
@@ -614,8 +732,28 @@ class Executor:
                     exc.status,
                 ) from exc
             await self.rows.update_one({"id": cid}, {"$push": {"meta.adset_ids": adset}})
-            for creative in creatives:
-                await self.add_ad(row, adset, creative, url, image, "vo", "PAUSED")
+            if uses_reels:
+                try:
+                    result = await call("POST", graph.account + "/ads", {
+                        "name": plan.get("hook") or title, "adset_id": adset, "status": "PAUSED",
+                        "creative": reels_creative(plan, graph, url),
+                    })
+                except GraphRejected as exc:
+                    if (exc.transient or exc.http_status >= 500 or exc.http_status == 429
+                            or exc.status == 401 or exc.code in (1, 2, 4, 10, 17, 32, 190, 200, 613, 80004)):
+                        raise
+                    # Уся спроба на паузі. Повтор можливий лише після підтвердженого видалення.
+                    removed = await call("DELETE", campaign["id"], {})
+                    if removed.get("success") is not True:
+                        raise AdsError("Meta не підтвердила видалення пробної кампанії", 502) from exc
+                    await self.rows.update_one({"id": cid}, {"$set": {"creation_started": False, "meta.campaign_id": None}})
+                    raise ReelsRejected(
+                        f"Meta відхилила публікацію. {exc.reason or str(exc)}", exc.status,
+                    ) from exc
+                await self.rows.update_one({"id": cid}, {"$push": {"meta.ad_ids": result["id"]}})
+            else:
+                for creative in creatives:
+                    await self.add_ad(row, adset, creative, url, image, "vo", "PAUSED")
 
     async def add_ad(self, row, group, creative, url, image, by, status):
         data = creative_data(creative, url, image)
@@ -672,6 +810,8 @@ class Executor:
             if increasing:
                 await self.limits(row, event, daily, by)
         if op == "new_ad":
+            if "creative_media" in row["plan"]:
+                raise AdsError("Текст оголошення з Reels береться з опублікованого допису")
             if operation.get("adset_id") not in meta["adset_ids"]:
                 raise AdsError("Група не належить кампанії")
             url = landing_url(event) if campaign_destination(row) == "link" else None

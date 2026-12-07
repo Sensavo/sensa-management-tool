@@ -119,7 +119,7 @@ def test_telegram_keyboard_uses_human_labels_when_dependency_is_loaded():
         assert server.ReplyKeyboardMarkup is None
         return
 
-    labels = [button for row in keyboard.keyboard for button in row]
+    labels = [button.text for row in keyboard.keyboard for button in row]
 
     assert "сьогодні" in labels
     assert "протерміновано" in labels
