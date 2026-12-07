@@ -298,9 +298,10 @@ https://app.sensa.events змінився), попап відкриваєтьс�
 
 ТЗ: `docs/TZ-meta-ads.md`, розділ «креатив—наш власний Reels, а не завантажене фото».
 
-Файли: `backend/meta_ads.py` (читання публікацій профілю, оголошення з
-`source_instagram_media_id` без `adimages`, запасний шлях із фото, поле доступів
-у `/api/admin/ads/status`), `backend/server.py` (вибір Reels у плані й промпті,
+Файли: `backend/meta_ads.py` (читання публікацій профілю—спершу ads-шляхом на чинних
+правах, бо `instagram_basic` у токені майже напевно немає; оголошення з
+`source_instagram_media_id` без `adimages`, запасний шлях із фото, поля доступів і
+строку дії токена в `/api/admin/ads/status`), `backend/server.py` (вибір Reels у плані й промпті,
 кнопки «все підтвердити» / «щось змінити», меню правок, розбір текстової відповіді),
 тести в `backend/tests/`.
 
