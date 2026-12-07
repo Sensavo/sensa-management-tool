@@ -133,6 +133,9 @@ def month_days(start, end):
         start = last + DAY
 
 
+MIN_CITY_RADIUS_KM = 17.0
+
+
 def geo_radius(geo, city):
     match = re.fullmatch(re.escape(city.strip()) +
                          r"(?:\s*[,+(—-]?\s*(?:радіус(?:ом)?\s*)?(\d+(?:[.,]\d+)?)\s*км\s*\)?)?",
@@ -142,6 +145,10 @@ def geo_radius(geo, city):
     radius = float((match.group(1) or "0").replace(",", "."))
     if radius > 30:
         raise AdsError("Радіус перевищує 30 км")
+    # Meta приймає радіус міста лише від 17 км. Менший вона відхиляє
+    # на створенні групи, тому підіймаємо його тут, а не ловимо помилку потім.
+    if 0 < radius < MIN_CITY_RADIUS_KM:
+        radius = MIN_CITY_RADIUS_KM
     return radius
 
 
@@ -687,7 +694,8 @@ class Executor:
                 skipped.append(a["name"])
                 continue
             location = {"key": city_key}
-            location.update(radius=radius, distance_unit="kilometer")
+            if radius:
+                location.update(radius=radius, distance_unit="kilometer")
             lo, hi = a.get("age_min"), a.get("age_max")
             if type(lo) is not int or type(hi) is not int or not 13 <= lo <= hi <= 65:
                 raise AdsError("Некоректний вік аудиторії")
