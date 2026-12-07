@@ -699,7 +699,10 @@ class Executor:
             lo, hi = a.get("age_min"), a.get("age_max")
             if type(lo) is not int or type(hi) is not int or not 13 <= lo <= hi <= 65:
                 raise AdsError("Некоректний вік аудиторії")
-            target = dict(positions, age_min=lo, age_max=hi, geo_locations={"cities": [location]})
+            # Meta вимагає явного рішення щодо Advantage audience. Вимикаємо:
+            # інакше вона розширює набір поза теплі аудиторії та виключення.
+            target = dict(positions, age_min=lo, age_max=hi, geo_locations={"cities": [location]},
+                          targeting_automation={"advantage_audience": 0})
             gender = a.get("genders")
             if gender not in ("all", "men", "women"):
                 raise AdsError("Невідома стать аудиторії")
