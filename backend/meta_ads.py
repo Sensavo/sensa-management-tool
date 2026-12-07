@@ -206,20 +206,43 @@ def instagram_permalink(value):
     ))
 
 
+def reel_from_url(value):
+    match = re.fullmatch(r"https://(?:www\.)?instagram\.com/reel/([A-Za-z0-9_-]+)/?(?:[?#]\S*)?", value)
+    if not match:
+        return None
+    shortcode = match[1]
+    return {
+        "media_id": shortcode,
+        "permalink": f"https://www.instagram.com/reel/{shortcode}/",
+        "why": "беремо Reels за твоїм посиланням.",
+        "source": "reel_url",
+    }
+
+
 def reels_creative(plan, graph, url):
     media = plan["creative_media"]
-    if (not isinstance(media, dict) or not isinstance(media.get("media_id"), str)
-            or not re.fullmatch(r"(?:[0-9]+|dry_[a-z0-9_]+)" if graph.dry else r"[0-9]+", media["media_id"])
-            or not instagram_permalink(media.get("permalink"))
+    if (not isinstance(media, dict) or not instagram_permalink(media.get("permalink"))
             or not isinstance(media.get("why"), str) or not media["why"].strip()):
         raise AdsError("Некоректний Reels у плані")
+    media_id = media.get("media_id")
+    if media.get("source") == "reel_url":
+        linked = reel_from_url(media["permalink"])
+        if not linked or linked["media_id"] != media_id:
+            raise AdsError("Некоректний Reels у плані")
+        # Shortcode з адреси та числовий ID Graph мають різні формати.
+        source = {"instagram_permalink_url": linked["permalink"]}
+    else:
+        if not isinstance(media_id, str) or not re.fullmatch(
+            r"(?:[0-9]+|dry_[a-z0-9_]+)" if graph.dry else r"[0-9]+", media_id,
+        ):
+            raise AdsError("Некоректний Reels у плані")
+        source = {"source_instagram_media_id": media_id}
     if not url:
         action = {"type": "INSTAGRAM_MESSAGE", "value": {"app_destination": "INSTAGRAM_DIRECT"}}
     else:
         action = {"type": "BOOK_NOW", "value": {"link": url}}
     # Graph читає source_instagram_media_id на рівні AdCreative для наявної публікації.
-    return {"instagram_user_id": graph.instagram, "source_instagram_media_id": media["media_id"],
-            "call_to_action": action}
+    return {"instagram_user_id": graph.instagram, **source, "call_to_action": action}
 
 
 def placement_names(names, destination):
@@ -607,6 +630,8 @@ class Executor:
         uses_reels = "creative_media" in plan
         if not isinstance(audiences, list) or not audiences:
             raise AdsError("План має містити аудиторії")
+        if not uses_reels and plan.get("creative_reel_reason"):
+            raise AdsError("Потрібне посилання на Reels")
         if not uses_reels and (not isinstance(creatives, list) or not creatives):
             raise AdsError("План має містити креативи")
         destination = campaign_destination(row)

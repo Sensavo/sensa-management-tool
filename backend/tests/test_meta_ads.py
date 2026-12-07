@@ -416,6 +416,11 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(delivery.await_count, 1)
 
     async def test_reels_draft_buttons_and_claude_text_share_validated_changes(self):
+        base = self.plan["audiences"][0]
+        self.plan["audiences"] = [
+            {**base, "name": "Тепла", "interests": [], "custom_audiences": ["SENSA_IG_DM_365D"]},
+            {**base, "name": "Нові люди", "exclude_audiences": ["SENSA_IG_DM_365D"]},
+        ]
         await self.db.events.update_one({"id": self.eid}, {"$unset": {"booking_url": "", "ad_image_hash_dry": ""}})
         chat = self.reels_chat()
         run = await self.reels_draft()
@@ -516,40 +521,119 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             "instagram_user_id": "dry_instagram", "source_instagram_media_id": "dry_reel_2",
             "call_to_action": {"type": "INSTAGRAM_MESSAGE", "value": {"app_destination": "INSTAGRAM_DIRECT"}},
         })
+        groups = {call["body"]["name"]: call["body"]["targeting"] for call in calls
+                  if call["path"].endswith("/adsets")}
+        warm_ids = groups["Тепла"]["custom_audiences"]
+        self.assertEqual(len(warm_ids), 1)
+        self.assertEqual(groups["Нові люди"]["excluded_custom_audiences"], warm_ids)
         chat.get_photo.assert_not_awaited()
 
-    async def test_reels_photo_fallback_without_video_or_after_explicit_meta_rejection(self):
-        simulate = meta_ads.Graph.simulate
+    async def test_reels_url_fallback_when_profile_reading_fails(self):
+        self.plan["destination"] = "direct"
+        with patch.object(meta_ads.Graph, "recent_videos", side_effect=meta_ads.AdsError("немає доступу")) as read:
+            run = await self.reels_draft()
+        chat = self.reels_chat()
+        await self.notify_reels_draft(run, chat)
+        await chat.click("все підтвердити")
+        self.assertIn("не вдалося прочитати публікації", chat.sends[-1][1])
+        self.assertIn("надішли посилання на reels", chat.sends[-1][1].lower())
+        draft = await self.db.task_runs.find_one({"id": run["id"]})
+        self.assertEqual(draft["ads_prompt"]["kind"], "reel_url")
 
-        def no_video(graph, method, path, args):
-            if path.endswith("/media"):
-                return {"data": []}
-            return simulate(graph, method, path, args)
+        for invalid in ("це не посилання", "https://instagram.com.example.org/reel/DQA_7/",
+                        "https://www.instagram.com/p/DQA_7/", "https://www.instagram.com/reel/"):
+            llm = await chat.say(invalid, reply=chat.sends[-1][0])
+            llm.assert_not_awaited()
+            self.assertIn("надішли одне посилання", chat.sends[-1][1])
+            unchanged = await self.db.task_runs.find_one({"id": run["id"]})
+            self.assertEqual(unchanged["plan"], draft["plan"])
+            self.assertEqual(unchanged["ads_revision"], draft["ads_revision"])
+            self.assertEqual(unchanged["ads_prompt"]["kind"], "reel_url")
+            self.assertIsNone(await self.db.ad_campaigns.find_one({"run_id": run["id"]}))
 
-        def reject_reel(graph, method, path, args):
-            if path.endswith("/ads") and "source_instagram_media_id" in args["creative"]:
-                raise meta_ads.GraphRejected("Meta відхилила запит", 502, "у відео є захищена музика", code=100)
-            return simulate(graph, method, path, args)
+        permalink = "https://www.instagram.com/reel/DQA_7-a/"
+        llm = await chat.say(permalink + "?igsh=dry#share", reply=chat.sends[-1][0])
+        llm.assert_not_awaited()
+        read.assert_awaited_once()
+        self.assertIn("кампанія на паузі · dry-run", chat.sends[-1][1])
+        self.assertIn("запустити", [button.text for button in chat.sends[-1][2].inline_keyboard[0]])
+        row = await self.db.ad_campaigns.find_one({"run_id": run["id"], "status": "paused"})
+        selected = row["plan"]["creative_media"]
+        self.assertEqual(selected["media_id"], "DQA_7-a")
+        self.assertEqual(selected["permalink"], permalink)
+        saved = await self.db.task_runs.find_one({"id": run["id"]})
+        self.assertEqual(saved["plan"]["creative_media"], selected)
+        self.assertNotIn("ads_prompt", saved)
+        self.assertNotIn("creative_reel_reason", saved["plan"])
+        calls = [entry["args"] for entry in row["ops"] if entry["op"] == "graph"]
+        self.assertFalse(any(call["path"].endswith("/adimages") for call in calls))
+        creative = next(call["body"]["creative"] for call in calls if call["path"].endswith("/ads"))
+        self.assertEqual(creative, {
+            "instagram_user_id": "dry_instagram", "instagram_permalink_url": permalink,
+            "call_to_action": {"type": "INSTAGRAM_MESSAGE", "value": {"app_destination": "INSTAGRAM_DIRECT"}},
+        })
+        chat.get_photo.assert_not_awaited()
 
-        for reason, simulation in (("немає придатного відео", no_video), ("захищена музика", reject_reel)):
-            with self.subTest(reason=reason), patch.object(meta_ads.Graph, "simulate", simulation):
+    async def test_reels_url_fallback_without_suitable_candidate(self):
+        other = {"media_id": "other", "permalink": "https://www.instagram.com/reel/Other/",
+                 "timestamp": self.fixed.isoformat(), "caption": "Інша подія"}
+        for videos, reason in (([], "немає придатного відео"), ([other], "немає придатного Reels")):
+            with self.subTest(reason=reason), patch.object(meta_ads.Graph, "recent_videos", return_value=videos):
+                run = await self.reels_draft(choice=None)
                 chat = self.reels_chat()
-                run = await self.reels_draft()
                 await self.notify_reels_draft(run, chat)
                 await chat.click("все підтвердити")
                 self.assertIn(reason, chat.sends[-1][1])
-                self.assertIn("надішли фото", chat.sends[-1][1].lower())
-                await chat.say(reply=chat.sends[-1][0], photo=[SimpleNamespace(file_id="qa-photo")])
-                row = await self.db.ad_campaigns.find_one({"run_id": run["id"], "status": "paused"})
-                self.assertIsNotNone(row)
-                self.assertNotIn("creative_media", row["plan"])
-                self.assertTrue(any(entry["args"]["path"].endswith("/adimages")
-                                    for entry in row["ops"] if entry["op"] == "graph"))
-                if simulation is reject_reel:
-                    rejected = await self.db.ad_campaigns.find_one({"run_id": run["id"], "status": "failed"})
-                    self.assertFalse(rejected["creation_started"])
-                    self.assertTrue(any(op["args"]["method"] == "DELETE" and op["result"]["success"]
-                                        for op in rejected["ops"] if op["op"] == "graph"))
+                self.assertIn("надішли посилання на reels", chat.sends[-1][1].lower())
+                draft = await self.db.task_runs.find_one({"id": run["id"]})
+                self.assertEqual(draft["ads_prompt"]["kind"], "reel_url")
+
+    async def test_ads_api_does_not_use_event_image_while_waiting_for_reels_url(self):
+        with patch.object(meta_ads.Graph, "recent_videos", return_value=[]):
+            run = await self.reels_draft()
+        self.assertEqual(self.event["ad_image_hash_dry"], "dry_photo")
+        response = await self.api.post("/api/ads", json={"run_id": run["id"]})
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("Потрібне посилання на Reels", response.json()["detail"])
+        attempt = await self.db.ad_campaigns.find_one({"run_id": run["id"]})
+        self.assertEqual(attempt["status"], "failed")
+        self.assertFalse(any(op["op"] == "graph" for op in attempt["ops"]))
+
+    async def test_reels_photo_fallback_only_after_meta_rejects_the_supplied_url(self):
+        simulate = meta_ads.Graph.simulate
+
+        def reject_reel(graph, method, path, args):
+            if path.endswith("/ads"):
+                creative = args["creative"]
+                if "source_instagram_media_id" in creative:
+                    raise meta_ads.GraphRejected("Meta відхилила запит", 502, "захищена музика", code=100)
+                if "instagram_permalink_url" in creative:
+                    raise meta_ads.GraphRejected("Meta відхилила запит", 502, "публікації немає", code=100)
+            return simulate(graph, method, path, args)
+
+        with patch.object(meta_ads.Graph, "simulate", reject_reel):
+            chat = self.reels_chat()
+            run = await self.reels_draft()
+            await self.notify_reels_draft(run, chat)
+            await chat.click("все підтвердити")
+            self.assertIn("захищена музика", chat.sends[-1][1])
+            self.assertIn("надішли посилання на reels", chat.sends[-1][1].lower())
+            await chat.say("https://instagram.com/reel/DQA_7-a", reply=chat.sends[-1][0])
+            self.assertIn("публікації немає", chat.sends[-1][1])
+            self.assertIn("надішли фото", chat.sends[-1][1].lower())
+            chat.get_photo.assert_not_awaited()
+            await chat.say(reply=chat.sends[-1][0], photo=[SimpleNamespace(file_id="qa-photo")])
+        row = await self.db.ad_campaigns.find_one({"run_id": run["id"], "status": "paused"})
+        self.assertIsNotNone(row)
+        self.assertNotIn("creative_media", row["plan"])
+        self.assertTrue(any(entry["args"]["path"].endswith("/adimages")
+                            for entry in row["ops"] if entry["op"] == "graph"))
+        rejected = await self.db.ad_campaigns.find({"run_id": run["id"], "status": "failed"}).to_list(None)
+        self.assertEqual(len(rejected), 2)
+        for attempt in rejected:
+            self.assertFalse(attempt["creation_started"])
+            self.assertTrue(any(op["args"]["method"] == "DELETE" and op["result"]["success"]
+                                for op in attempt["ops"] if op["op"] == "graph"))
 
     async def test_reels_rate_limit_does_not_request_a_photo(self):
         simulate = meta_ads.Graph.simulate

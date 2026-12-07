@@ -4008,7 +4008,7 @@ async def _create_task_run(event: dict, column: str, task_id: str, task_def: dic
             if "creative_media" in plan:
                 ads_context["ads_photo_creatives"] = plan.pop("photo_creatives")
             else:
-                plan["creative_photo_reason"] = reason or "для цієї події серед останніх відео немає придатного Reels"
+                plan["creative_reel_reason"] = reason or "для цієї події серед останніх відео немає придатного Reels"
     elif targeting_kind:
         plan = await _generate_campaign_plan(event, targeting_kind, feedback=feedback)
     if targeting_kind:
@@ -4354,10 +4354,13 @@ def _render_campaign_plan(plan: dict) -> str:
         if plan.get("hook"):
             lines.append(plan["hook"])
         lines.append("кнопка: написати" if destination == "direct" else "кнопка: забронювати")
+    elif plan.get("creative_reel_reason"):
+        lines += ["", f"потрібне посилання на Reels · {plan['creative_reel_reason']}"]
     elif plan.get("creative_photo_reason"):
         lines += ["", f"потрібне фото · {plan['creative_photo_reason']}"]
 
-    for creative in (plan.get("creatives") or []):
+    creatives = [] if plan.get("creative_reel_reason") else plan.get("creatives") or []
+    for creative in creatives:
         cta = "написати" if destination == "direct" else creative.get("cta") or ""
         lines += [
             "",
@@ -9837,6 +9840,21 @@ async def _ask_for_ad_input(message, run, kind: str, text: str):
     )
 
 
+def _ad_reel_request_reason(run):
+    plan = run["plan"]
+    if "creative_media" in plan or "ads_revision" not in run or run.get("ads_reel_url_failed"):
+        return None
+    # Чернетки AD-006 зберігали причину переходу одразу до фото.
+    return plan.get("creative_reel_reason") or plan.get("creative_photo_reason")
+
+
+async def _ask_for_ad_reel(message, run, title, reason):
+    await _ask_for_ad_input(
+        message, run, "reel_url",
+        f"{reason.rstrip('.')}. Надішли посилання на Reels для «{title}» у відповідь на це повідомлення",
+    )
+
+
 async def _apply_ads_draft_change(message, run, executor, change):
     async with executor.writing():
         current = await db.task_runs.find_one(_ads_draft_filter(run), {"_id": 0})
@@ -9868,23 +9886,36 @@ async def _apply_ads_draft_change(message, run, executor, change):
                 "media_id": value, "permalink": candidate["permalink"],
                 "why": "цей Reels обрано за твоєю правкою.",
             }
-            plan.pop("creative_photo_reason", None)
-            plan.pop("creatives", None)
+        elif kind == "reel_url":
+            plan["creative_media"] = value
         else:
             raise meta_ads.AdsError("можна змінити денний бюджет, кількість днів або Reels")
 
+        media_changed = kind in ("media", "reel_url")
+        if media_changed:
+            plan.pop("creative_reel_reason", None)
+            plan.pop("creative_photo_reason", None)
+            plan.pop("creatives", None)
         event = await executor.event(current["event_id"])
         await executor.validate_draft_budget(event, plan)
         plan["total_budget"] = float(meta_ads.money(plan["daily_budget"]) * plan["days"])
         plan["state"] = _event_fill_state(event)
         fields = {"plan": plan, "output": _render_campaign_plan(plan),
                   "ads_revision": run["ads_revision"] + 1}
-        if kind == "media" and "creatives" in current["plan"]:
+        if media_changed and "creatives" in current["plan"]:
             fields["ads_photo_creatives"] = current["plan"]["creatives"]
-        await db.task_runs.update_one(_ads_draft_filter(current), {
-            "$set": fields, "$unset": {"ads_prompt": "", "ads_photo_file_id": "", "ads_edit_message": ""},
+        unset = {"ads_prompt": "", "ads_photo_file_id": "", "ads_edit_message": ""}
+        if media_changed:
+            unset["ads_reel_url_failed"] = ""
+        saved = await db.task_runs.update_one(_ads_draft_filter(current), {
+            "$set": fields, "$unset": unset,
         })
-    await _send_reels_plan({**current, **fields}, reply_to=message)
+        if not saved.matched_count:
+            raise meta_ads.AdsError("план змінився. скористайся кнопками під останнім планом", 409)
+    revised = {**current, **fields}
+    if kind != "reel_url":
+        await _send_reels_plan(revised, reply_to=message)
+    return revised
 
 
 async def _telegram_ads_draft_text(message, run, executor, pending=None):
@@ -9960,6 +9991,11 @@ async def _telegram_ad_prepare(message, context, run: dict, executor):
         executor.graph.dry and event.get("ad_image_hash_dry")
     ))
     title = event.get("title") or event["id"]
+    reel_reason = _ad_reel_request_reason(run)
+    if reel_reason:
+        await executor.validate_draft_budget(event, plan)
+        await _ask_for_ad_reel(message, run, title, reel_reason)
+        return
     if not uses_reels and not has_image and not file_id:
         if "ads_revision" in run:
             await executor.validate_draft_budget(event, plan)
@@ -9985,12 +10021,15 @@ async def _telegram_ad_prepare(message, context, run: dict, executor):
     try:
         row = await executor.create(run["id"], image_bytes, revision=run.get("ads_revision"))
     except meta_ads.ReelsRejected as exc:
+        media = plan["creative_media"]
+        from_url = media.get("source") == "reel_url"
         fallback = {key: value for key, value in plan.items() if key not in ("creative_media", "hook")}
-        fallback.update(creatives=run.get("ads_photo_creatives") or [], creative_photo_reason=str(exc))
+        fallback["creatives"] = run.get("ads_photo_creatives") or []
+        fallback["creative_photo_reason" if from_url else "creative_reel_reason"] = str(exc)
         candidates = [item for item in run.get("ads_media_candidates", [])
-                      if item["media_id"] != plan["creative_media"]["media_id"]]
+                      if item["media_id"] != media["media_id"]]
         fields = {"plan": fallback, "output": _render_campaign_plan(fallback), "ads_media_candidates": candidates,
-                  "ads_revision": run.get("ads_revision", 0) + 1}
+                  "ads_revision": run.get("ads_revision", 0) + 1, "ads_reel_url_failed": from_url}
         async with executor.writing():
             current = await db.ad_campaigns.find_one({
                 "run_id": run["id"], "dry_run": executor.graph.dry,
@@ -9999,13 +10038,16 @@ async def _telegram_ad_prepare(message, context, run: dict, executor):
             if current:
                 raise meta_ads.AdsError("стан кампанії змінився. перевір останнє повідомлення", 409)
             saved = await db.task_runs.update_one(_ads_draft_filter(run), {
-                "$set": fields, "$unset": {"ads_photo_file_id": "", "ads_edit_message": ""},
+                "$set": fields, "$unset": {"ads_prompt": "", "ads_photo_file_id": "", "ads_edit_message": ""},
             })
             if not saved.matched_count:
                 raise meta_ads.AdsError("план змінився. скористайся кнопками під останнім планом", 409)
         revised = {**run, **fields}
-        await _ask_for_ad_input(message, revised, "photo",
-                                f"{exc} Надішли фото для «{title}» у відповідь на це повідомлення")
+        if from_url:
+            await _ask_for_ad_input(message, revised, "photo",
+                                    f"{str(exc).rstrip('.')}. Надішли фото для «{title}» у відповідь на це повідомлення")
+        else:
+            await _ask_for_ad_reel(message, revised, title, str(exc))
         return
     await db.task_runs.update_one(
         _ads_draft_filter(run), {"$unset": {
@@ -10136,7 +10178,19 @@ async def _telegram_ads_reply(update, context) -> bool:
         pending = None
     try:
         executor = await _ads_executor()
-        if pending == "photo" and getattr(message, "photo", None):
+        if pending == "reel_url":
+            media = meta_ads.reel_from_url(text)
+            if media is None:
+                await _ask_for_ad_input(
+                    message, run, "reel_url",
+                    "надішли одне посилання на Reels у форматі https://www.instagram.com/reel/…",
+                )
+                return True
+            run = await _apply_ads_draft_change(message, run, executor, {"kind": "reel_url", "value": media})
+        elif pending == "photo" and _ad_reel_request_reason(run):
+            await _telegram_ad_prepare(message, context, run, executor)
+            return True
+        elif pending == "photo" and getattr(message, "photo", None):
             file_id = message.photo[-1].file_id
             saved = await db.task_runs.update_one(_ads_draft_filter(run), {"$set": {"ads_photo_file_id": file_id}})
             if not saved.matched_count:
@@ -10167,8 +10221,10 @@ async def _telegram_ads_reply(update, context) -> bool:
             return False
         await _telegram_ad_prepare(message, context, run, executor)
     except meta_ads.AdsError as exc:
-        if pending in ("photo", "url"):
+        if pending in ("photo", "url", "reel_url"):
             await message.reply_text(f"кампанію не підготовлено. {exc}")
+            if pending == "reel_url" and "creative_media" in run["plan"]:
+                await _send_reels_plan(run, reply_to=message)
         else:
             await _send_ad_edit_prompt(message, run, f"правку не застосовано. {exc}")
     return True
