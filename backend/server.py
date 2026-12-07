@@ -4083,6 +4083,7 @@ CAMPAIGN_PLAN_SCHEMA = """{
   "audiences": [
     {"name": "коротка назва", "geo": "місто + радіус", "age_min": 18, "age_max": 45,
      "genders": "all | women | men", "interests": ["інтерес", "інтерес"],
+     "custom_audiences": [], "exclude_audiences": [],
      "why": "чому саме ця аудиторія для цієї події"}
   ],
   "placements": ["instagram_stories", "instagram_feed", "facebook_feed", "reels"],
@@ -4146,7 +4147,17 @@ async def _generate_campaign_plan(event: dict, kind: str, feedback: str = "") ->
   Для звіту за цим маршрутом використовують розпочаті розмови й ціну розмови.
 — лише якщо в завданні явно обрано сторінку запису, став destination: "link", objective: "traffic"
   і CTA "забронювати" або "дізнатися більше". Для звіту використовують кліки й ціну кліку.
-— аудиторії лише ті, які справді можна зібрати в Meta: гео, вік, стать, інтереси
+— використовуй гео, вік, стать, інтереси й спеціальні аудиторії з робочого кабінету:
+  SENSA_IG_ENG_30D — взаємодія з профілем @sensa_people за 30 днів;
+  SENSA_IG_ENG_180D — та сама взаємодія за 180 днів, основний теплий пул;
+  SENSA_IG_DM_365D — писали @sensa_people у Direct за 365 днів, пріоритет для маршруту direct;
+  SENSA_IG_SAVED_365D — зберігали допис або рекламу @sensa_people за 365 днів;
+  VO_IG_ENG_180D — взаємодія з профілем @blazhivskyi за 180 днів.
+  Для взаємодії з @sensa_people обери одне вікно на всю кампанію: 30 або 180 днів.
+— у плані запуску виділи теплу аудиторію й нових людей в окремі елементи audiences.
+  У теплому наборі впиши точні назви вибраних спеціальних аудиторій у custom_audiences.
+  Для нових людей залиш custom_audiences порожнім і повтори всі назви з теплого набору
+  в exclude_audiences. Обидва поля — списки назв; коли поле не потрібне, став [].
 — тексти оголошень—за голосом sensa, у тих самих правилах, що й решта текстів
 
 {kind_task}
@@ -4254,6 +4265,10 @@ def _render_campaign_plan(plan: dict) -> str:
         ]
         if interests:
             lines.append(f"  інтереси: {interests}")
+        for field, label in (("custom_audiences", "спеціальні аудиторії"), ("exclude_audiences", "виключення")):
+            names = audience.get(field)
+            if isinstance(names, list) and names:
+                lines.append(f"  {label}: {', '.join(map(str, names))}")
         if audience.get("why"):
             lines.append(f"  навіщо: {audience['why']}")
 
@@ -9749,12 +9764,18 @@ async def _telegram_ad_summary(message, row: dict, title: str):
         return
     plan = row["plan"]
     rendered = _render_campaign_plan({**plan, "destination": meta_ads.campaign_destination(row),
+                                      "audiences": row.get("prepared_audiences", plan.get("audiences")),
+                                      "daily_budget": row["daily_budget"],
                                       "total_budget": row["daily_budget"] * plan["days"]})
     mode = " · dry-run" if row["dry_run"] else ""
     status = "запуск ще не підтверджено" if row.get("activation_pending") else "кампанія на паузі"
     summary = f"«{title}» · {status}{mode}\n\n{rendered}"
     if row.get("unmatched_interests"):
         summary += "\n\nне знайдено в meta: " + ", ".join(row["unmatched_interests"])
+    if row.get("unmatched_custom_audiences"):
+        summary += "\n\nне знайдено серед спеціальних аудиторій Meta: " + ", ".join(row["unmatched_custom_audiences"])
+    if row.get("skipped_audiences"):
+        summary += "\nгрупи без знайдених теплих аудиторій пропущено: " + ", ".join(row["skipped_audiences"])
     keyboard = _ad_keyboard(row["id"], ("запустити", "start"), ("переробити", "redo"), ("скасувати", "cancel"))
     for offset in range(0, len(summary), 3800):
         await message.reply_text(summary[offset:offset + 3800],

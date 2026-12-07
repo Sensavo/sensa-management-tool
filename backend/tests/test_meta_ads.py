@@ -1,4 +1,5 @@
 """Інтеграція з окремою порожньою локальною poriadok_qa; без lifespan і зовнішніх викликів."""
+import json
 import os
 import unittest
 import uuid
@@ -203,6 +204,115 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(data["call_to_action"], {
                         "type": "INSTAGRAM_MESSAGE", "value": {"app_destination": "INSTAGRAM_DIRECT"},
                     })
+
+    async def test_custom_audiences_separate_warm_and_new_groups_in_dry_run(self):
+        base = self.plan["audiences"][0]
+        warm = {**base, "name": "Тепла", "interests": [],
+                "custom_audiences": ["SENSA_IG_DM_365D", "SENSA_IG_ENG_180D", "MISSING_WARM"]}
+        new = {**base, "name": "Нові люди",
+               "exclude_audiences": ["sensa_ig_dm_365d", "VO_IG_ENG_180D", "MISSING_EXCLUSION"]}
+        response, _ = await self.submit(destination="direct", audiences=[warm, new])
+        self.assertEqual(response.status_code, 200, response.text)
+        row = response.json()
+        self.assertEqual(row["status"], "paused")
+        lookups = [op for op in row["ops"] if op["op"] == "graph"
+                   and op["args"]["path"].endswith("/customaudiences")]
+        self.assertEqual(len(lookups), 1)
+        self.assertEqual(lookups[0]["args"]["method"], "GET")
+        directory = {item["name"]: {"id": item["id"]} for item in lookups[0]["result"]["data"]}
+        self.assertTrue(all(item["id"].startswith("dry_") for item in directory.values()))
+        groups = {op["args"]["body"]["name"]: op["args"]["body"] for op in row["ops"]
+                  if op["op"] == "graph" and op["args"]["path"].endswith("/adsets")}
+        self.assertEqual(set(groups), {"Тепла", "Нові люди"})
+        self.assertTrue(all(group["destination_type"] == "INSTAGRAM_DIRECT" for group in groups.values()))
+        self.assertEqual(groups["Тепла"]["targeting"]["custom_audiences"],
+                         [directory["SENSA_IG_DM_365D"], directory["SENSA_IG_ENG_180D"]])
+        self.assertNotIn("custom_audiences", groups["Нові люди"]["targeting"])
+        self.assertCountEqual(groups["Нові люди"]["targeting"]["excluded_custom_audiences"],
+                              [directory["SENSA_IG_DM_365D"], directory["SENSA_IG_ENG_180D"], directory["VO_IG_ENG_180D"]])
+        self.assertEqual(row["unmatched_custom_audiences"], ["MISSING_WARM", "MISSING_EXCLUSION"])
+        message = SimpleNamespace(reply_text=AsyncMock())
+        await self.server._telegram_ad_summary(message, row, self.event["title"])
+        summary = message.reply_text.await_args.args[0]
+        self.assertIn("спеціальні аудиторії: SENSA_IG_DM_365D, SENSA_IG_ENG_180D\n", summary)
+        self.assertIn("виключення: SENSA_IG_DM_365D, VO_IG_ENG_180D, SENSA_IG_ENG_180D\n", summary)
+        self.assertIn("не знайдено серед спеціальних аудиторій Meta: MISSING_WARM, MISSING_EXCLUSION", summary)
+
+    async def test_custom_audience_lookup_reads_later_pages_without_logging_next_url(self):
+        simulate_default = meta_ads.Graph.simulate
+        directory_path = "/customaudiences"
+
+        def simulate(graph, method, path, args):
+            if not path.endswith(directory_path):
+                return simulate_default(graph, method, path, args)
+            if not args.get("after"):
+                return {"data": [{"id": "1", "name": "SENSA_IG_DM_365D_COPY"}],
+                        "paging": {"next": "https://example.invalid/?access_token=secret",
+                                   "cursors": {"after": "directory-page-2"}}}
+            return {"data": [{"id": "2", "name": "SENSA_IG_DM_365D"}]}
+
+        warm = {**self.plan["audiences"][0], "custom_audiences": ["SENSA_IG_DM_365D"]}
+        with patch.object(meta_ads.Graph, "simulate", simulate):
+            response, row = await self.submit(audiences=[warm])
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(row["unmatched_custom_audiences"], [])
+        lookups = [op for op in row["ops"] if op["op"] == "graph" and op["args"]["path"].endswith(directory_path)]
+        self.assertEqual(len(lookups), 2)
+        self.assertEqual(lookups[1]["args"]["body"]["after"], "directory-page-2")
+        self.assertNotIn("paging", lookups[0]["result"])
+        adset = next(op["args"]["body"] for op in row["ops"]
+                     if op["op"] == "graph" and op["args"]["path"].endswith("/adsets"))
+        self.assertEqual(adset["targeting"]["custom_audiences"], [{"id": "2"}])
+
+    async def test_custom_audience_engagement_windows_cannot_be_mixed(self):
+        base = self.plan["audiences"][0]
+        warm = {**base, "custom_audiences": ["SENSA_IG_ENG_30D"]}
+        new = {**base, "exclude_audiences": ["sensa_ig_eng_180d"]}
+        with patch.object(meta_ads.Graph, "request", side_effect=AssertionError("Неочікуваний виклик Meta")):
+            response, _ = await self.submit(audiences=[warm, new])
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertIn("одне вікно: 30 або 180 днів", response.json()["detail"])
+
+    async def test_unresolved_warm_group_does_not_target_a_broad_audience(self):
+        base = self.plan["audiences"][0]
+        warm = {**base, "name": "Тепла", "custom_audiences": ["MISSING_WARM"]}
+        new = {**base, "name": "Нові люди", "exclude_audiences": ["MISSING_WARM"]}
+        response, _ = await self.submit(audiences=[warm, new])
+        self.assertEqual(response.status_code, 200, response.text)
+        row = response.json()
+        adsets = [op["args"]["body"] for op in row["ops"]
+                  if op["op"] == "graph" and op["args"]["path"].endswith("/adsets")]
+        self.assertEqual([adset["name"] for adset in adsets], ["Нові люди"])
+        self.assertEqual(adsets[0]["daily_budget"], 25000)
+        self.assertEqual(row["daily_budget"], 250)
+        self.assertEqual(row["skipped_audiences"], ["Тепла"])
+        message = SimpleNamespace(reply_text=AsyncMock())
+        await self.server._telegram_ad_summary(message, row, self.event["title"])
+        summary = message.reply_text.await_args.args[0]
+        self.assertIn("250.0 ₴ на день", summary)
+        self.assertIn("не знайдено серед спеціальних аудиторій Meta: MISSING_WARM", summary)
+        self.assertIn("групи без знайдених теплих аудиторій пропущено: Тепла", summary)
+
+        response, row = await self.submit(audiences=[warm])
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertIn("MISSING_WARM", response.json()["detail"])
+        self.assertEqual(row["unmatched_custom_audiences"], ["MISSING_WARM"])
+        self.assertFalse(any(op["op"] == "graph" and op["args"]["method"] == "POST" for op in row["ops"]))
+
+    async def test_campaign_plan_prompt_includes_the_working_custom_audiences(self):
+        draft = {**self.plan, "audiences": [
+            {**self.plan["audiences"][0], "custom_audiences": ["SENSA_IG_DM_365D"]},
+            {**self.plan["audiences"][1], "exclude_audiences": ["SENSA_IG_DM_365D"]},
+        ]}
+        with (patch.object(self.server, "_llm_text", new=AsyncMock(return_value=json.dumps(draft))) as llm,
+              patch.object(self.server, "_event_brief", new=AsyncMock(return_value="Подія"))):
+            plan = await self.server._generate_campaign_plan(self.event, "start")
+        prompt = llm.await_args.args[1]
+        self.assertEqual(plan["audiences"], draft["audiences"])
+        for name in ("SENSA_IG_ENG_30D", "SENSA_IG_ENG_180D", "SENSA_IG_DM_365D", "SENSA_IG_SAVED_365D",
+                     "VO_IG_ENG_180D", "custom_audiences", "exclude_audiences"):
+            self.assertIn(name, prompt)
+        self.assertIn("одне вікно на всю кампанію", prompt)
 
     async def test_link_requires_booking_url_and_unknown_destination_never_calls_graph(self):
         await self.db.events.update_one({"id": self.eid}, {"$unset": {"booking_url": ""}})

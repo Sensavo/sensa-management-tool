@@ -26,6 +26,9 @@ PLACEMENTS = {"instagram_stories": ("instagram", "story"), "instagram_feed": ("i
               "facebook_feed": ("facebook", "feed"), "instagram_reels": ("instagram", "reels"),
               "facebook_reels": ("facebook", "facebook_reels")}
 CTA = {"забронювати": "BOOK_NOW", "дізнатися більше": "LEARN_MORE"}
+SENSA_ENGAGEMENT_WINDOWS = ("SENSA_IG_ENG_30D", "SENSA_IG_ENG_180D")
+DRY_CUSTOM_AUDIENCES = (*SENSA_ENGAGEMENT_WINDOWS, "SENSA_IG_DM_365D",
+                        "SENSA_IG_SAVED_365D", "VO_IG_ENG_180D")
 
 
 class AdsError(ValueError):
@@ -139,6 +142,13 @@ def split_budget(daily, groups):
     if cents == 0:
         raise AdsError("Бюджету недостатньо для всіх груп")
     return [cents + int(i < remainder) for i in range(groups)]
+
+
+def custom_audience_names(audience, field):
+    names = audience.get(field, [])
+    if not isinstance(names, list) or any(not isinstance(name, str) or not name.strip() for name in names):
+        raise AdsError(f"{field} має бути списком непорожніх назв аудиторій")
+    return [name.strip() for name in names]
 
 
 def plan_destination(plan):
@@ -260,6 +270,11 @@ class Graph:
             if args["type"] == "adgeolocation":
                 return {"data": [{"key": key, "name": args["q"], "country_code": "UA", "type": "city"}]}
             return {"data": [{"id": key, "name": args["q"]}]}
+        if method == "GET" and path.endswith("/customaudiences"):
+            return {"data": [
+                {"id": "dry_" + hashlib.sha256(f"{path}/{name}".encode()).hexdigest()[:18], "name": name}
+                for name in DRY_CUSTOM_AUDIENCES
+            ]}
         if path.endswith("/insights"):
             return {"data": []}
         if path.endswith("/adimages"):
@@ -286,6 +301,27 @@ class Graph:
             if not self.instagram:
                 raise AdsError("До сторінки не підʼєднано Instagram")
         return account
+
+    async def custom_audience_ids(self, call, names):
+        ids = {}
+        path = self.account + "/customaudiences"
+        args = {"fields": "id,name", "limit": 100}
+        seen_cursors = set()
+        while names - ids.keys():
+            page = await call("GET", path, args)
+            for audience in page["data"]:
+                key = audience["name"].casefold()
+                if key in names:
+                    ids.setdefault(key, audience["id"])
+            paging = page.get("paging") or {}
+            if not paging.get("next") or names <= ids.keys():
+                break
+            cursor = (paging.get("cursors") or {}).get("after")
+            if not cursor or cursor in seen_cursors:
+                raise AdsError("Не вдалося прочитати всі сторінки спеціальних аудиторій Meta", 502)
+            seen_cursors.add(cursor)
+            args = {**args, "after": cursor}
+        return ids
 
 
 class Executor:
@@ -432,6 +468,7 @@ class Executor:
                    "spent_by_month": {}, "meta": {"campaign_id": None, "adset_ids": [], "ad_ids": [],
                                                   "image_hash": None},
                    "plan": plan, "destination": destination, "ops": [], "pending_ops": [], "unmatched_interests": [],
+                   "unmatched_custom_audiences": [],
                    "fill_at_start": self.fill_state(event)["fill_percent"], "created_at": instant.isoformat(),
                    "updated_at": instant.isoformat()}
             await self.rows.insert_one(dict(row))
@@ -465,6 +502,14 @@ class Executor:
         amounts = split_budget(row["daily_budget"], len(audiences))
         city = self.settings.targeting_city
         radii = [geo_radius(a.get("geo"), city) for a in audiences]
+        custom_specs = [(custom_audience_names(a, "custom_audiences"),
+                         custom_audience_names(a, "exclude_audiences")) for a in audiences]
+        requested_names = {}
+        for includes, excludes in custom_specs:
+            for name in includes + excludes:
+                requested_names.setdefault(name.casefold(), name)
+        if all(name.casefold() in requested_names for name in SENSA_ENGAGEMENT_WINDOWS):
+            raise AdsError("Для взаємодії з Instagram Sensa виберіть одне вікно: 30 або 180 днів")
         image_field = "ad_image_hash_dry" if graph.dry else "ad_image_hash"
         image = event.get(image_field)
         if graph.dry and not image:
@@ -474,14 +519,30 @@ class Executor:
         for c in creatives:
             creative_data(c, url, image)
         await graph.identity(call)
+        custom_ids = await graph.custom_audience_ids(call, requested_names.keys())
+        unmatched_custom = [name for key, name in requested_names.items() if key not in custom_ids]
+        if unmatched_custom:
+            await self.rows.update_one({"id": cid}, {"$set": {"unmatched_custom_audiences": unmatched_custom}})
+
+        def resolve_audiences(names):
+            keys = (name.casefold() for name in names)
+            return {custom_ids[key]: requested_names[key] for key in keys if key in custom_ids}
+
+        includes_by_group = [resolve_audiences(includes) for includes, _ in custom_specs]
+        warm = {aid: name for included in includes_by_group for aid, name in included.items()}
         cities = (await call("GET", "search", {"type": "adgeolocation", "location_types": ["city"],
                                                "q": city, "locale": "uk_UA"}))["data"]
         city_key = next((c["key"] for c in cities if c.get("country_code") == "UA" and
                          c.get("type") == "city" and c["name"].casefold() == city.casefold()), None)
         if not city_key:
             raise AdsError(f"Місто {city} не знайдене в Meta")
-        targets, unmatched = [], []
-        for a, radius in zip(audiences, radii):
+        groups, skipped, unmatched = [], [], []
+        for a, radius, (includes, excludes), included, cents in zip(
+            audiences, radii, custom_specs, includes_by_group, amounts
+        ):
+            if includes and not included:
+                skipped.append(a["name"])
+                continue
             location = {"key": city_key}
             location.update(radius=radius, distance_unit="kilometer")
             lo, hi = a.get("age_min"), a.get("age_max")
@@ -505,13 +566,29 @@ class Executor:
                     unmatched.append(name)
             if interests:
                 target["flexible_spec"] = [{"interests": interests}]
-            targets.append(target)
+            excluded = resolve_audiences(excludes)
+            if included:
+                target["custom_audiences"] = [{"id": aid} for aid in included]
+            else:
+                excluded.update(warm)
+            if excluded:
+                target["excluded_custom_audiences"] = [{"id": aid} for aid in excluded]
+            prepared = dict(a, custom_audiences=list(included.values()), exclude_audiences=list(excluded.values()))
+            groups.append((prepared, target, cents))
+        if not groups:
+            raise AdsError("У Meta не знайдено жодної теплої аудиторії з плану: " + ", ".join(unmatched_custom))
         if not image:
             encoded = base64.b64encode(image_bytes).decode()
             result = await call("POST", graph.account + "/adimages", {"bytes": encoded})
             image = next(iter(result["images"].values()))["hash"]
             await self.db.events.update_one({"id": event["id"]}, {"$set": {image_field: image}})
-        await self.rows.update_one({"id": cid}, {"$set": {"meta.image_hash": image, "unmatched_interests": unmatched}})
+        fields = {"meta.image_hash": image, "unmatched_interests": unmatched}
+        if requested_names:
+            fields["prepared_audiences"] = [audience for audience, _, _ in groups]
+        if skipped:
+            fields["skipped_audiences"] = skipped
+            fields["daily_budget"] = sum(cents for _, _, cents in groups) / 100
+        await self.rows.update_one({"id": cid}, {"$set": fields})
         title = event.get("title") or event["id"]
         await self.renew()
         await self.rows.update_one({"id": cid}, {"$set": {"creation_started": True}})
@@ -519,7 +596,7 @@ class Executor:
                               {"name": title, "objective": objective, "status": "PAUSED",
                                "special_ad_categories": [], "is_adset_budget_sharing_enabled": False})
         await self.rows.update_one({"id": cid}, {"$set": {"meta.campaign_id": campaign["id"]}})
-        for a, target, cents in zip(audiences, targets, amounts):
+        for a, target, cents in groups:
             args = {"name": a["name"], "campaign_id": campaign["id"], "daily_budget": cents,
                     "end_time": row["ends_at"], "billing_event": "IMPRESSIONS", "bid_strategy": "LOWEST_COST_WITHOUT_CAP",
                     "optimization_goal": "CONVERSATIONS" if direct else "LINK_CLICKS",
