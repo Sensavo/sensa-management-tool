@@ -27,6 +27,11 @@ from contextlib import asynccontextmanager
 from zoneinfo import ZoneInfo
 import html
 
+if __package__:
+    from . import meta_ads
+else:
+    import meta_ads
+
 try:
     from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
     from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
@@ -627,6 +632,7 @@ class PriceTier(BaseModel):
 
 class EventCreate(BaseModel):
     title: str
+    booking_url: Optional[str] = None
     date: str
     price: float
     description: str = ""
@@ -640,6 +646,7 @@ class EventCreate(BaseModel):
 
 class EventUpdate(BaseModel):
     title: Optional[str] = None
+    booking_url: Optional[str] = None
     date: Optional[str] = None
     price: Optional[float] = None
     description: Optional[str] = None
@@ -654,6 +661,8 @@ class Event(BaseModel):
     
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     title: str
+    ad_image_hash: Optional[str] = None
+    booking_url: Optional[str] = None
     date: str
     price: float
     description: str = ""
@@ -715,7 +724,9 @@ class Settings(BaseModel):
     ai_executor_enabled: bool = False
     targeting_city: str = "Львів"
     targeting_daily_budget_min: int = 150
-    targeting_daily_budget_max: int = 600
+    targeting_daily_budget_max: int = Field(default=600, ge=0)
+    targeting_event_cap: int = Field(default=3000, ge=0)
+    targeting_monthly_cap: int = Field(default=15000, ge=0)
 
 class TaskCompletionRequest(BaseModel):
     event_id: str
@@ -4167,19 +4178,9 @@ async def _generate_campaign_plan(event: dict, kind: str, feedback: str = "") ->
 
     plan["kind"] = kind
     plan["state"] = state
-    # Межі перевіряє код, а не довіра до моделі.
-    try:
-        plan["daily_budget"] = max(budget_min, min(budget_max, int(float(plan.get("daily_budget") or budget_min))))
-    except (TypeError, ValueError):
-        plan["daily_budget"] = budget_min
-    try:
-        days = int(float(plan.get("days") or 1))
-    except (TypeError, ValueError):
-        days = 1
-    if state["days_left"] is not None:
-        days = max(1, min(days, max(1, state["days_left"])))
-    plan["days"] = days
-    plan["total_budget"] = plan["daily_budget"] * days
+    # Зберігаємо бюджет і тривалість моделі: виконавець відмовить з поясненням.
+    if type(plan.get("daily_budget")) in (int, float) and type(plan.get("days")) is int:
+        plan["total_budget"] = plan["daily_budget"] * plan["days"]
     # Ціна броні не може наближатися до ціни квитка: модель охоче ставить
     # max_cpa вище за виручку з місця.
     kpi = plan.get("kpi") if isinstance(plan.get("kpi"), dict) else {}
@@ -6602,6 +6603,19 @@ async def get_settings_endpoint():
 async def update_settings(settings_data: dict):
     current = await get_settings()
     
+    targeting = {key: value for key, value in settings_data.items()
+                 if key in ("targeting_city", "targeting_daily_budget_min", "targeting_daily_budget_max",
+                            "targeting_event_cap", "targeting_monthly_cap")}
+    if targeting:
+        try:
+            validated = Settings(**{**current.model_dump(), **targeting})
+        except ValidationError:
+            raise HTTPException(422, "Некоректні налаштування реклами")
+        if not validated.targeting_city.strip():
+            raise HTTPException(422, "Укажіть місто")
+        await db.settings.update_one({"id": "global_settings"},
+                                     {"$set": {k: getattr(validated, k) for k in targeting}}, upsert=True)
+
     if "altegio_service_mappings" in settings_data:
         mappings = {**DEFAULT_ALTEGIO_SERVICE_MAPPINGS}
         for key, value in (settings_data.get("altegio_service_mappings") or {}).items():
@@ -9631,6 +9645,55 @@ async def finance_sync_loop():
 
 
 # Include router
+async def _ads_executor():
+    return meta_ads.Executor(db, await get_settings(), send_telegram, _event_fill_state)
+
+
+@app.exception_handler(meta_ads.AdsError)
+async def _ads_error(request: Request, exc: meta_ads.AdsError):
+    return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
+
+
+@api_router.get("/admin/ads/status")
+async def ads_status():
+    graph = meta_ads.Graph()
+    try:
+        account = await graph.identity(graph.request)
+    except meta_ads.AdsError as exc:
+        return {"dry_run": graph.dry, "token_valid": None if graph.dry or exc.status != 401 else False,
+                "account_name": None, "error": str(exc)}
+    return {"dry_run": graph.dry, "token_valid": None if graph.dry else True,
+            "account_name": account["name"], "account_id": graph.account, "instagram_id": graph.instagram}
+
+
+@api_router.get("/ads")
+async def ads_list():
+    executor = await _ads_executor()
+    return await db.ad_campaigns.find({"dry_run": executor.graph.dry},
+                                      {"_id": 0, "plan": 0, "ops": 0}).sort("created_at", -1).to_list(None)
+
+
+@api_router.post("/ads")
+async def ads_from_plan(payload: dict):
+    run_id = payload.get("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        raise HTTPException(422, "Потрібен run_id")
+    return await (await _ads_executor()).create(run_id)
+
+
+@api_router.get("/ads/{campaign_id}")
+async def ads_detail(campaign_id: str):
+    executor = await _ads_executor()
+    row = await executor.get(campaign_id)
+    stats = await executor.stats(row)
+    return {**await executor.get(campaign_id), "stats": stats}
+
+
+@api_router.post("/ads/{campaign_id}/ops")
+async def ads_operation(campaign_id: str, payload: dict):
+    return await (await _ads_executor()).operate(campaign_id, payload)
+
+
 app.include_router(api_router)
 
 app.add_middleware(

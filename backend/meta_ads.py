@@ -1,0 +1,601 @@
+"""Виконавець реклами. Всі суми в БД—гривні, в запитах Graph—копійки."""
+import asyncio
+import base64
+import calendar
+import hashlib
+import html
+import json
+import logging
+import os
+import re
+import uuid
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from zoneinfo import ZoneInfo
+
+import httpx
+from pymongo.errors import DuplicateKeyError
+
+KYIV = ZoneInfo("Europe/Kyiv")
+DAY = timedelta(days=1)
+OBJECTIVES = {"traffic": "OUTCOME_TRAFFIC", "conversions": "OUTCOME_TRAFFIC",
+              "engagement": "OUTCOME_ENGAGEMENT"}
+PLACEMENTS = {"instagram_stories": ("instagram", "story"), "instagram_feed": ("instagram", "stream"),
+              "facebook_feed": ("facebook", "feed"), "instagram_reels": ("instagram", "reels"),
+              "facebook_reels": ("facebook", "facebook_reels")}
+CTA = {"забронювати": "BOOK_NOW", "дізнатися більше": "LEARN_MORE"}
+
+
+class AdsError(ValueError):
+    def __init__(self, message, status=422):
+        super().__init__(message)
+        self.status = status
+
+
+class BudgetExceeded(AdsError):
+    def __init__(self, label, total, limit):
+        self.total, self.limit = total, limit
+        super().__init__(f"{label}: {total:g} ₴ за межі {limit:g} ₴", 409)
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def money(value):
+    try:
+        number = Decimal(str(value))
+        if number.is_finite() and number >= 0 and number == number.quantize(Decimal(".01")):
+            return number
+    except (InvalidOperation, ValueError):
+        pass
+    raise AdsError("Сума має бути невідʼємним числом з точністю до копійки")
+
+
+def validate_end(event, end, instant):
+    deadline = datetime.combine(date.fromisoformat(event["date"][:10]) - DAY, time(21), KYIV)
+    if not instant < end <= deadline:
+        raise AdsError("Показ має завершитись у майбутньому, до 21:00 дня перед подією включно")
+
+
+def plan_end(event, days, instant):
+    if type(days) is not int or days < 1:
+        raise AdsError("У плані потрібна додатна кількість днів")
+    today = instant.astimezone(KYIV).date()
+    last = date.fromisoformat(event["date"][:10]) - DAY
+    if days > (last - today).days + 1:
+        raise AdsError("Тривалість плану виходить за день перед подією")
+    end_day = today + (days - 1) * DAY
+    end = datetime.combine(end_day, time(21) if end_day == last else time(23, 59, 59), KYIV)
+    validate_end(event, end, instant)
+    return end
+
+
+def budget_limits(campaign, rows, settings, revenue_left, daily, instant):
+    daily = money(daily)
+    if daily <= 0:
+        raise AdsError("Денний бюджет має бути додатним")
+    if daily > settings.targeting_daily_budget_max:
+        raise BudgetExceeded("Денний бюджет", daily, settings.targeting_daily_budget_max)
+    today = instant.astimezone(KYIV).date()
+    event_total = Decimal(0)
+    monthly = {}
+    candidate_end = datetime.fromisoformat(campaign["ends_at"]).astimezone(KYIV).date()
+    for row in rows:
+        same_event = row["event_id"] == campaign["event_id"]
+        if same_event:
+            event_total += money(row["spent_total"])
+        for month, spent in row.get("spent_by_month", {}).items():
+            monthly[month] = monthly.get(month, 0) + money(spent)
+        if row["status"] != "active" or row["id"] == campaign["id"]:
+            continue
+        end = datetime.fromisoformat(row["ends_at"]).astimezone(KYIV)
+        if end <= instant:
+            continue
+        rate = max(money(row["daily_budget"]), money(row.get("budget_pending", 0)))
+        if same_event:
+            event_total += rate * ((end.date() - today).days + 1)
+        for month, count in month_days(today, end.date()):
+            monthly[month] = monthly.get(month, 0) + rate * count
+    event_total += daily * ((candidate_end - today).days + 1)
+    cap = min(money(settings.targeting_event_cap), money(revenue_left) / 5)
+    if event_total > cap:
+        raise BudgetExceeded("Бюджет події", event_total, cap)
+    for month, count in month_days(today, candidate_end):
+        total = monthly.get(month, 0) + daily * count
+        if total > settings.targeting_monthly_cap:
+            raise BudgetExceeded(f"Бюджет за {month}", total, settings.targeting_monthly_cap)
+
+
+def month_days(start, end):
+    while start <= end:
+        last = min(end, start.replace(day=calendar.monthrange(start.year, start.month)[1]))
+        yield start.strftime("%Y-%m"), (last - start).days + 1
+        start = last + DAY
+
+
+def geo_radius(geo, city):
+    match = re.fullmatch(re.escape(city.strip()) +
+                         r"(?:\s*[,+(—-]?\s*(?:радіус(?:ом)?\s*)?(\d+(?:[.,]\d+)?)\s*км\s*\)?)?",
+                         str(geo).strip(), re.I)
+    if not match:
+        raise AdsError(f"Дозволено лише місто {city} з радіусом до 30 км")
+    radius = float((match.group(1) or "0").replace(",", "."))
+    if radius > 30:
+        raise AdsError("Радіус перевищує 30 км")
+    return radius
+
+
+def split_budget(daily, groups):
+    cents, remainder = divmod(int(money(daily) * 100), groups)
+    if cents == 0:
+        raise AdsError("Бюджету недостатньо для всіх груп")
+    return [cents + int(i < remainder) for i in range(groups)]
+
+
+def landing_url(event):
+    url = urlsplit(event.get("booking_url") or "")
+    if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password:
+        raise AdsError("Потрібне booking_url події")
+    pairs = [(k, v) for k, v in parse_qsl(url.query, keep_blank_values=True)
+             if k not in ("utm_source", "utm_campaign")]
+    pairs.extend([("utm_source", "meta"), ("utm_campaign", event["id"])])
+    return urlunsplit(url._replace(query=urlencode(pairs)))
+
+
+def link_data(creative, url, image):
+    if not isinstance(creative, dict):
+        raise AdsError("Некоректний креатив")
+    hook, body, title = (creative.get(k) for k in ("hook", "primary_text", "headline"))
+    if not all(isinstance(v, str) and v.strip() for v in (hook, body, title)):
+        raise AdsError("У креативі потрібні hook, primary_text і headline")
+    message = hook + "\n\n" + body
+    if len(title) > 40 or len(message) > 2200 or creative.get("cta") not in CTA:
+        raise AdsError("Перевірте довжину тексту, заголовок до 40 символів і CTA")
+    return {"link": url, "image_hash": image, "message": message, "name": title,
+            "call_to_action": {"type": CTA[creative["cta"]], "value": {"link": url}}}
+
+
+def placements(names):
+    result = {"publisher_platforms": []}
+    if not isinstance(names, list) or not names:
+        raise AdsError("Не вказано місця показу")
+    for name in names:
+        if not isinstance(name, str):
+            raise AdsError("Некоректне місце показу")
+        for key in (("instagram_reels", "facebook_reels") if name == "reels" else (name,)):
+            if key not in PLACEMENTS:
+                raise AdsError(f"Невідоме місце показу: {key}")
+            platform, position = PLACEMENTS[key]
+            for field, value in (("publisher_platforms", platform), (platform + "_positions", position)):
+                if value not in result.setdefault(field, []):
+                    result[field].append(value)
+    return result
+
+
+class Graph:
+    def __init__(self):
+        self.token = os.getenv("META_ACCESS_TOKEN", "").strip()
+        self.dry = not self.token or os.getenv("ADS_DRY_RUN", "1").strip() != "0"
+        self.account = os.getenv("META_AD_ACCOUNT_ID", "").strip()
+        self.page = os.getenv("META_PAGE_ID") or "261958723675100"
+        self.instagram = os.getenv("META_INSTAGRAM_ID", "").strip()
+        version = os.getenv("META_API_VERSION") or "v25.0"
+        if not re.fullmatch(r"v\d+\.\d+", version):
+            raise AdsError("Некоректна версія Meta API")
+        self.base = f"https://graph.facebook.com/{version}/"
+
+    async def request(self, method, path, args):
+        if self.dry:
+            return self.simulate(method, path, args)
+        try:
+            async with httpx.AsyncClient(timeout=20) as client:
+                url = self.base + path
+                payload = {k: json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v)
+                           for k, v in args.items()}
+                kwargs = {"params": payload} if method == "GET" else {"data": payload}
+                response = await client.request(method, url, headers={"Authorization": "Bearer " + self.token}, **kwargs)
+                data = response.json()
+                if not isinstance(data, dict) or response.is_error or "error" in data:
+                    error = data.get("error", {}) if isinstance(data, dict) else {}
+                    status = 401 if error.get("code") == 190 or response.status_code == 401 else 502
+                    raise AdsError(f"Meta відхилила запит (HTTP {response.status_code}, код {error.get('code', '—')})", status)
+                return data
+        except (httpx.HTTPError, ValueError) as exc:
+            if isinstance(exc, AdsError):
+                raise
+            raise AdsError("Не вдалося підтвердити відповідь Meta", 502) from None
+
+    def simulate(self, method, path, args):
+        key = "dry_" + hashlib.sha256(json.dumps([path, args], sort_keys=True).encode()).hexdigest()[:18]
+        if path == "me/adaccounts":
+            return {"data": [{"id": self.account or "dry_account", "name": "dry-run", "currency": "UAH"}]}
+        if args.get("fields") == "instagram_business_account":
+            return {"instagram_business_account": {"id": self.instagram or "dry_instagram"}}
+        if path == "search":
+            if args["type"] == "adgeolocation":
+                return {"data": [{"key": key, "name": args["q"], "country_code": "UA", "type": "city"}]}
+            return {"data": [{"id": key, "name": args["q"]}]}
+        if path.endswith("/insights"):
+            return {"data": []}
+        if path.endswith("/adimages"):
+            return {"images": {"image": {"hash": key}}}
+        if method == "GET":
+            return {"id": self.account or "dry_account", "name": "dry-run", "currency": "UAH"}
+        return {"id": "dry_" + uuid.uuid4().hex} if "/" in path else {"success": True}
+
+    async def identity(self, call):
+        if self.account:
+            account = await call("GET", self.account, {"fields": "id,name,currency"})
+        else:
+            accounts = (await call("GET", "me/adaccounts", {"fields": "id,name,currency"}))["data"]
+            account = next((a for a in accounts if a["id"] == "act_10200173355838932"), None)
+            if not account and len(accounts) != 1:
+                raise AdsError("Укажіть META_AD_ACCOUNT_ID")
+            account = account or accounts[0]
+            self.account = account["id"]
+        if account.get("currency") != "UAH":
+            raise AdsError("Валюта рекламного кабінету має бути UAH")
+        if not self.instagram:
+            page = await call("GET", self.page, {"fields": "instagram_business_account"})
+            self.instagram = (page.get("instagram_business_account") or {}).get("id")
+            if not self.instagram:
+                raise AdsError("До сторінки не підʼєднано Instagram")
+        return account
+
+
+class Executor:
+    def __init__(self, db, settings, notify, fill_state, clock=None):
+        self.db, self.settings, self.notify = db, settings, notify
+        self.fill_state, self.clock = fill_state, clock or now
+        self.graph = Graph()
+        self.rows = db.ad_campaigns
+        self.writer = ContextVar("ad_writer", default=None)
+
+    @asynccontextmanager
+    async def writing(self):
+        # Спільна для всіх процесів: два одночасні запуски не можуть зайняти один залишок.
+        key = "meta_ads_writer_" + ("dry" if self.graph.dry else "live")
+        owner = uuid.uuid4().hex
+        stamp = now()
+        try:
+            await self.db.ad_locks.update_one({"_id": key, "expires_at": {"$lte": stamp}},
+                {"$set": {"owner": owner, "expires_at": stamp + timedelta(minutes=2)}}, upsert=True)
+        except DuplicateKeyError:
+            raise AdsError("Інша зміна кампанії ще не завершена", 409)
+        token = self.writer.set({"_id": key, "owner": owner})
+        try:
+            yield
+        finally:
+            self.writer.reset(token)
+            await self.db.ad_locks.delete_one({"_id": key, "owner": owner})
+
+    async def renew(self):
+        owner = self.writer.get()
+        if owner:
+            stamp = now()
+            result = await self.db.ad_locks.update_one({**owner, "expires_at": {"$gt": stamp}},
+                {"$set": {"expires_at": stamp + timedelta(minutes=2)}})
+            if not result.matched_count:
+                raise AdsError("Строк блокування минув, повторіть операцію", 409)
+
+    async def get(self, cid):
+        row = await self.rows.find_one({"id": cid, "dry_run": self.graph.dry}, {"_id": 0})
+        if not row:
+            raise AdsError("Кампанію не знайдено в цьому режимі", 404)
+        return row
+
+    async def record(self, cid, by, op, args, result=None, error=None):
+        stamp = self.clock().isoformat()
+        entry = dict(at=stamp, by=by, op=op, args=args, result=result, error=error)
+        await self.rows.update_one({"id": cid}, {"$push": {"ops": entry}, "$set": {"updated_at": stamp}})
+
+    async def call(self, cid, by, method, path, args):
+        logged = {k: v for k, v in args.items() if k != "bytes"}
+        if "bytes" in args:
+            logged["image_content_sha256"] = hashlib.sha256(args["bytes"].encode()).hexdigest()
+        audit = {"method": method, "path": path, "body": logged}
+        if self.graph.dry:
+            logging.info("Meta dry-run %s", audit)
+        await self.renew()
+        try:
+            result = await asyncio.wait_for(self.graph.request(method, path, args), timeout=30)
+        except asyncio.TimeoutError:
+            await self.record(cid, by, "graph", audit, error="Час очікування відповіді Meta минув")
+            raise AdsError("Час очікування відповіді Meta минув", 502) from None
+        except AdsError as exc:
+            await self.record(cid, by, "graph", audit, error=str(exc))
+            raise
+        # paging.next може містити токен. Записуємо дані, потрібні для історії.
+        await self.record(cid, by, "graph", audit, {k: v for k, v in result.items() if k != "paging"})
+        return result
+
+    async def event(self, eid):
+        event = await self.db.events.find_one({"id": eid}, {"_id": 0})
+        if not event:
+            raise AdsError("Подію не знайдено", 404)
+        return event
+
+    async def stats(self, row):
+        if not row["meta"]["campaign_id"]:
+            return {}
+        path = row["meta"]["campaign_id"] + "/insights"
+        stats = {}
+        month = self.clock().astimezone(KYIV).strftime("%Y-%m")
+        for preset in ("maximum", "this_month"):
+            data = await self.call(row["id"], "auto", "GET", path,
+                                   {"fields": "spend,clicks,cpc,impressions", "date_preset": preset})
+            stats[preset] = next(iter(data["data"]), {})
+        if not self.graph.dry:
+            await self.rows.update_one({"id": row["id"]}, {"$set": {
+                "spent_total": float(money(stats["maximum"].get("spend", 0))),
+                "spent_by_month." + month: float(money(stats["this_month"].get("spend", 0)))}})
+        return stats
+
+    async def limits(self, row, event, daily, by):
+        instant = self.clock()
+        end = datetime.fromisoformat(row["ends_at"])
+        validate_end(event, end, instant)
+        state = self.fill_state(event)
+        query = {"dry_run": self.graph.dry}
+        fields = {"ops": 0, "plan": 0}
+        async def check():
+            rows = await self.rows.find(query, fields).to_list(None)
+            budget_limits(row, rows, self.settings, state["revenue_left"], daily, instant)
+            return rows
+        try:
+            rows = await check()
+            if not self.graph.dry:
+                for other in rows:
+                    if other["meta"]["campaign_id"]:
+                        await self.stats(other)
+                await check()
+        except BudgetExceeded as exc:
+            title = html.escape(str(event.get("title") or event["id"]))
+            reason = html.escape(str(exc))
+            messages = {"marketer": f"план для «{title}» перевищує ліміт. {reason}. як змінити план?",
+                        "manager": f"операцію для «{title}» зупинено. {reason}. відповідальному за рекламу потрібне рішення."}
+            await self.record(row["id"], by, "budget_refused", {"daily_budget": float(money(daily))},
+                              error=str(exc))
+            for role, message in messages.items():
+                delivered = False if self.graph.dry else await self.notify(role, message)
+                await self.record(row["id"], "auto", "notify", {"recipient": role, "message": message},
+                                  {"dry_run": self.graph.dry, "delivered": delivered})
+            raise
+
+    async def create(self, run_id, image_bytes=None):
+        async with self.writing():
+            run = await self.db.task_runs.find_one({"id": run_id}, {"_id": 0})
+            if not run or not isinstance(run.get("plan"), dict):
+                raise AdsError("У task_runs не знайдено план", 404)
+            event = await self.event(run["event_id"])
+            existing = await self.rows.find_one({"run_id": run_id, "dry_run": self.graph.dry,
+                                                 "status": {"$ne": "failed"}}, {"_id": 0})
+            if existing:
+                return existing
+            if await self.rows.find_one({"run_id": run_id, "dry_run": self.graph.dry, "creation_started": True}):
+                raise AdsError("Створення вже починалося. Звірте ідентифікатори й останню операцію в журналі", 409)
+            plan = run["plan"]
+            if plan.get("kind", "start") != "start":
+                raise AdsError("Нову кампанію можна створити лише з плану запуску")
+            instant = self.clock()
+            cid = uuid.uuid4().hex
+            row = {"id": cid, "event_id": event["id"], "run_id": run_id, "kind": "start", "status": "failed",
+                   "dry_run": self.graph.dry, "daily_budget": 0, "ends_at": None, "spent_total": 0,
+                   "spent_by_month": {}, "meta": {"campaign_id": None, "adset_ids": [], "ad_ids": [],
+                                                  "image_hash": None},
+                   "plan": plan, "ops": [], "pending_ops": [], "unmatched_interests": [],
+                   "fill_at_start": self.fill_state(event)["fill_percent"], "created_at": instant.isoformat(),
+                   "updated_at": instant.isoformat()}
+            await self.rows.insert_one(dict(row))
+            try:
+                daily = money(plan.get("daily_budget"))
+                end = plan_end(event, plan.get("days"), instant)
+                row.update(daily_budget=float(daily), ends_at=end.isoformat())
+                await self.rows.update_one({"id": cid}, {"$set": {"daily_budget": float(daily), "ends_at": row["ends_at"]}})
+                await self.limits(row, event, daily, "vo")
+                await self.build(row, event, image_bytes)
+            except (AdsError, KeyError, TypeError, ValueError) as exc:
+                error = exc if isinstance(exc, AdsError) else AdsError("Некоректна структура плану чи відповіді Meta")
+                await self.record(cid, "vo", "create", {"run_id": run_id}, error=str(error))
+                raise error
+            await self.rows.update_one({"id": cid}, {"$set": {"status": "paused"}})
+            await self.record(cid, "vo", "create", {"run_id": run_id}, {"status": "paused"})
+            return await self.get(cid)
+
+    async def build(self, row, event, image_bytes):
+        cid, plan, graph = row["id"], row["plan"], self.graph
+        async def call(method, path, args):
+            return await self.call(cid, "vo", method, path, args)
+        audiences, creatives = plan.get("audiences"), plan.get("creatives")
+        if not isinstance(audiences, list) or not audiences or not isinstance(creatives, list) or not creatives:
+            raise AdsError("План має містити аудиторії й креативи")
+        url = landing_url(event)
+        objective = OBJECTIVES.get(plan.get("objective"))
+        if not objective:
+            raise AdsError("Невідома ціль кампанії")
+        positions = placements(plan.get("placements"))
+        amounts = split_budget(row["daily_budget"], len(audiences))
+        city = self.settings.targeting_city
+        radii = [geo_radius(a.get("geo"), city) for a in audiences]
+        image_field = "ad_image_hash_dry" if graph.dry else "ad_image_hash"
+        image = event.get(image_field)
+        if graph.dry and not image:
+            image = event.get("ad_image_hash")
+        if not image and not image_bytes:
+            raise AdsError("Потрібне фото події")
+        for c in creatives:
+            link_data(c, url, image)
+        await graph.identity(call)
+        cities = (await call("GET", "search", {"type": "adgeolocation", "location_types": ["city"],
+                                               "q": city, "locale": "uk_UA"}))["data"]
+        city_key = next((c["key"] for c in cities if c.get("country_code") == "UA" and
+                         c.get("type") == "city" and c["name"].casefold() == city.casefold()), None)
+        if not city_key:
+            raise AdsError(f"Місто {city} не знайдене в Meta")
+        targets, unmatched = [], []
+        for a, radius in zip(audiences, radii):
+            location = {"key": city_key}
+            location.update(radius=radius, distance_unit="kilometer")
+            lo, hi = a.get("age_min"), a.get("age_max")
+            if type(lo) is not int or type(hi) is not int or not 13 <= lo <= hi <= 65:
+                raise AdsError("Некоректний вік аудиторії")
+            target = dict(positions, age_min=lo, age_max=hi, geo_locations={"cities": [location]})
+            gender = a.get("genders")
+            if gender not in ("all", "men", "women"):
+                raise AdsError("Невідома стать аудиторії")
+            if gender != "all":
+                target["genders"] = [1 if gender == "men" else 2]
+            interests = []
+            if not isinstance(a.get("interests"), list):
+                raise AdsError("Інтереси аудиторії мають бути списком")
+            for name in a["interests"]:
+                found = (await call("GET", "search", {"type": "adinterest", "q": name, "locale": "uk_UA"}))["data"]
+                match = next((i for i in found if i["name"].casefold() == name.casefold()), None)
+                if match:
+                    interests.append({"id": match["id"], "name": match["name"]})
+                else:
+                    unmatched.append(name)
+            if interests:
+                target["flexible_spec"] = [{"interests": interests}]
+            targets.append(target)
+        if not image:
+            encoded = base64.b64encode(image_bytes).decode()
+            result = await call("POST", graph.account + "/adimages", {"bytes": encoded})
+            image = next(iter(result["images"].values()))["hash"]
+            await self.db.events.update_one({"id": event["id"]}, {"$set": {image_field: image}})
+        await self.rows.update_one({"id": cid}, {"$set": {"meta.image_hash": image, "unmatched_interests": unmatched}})
+        title = event.get("title") or event["id"]
+        await self.renew()
+        await self.rows.update_one({"id": cid}, {"$set": {"creation_started": True}})
+        campaign = await call("POST", graph.account + "/campaigns",
+                              {"name": title, "objective": objective, "status": "PAUSED",
+                               "special_ad_categories": [], "is_adset_budget_sharing_enabled": False})
+        await self.rows.update_one({"id": cid}, {"$set": {"meta.campaign_id": campaign["id"]}})
+        for a, target, cents in zip(audiences, targets, amounts):
+            args = {"name": a["name"], "campaign_id": campaign["id"], "daily_budget": cents,
+                    "end_time": row["ends_at"], "billing_event": "IMPRESSIONS", "bid_strategy": "LOWEST_COST_WITHOUT_CAP",
+                    "optimization_goal": "POST_ENGAGEMENT" if objective == "OUTCOME_ENGAGEMENT" else "LINK_CLICKS",
+                    "targeting": target, "status": "PAUSED"}
+            adset = (await call("POST", graph.account + "/adsets", args))["id"]
+            await self.rows.update_one({"id": cid}, {"$push": {"meta.adset_ids": adset}})
+            for creative in creatives:
+                await self.add_ad(row, adset, creative, url, image, "vo", "PAUSED")
+
+    async def add_ad(self, row, group, creative, url, image, by, status):
+        link = link_data(creative, url, image)
+        story = {"page_id": self.graph.page, "instagram_user_id": self.graph.instagram, "link_data": link}
+        result = await self.call(row["id"], by, "POST", self.graph.account + "/ads",
+                                 {"name": creative["headline"], "adset_id": group, "status": status,
+                                  "creative": {"object_story_spec": story}})
+        await self.rows.update_one({"id": row["id"]}, {"$push": {"meta.ad_ids": result["id"]}})
+
+    async def operate(self, cid, operation, *, by="claude", trusted=False, approval_id=None):
+        """Бот після перевірки ролі передає approval_id або trusted для керування кампанією."""
+        async with self.writing():
+            row = await self.get(cid)
+            if approval_id:
+                if not trusted:
+                    raise AdsError("Потрібне підтвердження маркетолога", 403)
+                pending = next((x for x in row["pending_ops"] if x["id"] == approval_id), None)
+                if not pending:
+                    raise AdsError("Запит на погодження не знайдено", 404)
+                operation = pending["operation"]
+            op = operation.get("op")
+            try:
+                result = await self.change(row, operation, by, trusted)
+            except AdsError as exc:
+                await self.record(cid, by, str(op), operation, error=str(exc))
+                raise
+            if approval_id:
+                await self.rows.update_one({"id": cid}, {"$pull": {"pending_ops": {"id": approval_id}}})
+            await self.record(cid, by, op, operation, result)
+            return result
+
+    async def change(self, row, operation, by, trusted):
+        op, cid, meta = operation.get("op"), row["id"], row["meta"]
+        allowed = {"pause_ad", "pause_adset", "set_daily_budget", "new_ad", "stop_campaign", "nothing"}
+        if trusted:
+            allowed.update({"activate", "pause_campaign"})
+        if not isinstance(op, str) or op not in allowed:
+            raise AdsError("Недозволена операція")
+        if row["status"] not in ("active", "paused"):
+            raise AdsError("Кампанія недоступна для змін", 409)
+        event = await self.event(row["event_id"])
+        if op == "nothing":
+            return {"status": row["status"]}
+        if row.get("budget_pending") is not None:
+            repair = trusted and op == "set_daily_budget" and money(operation.get("daily_budget")) == money(row["budget_pending"])
+            if not repair and op not in ("pause_campaign", "stop_campaign"):
+                raise AdsError("Зміна бюджету не завершена: потрібен повтор погодженої суми", 409)
+        increasing = False
+        if op == "set_daily_budget":
+            daily = money(operation.get("daily_budget"))
+            if not daily:
+                raise AdsError("Денний бюджет має бути додатним")
+            increasing = daily > money(row["daily_budget"])
+            if increasing:
+                await self.limits(row, event, daily, by)
+        if op == "new_ad":
+            if operation.get("adset_id") not in meta["adset_ids"]:
+                raise AdsError("Група не належить кампанії")
+            link_data(operation.get("creative"), landing_url(event), meta["image_hash"])
+        state = self.fill_state(event)
+        safe_stop = state["fill_percent"] >= 80 or state["days_left"] == 1
+        if not trusted and (increasing or op == "new_ad" or (op == "stop_campaign" and not safe_stop)):
+            pending = {"id": uuid.uuid4().hex, "operation": operation}
+            await self.rows.update_one({"id": cid}, {"$push": {"pending_ops": pending}})
+            message = "потрібне погодження правки реклами для «{}»: {}. {}".format(
+                html.escape(event.get("title") or event["id"]), op, html.escape(str(operation.get("why", ""))))
+            if not self.graph.dry:
+                await self.notify("marketer", message)
+            return {"status": "pending", "request_id": pending["id"]}
+        async def call(method, path, args):
+            return await self.call(cid, by, method, path, args)
+        status = row["status"]
+        if op == "activate":
+            if status != "active" or row.get("activation_pending"):
+                await self.limits(row, event, row["daily_budget"], by)
+                if not row.get("activated_at"):
+                    for target in meta["adset_ids"] + meta["ad_ids"]:
+                        if target not in row.get("paused_targets", []):
+                            await call("POST", target, {"status": "ACTIVE"})
+                # Резервуємо до останнього запиту: його відповідь може загубитися.
+                await self.renew()
+                await self.rows.update_one({"id": cid}, {"$set": {"status": "active", "activation_pending": True}})
+                await call("POST", meta["campaign_id"], {"status": "ACTIVE"})
+                await self.rows.update_one({"id": cid}, {"$set": {"activated_at": self.clock().isoformat(),
+                                                                  "activation_pending": False}})
+                status = "active"
+        elif op in ("stop_campaign", "pause_campaign"):
+            await call("POST", meta["campaign_id"], {"status": "PAUSED"})
+            status = "stopped" if op == "stop_campaign" else "paused"
+            await self.rows.update_one({"id": cid}, {"$set": {"status": status, "activation_pending": False}})
+        elif op in ("pause_ad", "pause_adset"):
+            key = "ad_id" if op == "pause_ad" else "adset_id"
+            target = operation.get(key)
+            if target not in meta[key + "s"]:
+                raise AdsError("Оголошення або група не належить кампанії")
+            await call("POST", target, {"status": "PAUSED"})
+            await self.rows.update_one({"id": cid}, {"$addToSet": {"paused_targets": target}})
+        elif op == "set_daily_budget":
+            amounts = split_budget(daily, len(meta["adset_ids"]))
+            update = {"daily_budget": float(daily)}
+            await self.renew()
+            await self.rows.update_one({"id": cid}, {"$set": {"budget_pending": float(daily)}})
+            for target, amount in zip(meta["adset_ids"], amounts):
+                await call("POST", target, {"daily_budget": amount})
+            await self.rows.update_one({"id": cid}, {"$set": update, "$unset": {"budget_pending": ""}})
+        elif op == "new_ad":
+            await self.graph.identity(call)
+            await self.add_ad(row, operation["adset_id"], operation["creative"], landing_url(event),
+                              meta["image_hash"], by, "ACTIVE" if row.get("activated_at") else "PAUSED")
+        if op in ("pause_ad", "pause_adset") and not trusted:
+            message = f"реклама для «{html.escape(event.get('title') or event['id'])}»: {op}. " + html.escape(str(operation.get("why", "")))
+            delivered = False if self.graph.dry else await self.notify("marketer", message)
+            await self.record(cid, "auto", "notify", {"recipient": "marketer", "message": message},
+                              {"dry_run": self.graph.dry, "delivered": delivered})
+        return {"status": status, "op": op}
