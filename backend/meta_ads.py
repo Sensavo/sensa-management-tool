@@ -416,7 +416,7 @@ class Graph:
             account = await call("GET", self.account, {"fields": "id,name,currency"})
         else:
             accounts = (await call("GET", "me/adaccounts", {"fields": "id,name,currency"}))["data"]
-            account = next((a for a in accounts if a["id"] == "act_10200173355838932"), None)
+            account = next((a for a in accounts if a["id"] == "act_1703124564809951"), None)
             if not account and len(accounts) != 1:
                 raise AdsError("Укажіть META_AD_ACCOUNT_ID")
             account = account or accounts[0]
