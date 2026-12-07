@@ -133,6 +133,15 @@ def month_days(start, end):
         start = last + DAY
 
 
+AD_NAME_LIMIT = 100
+
+
+def ad_name(text):
+    """Meta відхиляє довгі назви оголошень, а гачок буває на кілька рядків."""
+    name = " ".join(str(text or "").split())
+    return name[:AD_NAME_LIMIT].rstrip() or "оголошення"
+
+
 MIN_CITY_RADIUS_KM = 17.0
 
 
@@ -771,7 +780,7 @@ class Executor:
             if uses_reels:
                 try:
                     result = await call("POST", graph.account + "/ads", {
-                        "name": plan.get("hook") or title, "adset_id": adset, "status": "PAUSED",
+                        "name": ad_name(plan.get("hook") or title), "adset_id": adset, "status": "PAUSED",
                         "creative": reels_creative(plan, graph, url),
                     })
                 except GraphRejected as exc:
@@ -795,7 +804,7 @@ class Executor:
         data = creative_data(creative, url, image)
         story = {"page_id": self.graph.page, "instagram_user_id": self.graph.instagram, "link_data": data}
         result = await self.call(row["id"], by, "POST", self.graph.account + "/ads",
-                                 {"name": creative["headline"], "adset_id": group, "status": status,
+                                 {"name": ad_name(creative["headline"]), "adset_id": group, "status": status,
                                   "creative": {"object_story_spec": story}})
         await self.rows.update_one({"id": row["id"]}, {"$push": {"meta.ad_ids": result["id"]}})
 
