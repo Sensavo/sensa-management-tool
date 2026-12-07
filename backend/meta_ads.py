@@ -235,7 +235,7 @@ def reel_from_url(value):
     }
 
 
-def reels_creative(plan, graph, url):
+def reels_creative(plan, graph, url, profile=""):
     media = plan["creative_media"]
     if (not isinstance(media, dict) or not instagram_permalink(media.get("permalink"))
             or not isinstance(media.get("why"), str) or not media["why"].strip()):
@@ -254,7 +254,14 @@ def reels_creative(plan, graph, url):
             raise AdsError("Некоректний Reels у плані")
         source = {"source_instagram_media_id": media_id}
     if not url:
-        action = {"type": "INSTAGRAM_MESSAGE", "value": {"app_destination": "INSTAGRAM_DIRECT"}}
+        # Meta вимагає link навіть у креативі, що веде в Direct: він показує,
+        # чий це профіль. Беремо адресу самого профілю.
+        if not profile:
+            raise AdsError("Невідоме імʼя профілю Instagram")
+        action = {"type": "INSTAGRAM_MESSAGE", "value": {
+            "app_destination": "INSTAGRAM_DIRECT",
+            "link": f"https://www.instagram.com/{profile}/",
+        }}
     else:
         action = {"type": "BOOK_NOW", "value": {"link": url}}
     # Graph читає source_instagram_media_id на рівні AdCreative для наявної публікації.
@@ -295,6 +302,7 @@ class Graph:
         self.account = os.getenv("META_AD_ACCOUNT_ID", "").strip()
         self.page = os.getenv("META_PAGE_ID") or "261958723675100"
         self.instagram = os.getenv("META_INSTAGRAM_ID", "").strip()
+        self.username = ""
         version = os.getenv("META_API_VERSION") or "v25.0"
         if not re.fullmatch(r"v\d+\.\d+", version):
             raise AdsError("Некоректна версія Meta API")
@@ -334,6 +342,8 @@ class Graph:
         key = "dry_" + hashlib.sha256(json.dumps([path, args], sort_keys=True).encode()).hexdigest()[:18]
         if path == "me/adaccounts":
             return {"data": [{"id": self.account or "dry_account", "name": "dry-run", "currency": "UAH"}]}
+        if args.get("fields") == "username":
+            return {"username": "dry_profile"}
         if args.get("fields") == "instagram_business_account":
             return {"instagram_business_account": {"id": self.instagram or "dry_instagram"}}
         if path == "search":
@@ -391,6 +401,14 @@ class Graph:
             if not self.instagram:
                 raise AdsError("До сторінки не підʼєднано Instagram")
         return self.instagram
+
+    async def instagram_username(self, call):
+        if not self.username:
+            profile = await self.instagram_id(call)
+            self.username = (await call("GET", profile, {"fields": "username"})).get("username")
+            if not self.username:
+                raise AdsError("Не вдалося прочитати імʼя профілю Instagram")
+        return self.username
 
     async def recent_videos(self):
         profile = await self.instagram_id(self.request)
@@ -653,6 +671,7 @@ class Executor:
         destination = campaign_destination(row)
         direct = destination == "direct"
         url = None if direct else landing_url(event)
+        profile = await graph.instagram_username(call) if uses_reels and not url else ""
         objective = "OUTCOME_ENGAGEMENT" if direct else "OUTCOME_TRAFFIC"
         positions = placements(plan.get("placements"), destination)
         amounts = split_budget(row["daily_budget"], len(audiences))
@@ -781,7 +800,7 @@ class Executor:
                 try:
                     result = await call("POST", graph.account + "/ads", {
                         "name": ad_name(plan.get("hook") or title), "adset_id": adset, "status": "PAUSED",
-                        "creative": reels_creative(plan, graph, url),
+                        "creative": reels_creative(plan, graph, url, profile),
                     })
                 except GraphRejected as exc:
                     if (exc.transient or exc.http_status >= 500 or exc.http_status == 429
