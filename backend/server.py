@@ -1473,9 +1473,16 @@ async def _ensure_user_setting(user_id: str) -> dict:
 
 
 async def _find_user_by_chat(chat_id: int) -> Optional[dict]:
-    doc = await db.user_settings.find_one({"telegram_chat_id": chat_id}, {"_id": 0})
-    if doc and doc.get("user_id"):
+    """Коли на чаті кілька ролей, команди відповідають від головної з них."""
+    docs = await db.user_settings.find({"telegram_chat_id": chat_id}, {"_id": 0}).to_list(None)
+    if not docs:
+        return None
+    order = {"marketer": 0, "manager": 1, "smm": 2}
+    docs.sort(key=lambda d: order.get(normalize_assignee(d.get("user_id") or "", ""), 9))
+    doc = docs[0]
+    if doc.get("user_id"):
         doc["user_id"] = normalize_assignee(doc["user_id"])
+    doc["roles"] = [normalize_assignee(d["user_id"]) for d in docs if d.get("user_id")]
     return doc
 
 
@@ -2257,8 +2264,11 @@ async def _telegram_link_chat(update, code: str):
 
     chat = update.effective_chat
     username = update.effective_user.username if update.effective_user else ""
+    # Одна людина може вести кілька ролей: Аля—і менеджер, і смм. Тому чат
+    # лишається привʼязаним до попередніх ролей, знімаємо тільки ту саму роль
+    # з чужого чату.
     await db.user_settings.update_many(
-        {"telegram_chat_id": chat.id},
+        {"telegram_chat_id": chat.id, "user_id": normalize_assignee(doc["user_id"])},
         {"$set": {"telegram_chat_id": None, "telegram_username": ""}},
     )
     await db.user_settings.update_one(
