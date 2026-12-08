@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, HTTPException, Request
+from fastapi import FastAPI, APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -10655,17 +10655,32 @@ async def telegram_ads_command(update, context):
             if not run or shown_proposal:
                 continue
             shown_proposal = True
-            await update.message.reply_text(
-                f"«{title}» · запуск ще не підтверджено · {row['daily_budget']:g} ₴/день",
-                reply_markup=_ad_keyboard(row["id"], ("запустити", "start"), ("скасувати", "cancel")),
-            )
-            continue
-        action = ("пауза", "pause") if active else ("відновити", "resume")
-        status = "активна" if active else "на паузі"
-        await update.message.reply_text(
-            f"«{title}» · {status} · {row['daily_budget']:g} ₴/день",
-            reply_markup=_ad_keyboard(row["id"], action, ("зупинити", "stop")),
-        )
+            status = "запуск ще не підтверджено"
+            buttons = (("запустити", "start"), ("скасувати", "cancel"))
+        else:
+            status = "активна" if active else "на паузі"
+            buttons = (("пауза", "pause") if active else ("відновити", "resume"), ("зупинити", "stop"))
+        parts = [f"«{title}» · {status} · {row['daily_budget']:g} ₴/день"]
+        try:
+            report = await executor.card_stats(row)
+            if report["adset_stats"]:
+                parts.append(f"Групи за {date.fromisoformat(report['adset_stats_date']):%d.%m.%Y}")
+            for group in report["adset_stats"]:
+                if group.get("error"):
+                    parts.append(f"{group['name']}\n{group['error']}")
+                    continue
+                cost = group["cost_per_conversation"]
+                cost_text = f"{cost:.2f} ₴".replace(".", ",") if cost is not None else "—"
+                spend = f"{group['spend']:.2f} ₴".replace(".", ",")
+                parts.append(f"{group['name']}\nВитрати {spend} · покази {group['impressions']} · "
+                             f"охоплення {group['reach']} · кліки {group['clicks']}\n"
+                             f"Розпочаті розмови {group['conversations']} · ціна розмови {cost_text}")
+        except meta_ads.AdsError:
+            parts.append("Статистика груп тимчасово недоступна.")
+        card = "\n\n".join(parts)
+        for offset in range(0, len(card), 3800):
+            await update.message.reply_text(card[offset:offset + 3800], reply_markup=(
+                _ad_keyboard(row["id"], *buttons) if offset + 3800 >= len(card) else None))
 
 
 async def telegram_ads_callback(update, context):
@@ -10835,12 +10850,8 @@ async def _ads_deliver_stop_report(executor, row: dict, tokenless_dry_run: bool)
 
 def _ads_route_metrics(destination: str, insights: dict) -> str:
     if destination == "direct":
-        def conversation_value(field):
-            return next((item.get("value") for item in insights.get(field, [])
-                         if item.get("action_type") == meta_ads.CONVERSATION_STARTED), None)
-
-        count = conversation_value("actions")
-        cost = conversation_value("cost_per_action_type")
+        count = meta_ads.conversation_metric(insights, "actions")
+        cost = meta_ads.conversation_metric(insights, "cost_per_action_type")
         count_label, cost_label = "розпочаті розмови", "ціна розмови"
     else:
         count = insights.get("inline_link_clicks")
@@ -10895,11 +10906,11 @@ async def ads_from_plan(payload: dict):
 
 
 @api_router.get("/ads/{campaign_id}")
-async def ads_detail(campaign_id: str):
+async def ads_detail(campaign_id: str, report_date: Annotated[Optional[date], Query(alias="date")] = None):
     executor = await _ads_executor()
     row = await executor.get(campaign_id)
-    stats = await executor.stats(row)
-    return {**await executor.get(campaign_id), "stats": stats}
+    report = await executor.card_stats(row, report_date)
+    return {**await executor.get(campaign_id), **report}
 
 
 @api_router.post("/ads/{campaign_id}/ops")
