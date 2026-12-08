@@ -308,11 +308,49 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
               patch.object(self.server, "_event_brief", new=AsyncMock(return_value="Подія"))):
             plan = await self.server._generate_campaign_plan(self.event, "start")
         prompt = llm.await_args.args[1]
-        self.assertEqual(plan["audiences"], draft["audiences"])
+        self.assertEqual(plan["audiences"], [draft["audiences"][0], {**draft["audiences"][1], "interest_queries": {}}])
         for name in ("SENSA_IG_ENG_30D", "SENSA_IG_ENG_180D", "SENSA_IG_DM_365D", "SENSA_IG_SAVED_365D",
                      "VO_IG_ENG_180D", "custom_audiences", "exclude_audiences"):
             self.assertIn(name, prompt)
         self.assertIn("одне вікно на всю кампанію", prompt)
+
+    async def test_reels_hook_moves_team_advice_out_of_ad_name(self):
+        warning = "У Direct одразу уточніть, що майстер-клас починається о 18:00."
+        self.assertEqual(meta_ads.viewer_hook("Напиши в Direct, щоб забронювати місце"), "Напиши в Direct, щоб забронювати місце")
+        self.assertFalse(meta_ads.viewer_hook("Підказка для команди", "Підказка для команди"))
+        media = {"media_id": "dry_reel_1", "permalink": "https://www.instagram.com/reel/test/", "why": "Про подію"}
+        draft = {**self.plan, "hook": warning, "creative_media": media, "photo_creatives": self.plan["creatives"]}
+        with (patch.object(self.server, "_llm_text", AsyncMock(return_value=json.dumps(draft))),
+              patch.object(self.server, "_event_brief", AsyncMock(return_value="Подія"))):
+            plan = await self.server._generate_campaign_plan(self.event, "start", videos=[media])
+        self.assertEqual(plan["hook"], "Зустрінемось?")
+        self.assertEqual(plan["operator_note"], warning)
+        self.assertIn("для команди: " + warning, self.server._render_campaign_plan(plan))
+
+    async def test_interest_type_translation_alternative_and_missing(self):
+        audience = {**self.plan["audiences"][0], "interests": ["йога", "вигадка", "невідоме"],
+                    "interest_queries": {"вигадка": {"english": "No such interest", "alternative": "Dance"}}}
+        original = meta_ads.Graph.simulate
+
+        def catalog(graph, method, path, args):
+            if path.endswith("/targetingsearch"):
+                data = {"Yoga": [{"type": "work_employers", "id": "bad", "name": "Yoga"},
+                                 {"type": "interests", "id": "y", "name": "Yoga (fitness)"}],
+                        "Dance": [{"type": "interests", "id": "d", "name": "Dance (art)"}]}
+                return {"data": data.get(args["q"], [])}
+            return original(graph, method, path, args)
+
+        with patch.object(meta_ads.Graph, "simulate", catalog):
+            response, row = await self.submit(audiences=[audience])
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(row["unmatched_interests"], ["невідоме"])
+            self.assertIn("вигадка → Dance (art)", " ".join(row["interest_report"]))
+            self.assertIn("невідоме", " ".join(row["interest_report"]))
+            group = next(op["args"]["body"] for op in row["ops"] if op["args"].get("path", "").endswith("/adsets"))
+            self.assertEqual([i["id"] for i in group["targeting"]["flexible_spec"][0]["interests"]], ["y", "d"])
+            response, row = await self.submit(audiences=[{**audience, "interests": ["невідоме"]}])
+            self.assertEqual(response.status_code, 422, response.text)
+            self.assertFalse(any(op["args"].get("method") == "POST" for op in row["ops"]))
 
     async def test_link_requires_booking_url_and_unknown_destination_never_calls_graph(self):
         await self.db.events.update_one({"id": self.eid}, {"$unset": {"booking_url": ""}})
@@ -516,10 +554,15 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         calls = [entry["args"] for entry in row["ops"] if entry["op"] == "graph"]
         self.assertFalse(any(call["path"].endswith("/adimages") for call in calls))
         self.assertNotIn("image_hash", json.dumps(calls))
-        creative = next(call["body"]["creative"] for call in calls if call["path"].endswith("/ads"))
-        self.assertEqual(creative, {
+        ad = next(call["body"] for call in calls if call["path"].endswith("/ads"))
+        self.assertEqual(ad["name"], row["plan"]["hook"])
+        video = next(entry["result"]["id"] for entry in row["ops"]
+                     if entry["args"].get("path", "").endswith("/advideos"))
+        self.assertEqual(ad["creative"], {
+            "object_id": "261958723675100", "video_id": video,
             "instagram_user_id": "dry_instagram", "source_instagram_media_id": "dry_reel_2",
-            "call_to_action": {"type": "INSTAGRAM_MESSAGE", "value": {"app_destination": "INSTAGRAM_DIRECT"}},
+            "call_to_action": {"type": "INSTAGRAM_MESSAGE", "value": {
+                "app_destination": "INSTAGRAM_DIRECT", "link": "https://www.instagram.com/dry_profile/"}},
         })
         groups = {call["body"]["name"]: call["body"]["targeting"] for call in calls
                   if call["path"].endswith("/adsets")}
@@ -569,8 +612,9 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(call["path"].endswith("/adimages") for call in calls))
         creative = next(call["body"]["creative"] for call in calls if call["path"].endswith("/ads"))
         self.assertEqual(creative, {
-            "instagram_user_id": "dry_instagram", "instagram_permalink_url": permalink,
-            "call_to_action": {"type": "INSTAGRAM_MESSAGE", "value": {"app_destination": "INSTAGRAM_DIRECT"}},
+            "object_id": "261958723675100", "instagram_user_id": "dry_instagram", "instagram_permalink_url": permalink,
+            "call_to_action": {"type": "INSTAGRAM_MESSAGE", "value": {
+                "app_destination": "INSTAGRAM_DIRECT", "link": "https://www.instagram.com/dry_profile/"}},
         })
         chat.get_photo.assert_not_awaited()
 

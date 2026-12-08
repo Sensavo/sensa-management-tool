@@ -146,6 +146,75 @@ def ad_name(text):
     return name[:AD_NAME_LIMIT].rstrip() or "оголошення"
 
 
+# Старі чернетки містять лише українські назви. Нові плани також дають
+# англійську назву та доречну заміну для кожного інтересу.
+INTEREST_NAMES = {
+    "йога": "Yoga", "сучасний танець": "Contemporary dance",
+    "сучасне мистецтво": "Contemporary art", "психологія": "Psychology",
+    "стосунки": "Interpersonal relationship",
+}
+
+
+def viewer_hook(value, operator_note=""):
+    if not isinstance(value, str) or len(value.splitlines()) != 1:
+        return ""
+    text = " ".join(value.split())
+    if operator_note and isinstance(operator_note, str) and text.casefold() in operator_note.casefold():
+        return ""
+    if len(text) > 80 or len(text.split()) > 12:
+        return ""
+    if re.search(r"у підписі|в підписі|підпис рілса|варто уточн|уточнювати|"
+                 r"модераці|таргетолог|оператор|менеджер|поясніть людям|"
+                 r"(?:direct|директ).{0,30}(?:уточн|поясн|нагада|поперед)|"
+                 r"(?:уточн|поясн|нагада|поперед)\w*.{0,20}(?:direct|директ)", text, re.I):
+        return ""
+    return text
+
+
+async def resolve_interests(call, account, audience, cache):
+    names = custom_audience_names(audience, "interests")
+    queries = audience.get("interest_queries")
+    queries = queries if isinstance(queries, dict) else {}
+    resolved, missing, changes = {}, [], []
+    for name in names:
+        hints = queries.get(name)
+        hints = hints if isinstance(hints, dict) else {}
+        primary = [INTEREST_NAMES.get(name.casefold()), hints.get("english"), name]
+        attempted = []
+        for query in [*primary, hints.get("alternative")]:
+            if not isinstance(query, str) or not query.strip():
+                continue
+            query = query.strip()
+            key = query.casefold()
+            if key in attempted:
+                continue
+            attempted.append(key)
+            if key not in cache:
+                result = await call("GET", account + "/targetingsearch", {
+                    "type": "adinterest", "q": query, "locale": "en_US" if query.isascii() else "uk_UA",
+                    "limit": 100,
+                })
+                matches = [item for item in result["data"] if item.get("type") == "interests"
+                           and item.get("id") and isinstance(item.get("name"), str)]
+                match = next((item for item in matches if item["name"].casefold() == key), None)
+                if not match:
+                    base_matches = [item for item in matches
+                                    if re.sub(r" \([^()]+\)$", "", item["name"]).casefold() == key]
+                    match = base_matches[0] if len(base_matches) == 1 else None
+                cache[key] = {"id": match["id"], "name": match["name"]} if match else None
+            match = cache[key]
+            if match:
+                resolved[match["id"]] = match
+                if query not in primary:
+                    changes.append(f"{name} → {match['name']}")
+                break
+        else:
+            missing.append(name)
+            changes.append(f"{name} · у каталозі кабінету немає однозначного інтересу за запитами "
+                           + ", ".join(attempted))
+    return list(resolved.values()), missing, changes
+
+
 MIN_CITY_RADIUS_KM = 17.0
 
 
@@ -351,6 +420,8 @@ class Graph:
             return {"username": "dry_profile"}
         if args.get("fields") == "instagram_business_account":
             return {"instagram_business_account": {"id": self.instagram or "dry_instagram"}}
+        if path.endswith("/targetingsearch"):
+            return {"data": [{"id": key, "name": args["q"], "type": "interests"}]}
         if path == "search":
             if args["type"] == "adgeolocation":
                 return {"data": [{"key": key, "name": args["q"], "country_code": "UA", "type": "city"}]}
@@ -684,7 +755,6 @@ class Executor:
                    "spent_by_month": {}, "meta": {"campaign_id": None, "adset_ids": [], "ad_ids": [],
                                                   "image_hash": None},
                    "plan": plan, "destination": destination, "ops": [], "pending_ops": [], "unmatched_interests": [],
-                   "renamed_interests": [],
                    "unmatched_custom_audiences": [],
                    "fill_at_start": self.fill_state(event)["fill_percent"], "created_at": instant.isoformat(),
                    "updated_at": instant.isoformat()}
@@ -799,7 +869,8 @@ class Executor:
                          c.get("type") == "city" and c["name"].casefold() == city.casefold()), None)
         if not city_key:
             raise AdsError(f"Місто {city} не знайдене в Meta")
-        groups, skipped, unmatched, renamed = [], [], [], []
+        groups, skipped, unmatched = [], [], []
+        interest_cache, interest_report = {}, []
         for a, radius, (includes, excludes), included, cents in zip(
             audiences, radii, custom_specs, includes_by_group, amounts
         ):
@@ -821,36 +892,18 @@ class Executor:
                 raise AdsError("Невідома стать аудиторії")
             if gender != "all":
                 target["genders"] = [1 if gender == "men" else 2]
-            interests = []
             if not isinstance(a.get("interests"), list):
                 raise AdsError("Інтереси аудиторії мають бути списком")
-            for name in a["interests"]:
-                match = None
-                for locale in ("uk_UA", "en_US"):
-                    found = (await call("GET", "search",
-                                        {"type": "adinterest", "q": name, "locale": locale}))["data"]
-                    found = [i for i in found if isinstance(i, dict) and i.get("id") and i.get("name")]
-                    if not found:
-                        continue
-                    # Meta рідко віддає назву слово в слово: «йога» приходить як
-                    # «Йога (фітнес)». Беремо точний збіг, тоді входження, тоді
-                    # найбільшу за охопленням знахідку—і називаємо її в підсумку.
-                    key = name.casefold()
-                    match = next((i for i in found if i["name"].casefold() == key), None)
-                    if not match:
-                        match = next((i for i in found
-                                      if key in i["name"].casefold() or i["name"].casefold() in key), None)
-                    if not match:
-                        match = max(found, key=lambda i: i.get("audience_size_upper_bound") or 0)
-                    break
-                if not match:
-                    unmatched.append(name)
-                    continue
-                interests.append({"id": match["id"], "name": match["name"]})
-                if match["name"].casefold() != name.casefold():
-                    renamed.append(f"{name} → {match['name']}")
+            interests, missing, report = await resolve_interests(call, graph.account, a, interest_cache)
+            unmatched.extend(missing)
+            interest_report.extend(f"{a['name']}: {line}" for line in report)
             if interests:
                 target["flexible_spec"] = [{"interests": interests}]
+            elif not included and (a["interests"] or "interest_queries" in a):
+                await self.rows.update_one({"id": cid}, {"$set": {
+                    "unmatched_interests": unmatched, "interest_report": interest_report}})
+                raise AdsError("Для холодної групи «" + a["name"] + "» потрібні доступні інтереси. "
+                               + " / ".join(report))
             excluded = resolve_audiences(excludes)
             if included:
                 target["custom_audiences"] = [{"id": aid} for aid in included]
@@ -858,7 +911,7 @@ class Executor:
                 excluded.update(warm)
             if excluded:
                 target["excluded_custom_audiences"] = [{"id": aid} for aid in excluded]
-            prepared = dict(a, custom_audiences=list(included.values()), exclude_audiences=list(excluded.values()))
+            prepared = dict(a, interests=[item["name"] for item in interests], custom_audiences=list(included.values()), exclude_audiences=list(excluded.values()))
             groups.append((prepared, target, cents))
         if not groups:
             raise AdsError("У Meta не знайдено жодної теплої аудиторії з плану: " + ", ".join(unmatched_custom))
@@ -869,10 +922,9 @@ class Executor:
             result = await call("POST", graph.account + "/adimages", {"bytes": encoded})
             image = next(iter(result["images"].values()))["hash"]
             await self.db.events.update_one({"id": event["id"]}, {"$set": {image_field: image}})
-        fields = {"meta.image_hash": image, "unmatched_interests": unmatched,
-                  "renamed_interests": renamed}
-        if requested_names:
-            fields["prepared_audiences"] = [audience for audience, _, _ in groups]
+        fields = {"meta.image_hash": image, "unmatched_interests": list(dict.fromkeys(unmatched)),
+                  "prepared_audiences": [audience for audience, _, _ in groups],
+                  "interest_report": interest_report}
         if skipped:
             fields["skipped_audiences"] = skipped
             fields["daily_budget"] = sum(cents for _, _, cents in groups) / 100
@@ -905,7 +957,7 @@ class Executor:
             if uses_reels:
                 try:
                     result = await call("POST", graph.account + "/ads", {
-                        "name": ad_name(plan.get("hook") or title), "adset_id": adset, "status": "PAUSED",
+                        "name": ad_name(viewer_hook(plan.get("hook"), plan.get("operator_note")) or title), "adset_id": adset, "status": "PAUSED",
                         "creative": reel,
                     })
                 except GraphRejected as exc:
