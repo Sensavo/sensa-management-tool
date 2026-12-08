@@ -99,8 +99,8 @@ TEAM_USER_LABELS = {
     "marketer": "маркетинг",
 }
 TEAM_PERSON_LABELS = {
-    "manager": "юра",
-    "smm": "софійка",
+    "manager": "аля",
+    "smm": "аля",
     "marketer": "во",
 }
 TELEGRAM_MORNING_HOUR_MIN = 7
