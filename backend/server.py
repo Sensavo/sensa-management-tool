@@ -6306,7 +6306,7 @@ spots (кількість місць), host (імʼя ведучого), venue (
     try:
         async with AsyncOpenAI(api_key=key, max_retries=0) as client:
             completion = await client.chat.completions.create(
-                model="gpt-4o", messages=messages, response_format={"type": "json_object"}, temperature=0,
+                model="gpt-6.2-sol", messages=messages, response_format={"type": "json_object"},
             )
         parsed = json.loads(completion.choices[0].message.content)
         return _parsed_event_response(parsed["events"], request)

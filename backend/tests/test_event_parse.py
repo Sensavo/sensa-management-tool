@@ -25,6 +25,8 @@ def extract(monkeypatch, text, row, turns=()):
     monkeypatch.setattr(AsyncCompletions, "create", submit)
     response = asyncio.run(server.parse_events_with_ai(server.ParseEventRequest(text=text, clarifications=turns)))
     assert submit.await_count == 1
+    assert submit.await_args.kwargs["model"] == "gpt-6.2-sol"
+    assert submit.await_args.kwargs["response_format"] == {"type": "json_object"}
     return response, submit.await_args.kwargs["messages"]
 
 
