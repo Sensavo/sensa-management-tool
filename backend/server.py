@@ -6780,7 +6780,8 @@ async def update_settings(settings_data: dict):
     
     targeting = {key: value for key, value in settings_data.items()
                  if key in ("targeting_city", "targeting_daily_budget_min", "targeting_daily_budget_max",
-                            "targeting_event_cap", "targeting_monthly_cap")}
+                            "targeting_event_cap", "targeting_monthly_cap",
+                            "targeting_revenue_divisor")}
     if targeting:
         try:
             validated = Settings(**{**current.model_dump(), **targeting})
