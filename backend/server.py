@@ -3825,8 +3825,8 @@ async def _check_unpaid_bookings() -> dict:
             text = (
                 f"оплата є, але не проведена у візиті\n"
                 f"{_html_escape(entry.get('title'))} {_format_task_date((entry.get('date') or '')[:10])}\n"
-                f"{_html_escape(entry.get('client'))} вніс {int(entry.get('deposit_credit') or 0)} ₴ на депозит—"
-                f"провести оплату у записі, інакше подія виглядає непроданою"
+                f"{_html_escape(entry.get('client'))}: {int(entry.get('deposit_credit') or 0)} ₴ лежать на депозиті. "
+                f"проведи оплату в записі, бо місце рахується непроданим"
             )
             for user_id in TEAM_USERS:
                 enqueue_telegram(user_id, text)
@@ -10204,8 +10204,11 @@ def _ads_draft_filter(run):
 
 
 async def _send_reels_plan(run, reply_to=None):
-    keyboard = _reels_keyboard(run, ("все підтвердити", "ok"), ("щось змінити", "edit"))
-    text = f"«{run.get('event_title') or run['event_id']}»\n\n{run['output']}"
+    keyboard = _reels_keyboard(run, ("запустити рекламу", "ok"), ("змінити план", "edit"))
+    # У телеграм іде коротка версія плану: пояснення лишаються в застосунку.
+    plan = run.get("plan")
+    body = _render_campaign_plan(plan, short=True) if isinstance(plan, dict) and plan else run["output"]
+    text = f"«{run.get('event_title') or run['event_id']}»\n\n{body}"
     for offset in range(0, len(text), 3800):
         markup = keyboard if offset + 3800 >= len(text) else None
         chunk = text[offset:offset + 3800]
