@@ -10281,6 +10281,7 @@ async def telegram_ads_command(update, context):
     }, {"_id": 0, "ops": 0, "plan": 0}).sort("created_at", -1).to_list(None)
     if not campaigns:
         await update.message.reply_text("активних або призупинених кампаній немає")
+    shown_proposal = False
     for row in campaigns:
         event = await db.events.find_one({"id": row["event_id"]}, {"title": 1})
         title = (event or {}).get("title") or row["event_id"]
@@ -10288,6 +10289,12 @@ async def telegram_ads_command(update, context):
         # Кампанія, зібрана через API, ще не проходила погодження в телеграмі,
         # тому їй потрібна кнопка першого запуску, а не «відновити».
         if not active and not row.get("activated_at"):
+            run = await db.task_runs.find_one({"id": row["run_id"], "status": "draft"}, {"_id": 1})
+            # Попередні спроби лишаються на паузі й нічого не витрачають.
+            # Показуємо лише найсвіжішу пропозицію, щоб меню не перетворилось на стрічку.
+            if not run or shown_proposal:
+                continue
+            shown_proposal = True
             await update.message.reply_text(
                 f"«{title}» · запуск ще не підтверджено · {row['daily_budget']:g} ₴/день",
                 reply_markup=_ad_keyboard(row["id"], ("запустити", "start"), ("скасувати", "cancel")),
