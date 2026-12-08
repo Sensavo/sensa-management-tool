@@ -464,7 +464,7 @@ const normalizeEventPayload = (event) => {
   const spots = parseInt(event.spots);
   return {
     ...event,
-    spots: !event.from_ai_parse && isKadlTitle(event.title) && (!spots || spots === 10) ? 16 : (spots || 10),
+    spots: spots || (!event.from_ai_parse && isKadlTitle(event.title) ? 16 : 10),
   };
 };
 
