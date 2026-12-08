@@ -8124,7 +8124,7 @@ async def draft_task_now(event_id: str, column: str, task_id: str, notify: bool 
     task_def = _task_def_for_event_task(column, task_id)
     if not task_def:
         raise HTTPException(status_code=404, detail="задачу не знайдено")
-    run = await _create_task_run(event, column, task_id, task_def)
+    run = await _create_task_run(event, column, task_id, task_def, feedback=feedback)
     if not run:
         raise HTTPException(status_code=502, detail={
             "message": "модель не віддала результат",
