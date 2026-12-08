@@ -641,12 +641,13 @@ class EventCreate(BaseModel):
     title: str
     booking_url: Optional[str] = None
     date: str
-    price: float
+    price: Optional[float] = None
     from_ai_parse: bool = Field(default=False, exclude=True)
     host: str = ""
     venue: str = ""
     description: str = ""
-    spots: int = 10
+    spots: Optional[int] = 10
+    duration_minutes: Optional[int] = None
     start_time: str = ""
     end_time: str = ""
     event_type: str = "new"  # "new", "regular", "repeat"
@@ -656,6 +657,7 @@ class EventCreate(BaseModel):
 
 class EventUpdate(BaseModel):
     title: Optional[str] = None
+    host: Optional[str] = None
     booking_url: Optional[str] = None
     date: Optional[str] = None
     price: Optional[float] = None
@@ -674,11 +676,12 @@ class Event(BaseModel):
     ad_image_hash: Optional[str] = None
     booking_url: Optional[str] = None
     date: str
-    price: float
+    price: Optional[float]
     host: str = ""
     venue: str = ""
     description: str = ""
-    spots: int = 10
+    spots: Optional[int] = 10
+    duration_minutes: Optional[int] = None
     start_time: str = ""
     end_time: str = ""
     cancelled: bool = False
@@ -705,6 +708,7 @@ class Event(BaseModel):
     altegio_last_error: Optional[str] = None
     altegio_last_status_code: Optional[int] = None
     # Price reconciliation is independent of booking/count synchronization.
+    booking_details_pending: bool = False
     altegio_price_sync_pending: bool = False
     altegio_price_sync_error: Optional[str] = None
     altegio_price_sync_attempted_at: Optional[str] = None
@@ -843,10 +847,11 @@ class ParsedEvent(BaseModel):
     price: Optional[float] = None
     spots: Optional[int] = None
     host: str = ""
-    venue: str = ""
     description: str = ""
     start_time: str = ""
     end_time: str = ""
+    duration_minutes: Optional[int] = None
+    field_sources: Dict[str, Optional[str]] = Field(default_factory=dict)
     price_tiers: List[PriceTier] = []
     confidence: float = 1.0
     missing_fields: List[str] = []
@@ -3128,7 +3133,7 @@ async def _find_local_event_for_altegio(altegio_event: dict) -> Optional[dict]:
                 {"altegio_activity_id": {"$in": ids}},
             ]
         })
-        if local_event:
+        if local_event and not local_event.get("booking_details_pending"):
             return local_event
 
     title = _altegio_event_title(altegio_event)
@@ -3141,7 +3146,7 @@ async def _find_local_event_for_altegio(altegio_event: dict) -> Optional[dict]:
     candidates = await db.events.find(query).to_list(500)
     activity_service_id = _altegio_activity_service_id(altegio_event)
     for event in candidates:
-        if event.get("altegio_id") or event.get("altegio_activity_id"):
+        if event.get("booking_details_pending") or event.get("altegio_id") or event.get("altegio_activity_id"):
             continue
         if event.get("altegio_service_id") and str(event["altegio_service_id"]) != str(activity_service_id):
             continue
@@ -3598,7 +3603,7 @@ async def _altegio_service_for_new_activity(event: dict) -> Optional[int]:
     )
 
 
-async def _ensure_no_duplicate_active_event(title: str, date_str: str, start_time: str = "") -> None:
+async def _ensure_no_duplicate_active_event(title: str, date_str: str, start_time: str = "", *, exclude_id: str = "") -> None:
     title_norm = _normalize_for_match(title)
     date_part = (date_str or "")[:10]
     if not title_norm or not date_part:
@@ -3608,6 +3613,7 @@ async def _ensure_no_duplicate_active_event(title: str, date_str: str, start_tim
         {
             "date": {"$regex": f"^{re.escape(date_part)}"},
             "start_time": start_time or "",
+            **({"id": {"$ne": exclude_id}} if exclude_id else {}),
             "cancelled": {"$ne": True},
             "archived": {"$ne": True},
         },
@@ -3665,7 +3671,8 @@ async def _advance_early_bird_prices():
     today = datetime.now(ZoneInfo("Europe/Kyiv")).strftime("%Y-%m-%d")
     events = await db.events.find(
         {"$or": [{"price_tiers.0": {"$exists": True}}, {"altegio_price_sync_pending": True}],
-         "cancelled": {"$ne": True}, "archived": {"$ne": True}},
+         "cancelled": {"$ne": True}, "archived": {"$ne": True},
+         "booking_details_pending": {"$ne": True}},
         {"_id": 0},
     ).to_list(1000)
     for ev in events:
@@ -3735,7 +3742,8 @@ async def _next_early_bird_run_delay() -> Optional[float]:
     now = datetime.now(ZoneInfo("Europe/Kyiv"))
     events = await db.events.find(
         {"$or": [{"price_tiers.0": {"$exists": True}}, {"altegio_price_sync_pending": True}],
-         "cancelled": {"$ne": True}, "archived": {"$ne": True}},
+         "cancelled": {"$ne": True}, "archived": {"$ne": True},
+         "booking_details_pending": {"$ne": True}},
         {"_id": 0, "price_tiers": 1, "altegio_price_sync_pending": 1},
     ).to_list(1000)
     delays = []
@@ -4688,7 +4696,8 @@ async def _persist_event(event_data: EventCreate, settings, source_event_id: str
     _apply_pricing(payload)
     # Creation already stores today's effective price. Explicitly queue its
     # confirmation so a failed initial external sync is not mistaken for idle.
-    payload["altegio_price_sync_pending"] = bool(payload.get("price_tiers"))
+    payload["booking_details_pending"] = event_data.from_ai_parse and not sync_external
+    payload["altegio_price_sync_pending"] = sync_external and bool(payload.get("price_tiers"))
 
     event = Event(
         **payload,
@@ -4862,18 +4871,31 @@ async def _sync_event_to_external(event: Event) -> dict:
 async def create_event(event_data: EventCreate, request: Request):
     actor = _actor_from_request(request)
     if event_data.from_ai_parse:
-        for field, question in EVENT_FIELD_QUESTIONS.items():
-            if field not in event_data.model_fields_set or _event_field_value(field, getattr(event_data, field)) is None:
-                raise HTTPException(status_code=422, detail=question)
+        for field in ("title", "date"):
+            if _event_field_value(field, getattr(event_data, field)) is None:
+                raise HTTPException(status_code=422, detail=EVENT_FIELD_QUESTIONS[field])
+        for field in ("start_time", "duration_minutes", "price", "spots"):
+            value = getattr(event_data, field)
+            if value not in (None, "") and _event_field_value(field, value) is None:
+                raise HTTPException(status_code=422, detail=EVENT_FIELD_QUESTIONS.get(field, "яка тривалість?"))
+        event_data = event_data.model_copy(update={
+            "title": event_data.title.strip(),
+            "spots": event_data.spots if "spots" in event_data.model_fields_set else None,
+            "end_time": _end_time_for_duration(event_data.start_time, event_data.duration_minutes)
+                        or event_data.end_time,
+        })
+    elif event_data.price is None or event_data.spots is None:
+        raise HTTPException(status_code=422, detail="Вкажи ціну та кількість місць")
     event_data = _apply_event_defaults(event_data)
     settings = await get_settings()
 
+    sync_external = not event_data.from_ai_parse or _has_booking_details(event_data.model_dump())
     is_regular = event_data.event_type == "regular" and bool(event_data.repeat_days)
 
     if not is_regular:
         # Single one-off event — full external sync
         await _ensure_no_duplicate_active_event(event_data.title, event_data.date, event_data.start_time or "")
-        event = await _persist_event(event_data, settings, sync_external=True)
+        event = await _persist_event(event_data, settings, sync_external=sync_external)
         _notify_team(actor, f"створено подію: {_event_line(event.model_dump())}\n{_poriadok_event_link(event.id)}")
         return {**event.model_dump(), "series_count": 1}
 
@@ -4907,12 +4929,12 @@ async def create_event(event_data: EventCreate, request: Request):
         # First instance is the master; every generated instance is pushed to Altegio
         # so the booking calendar has a real activity for each occurrence.
         master_payload = event_data.model_copy(update={"date": dates[0].isoformat()})
-        master = await _persist_event(master_payload, settings, sync_external=True)
+        master = await _persist_event(master_payload, settings, sync_external=sync_external)
         created_events.append(master)
 
         for d in dates[1:]:
             child_payload = event_data.model_copy(update={"date": d.isoformat()})
-            child = await _persist_event(child_payload, settings, source_event_id=master.id, sync_external=True)
+            child = await _persist_event(child_payload, settings, source_event_id=master.id, sync_external=sync_external)
             created_events.append(child)
 
         # Post-process: pay_master fires once per calendar month — on the LAST
@@ -5110,9 +5132,11 @@ async def update_event(event_id: str, event_data: EventUpdate):
     if not existing:
         raise HTTPException(status_code=404, detail="Event not found")
 
+    booking_pending = existing.get("booking_details_pending", False)
+    nullable = {"booking_url", "price", "spots"} if booking_pending else {"booking_url"}
     update_dict = {
         key: value for key, value in event_data.model_dump(exclude_unset=True).items()
-        if value is not None or key == "booking_url"
+        if value is not None or key in nullable
     }
     # Regenerate reminders/smm_tasks only on a real date change — resending the
     # same date must not wipe manually moved task dates.
@@ -5142,11 +5166,19 @@ async def update_event(event_id: str, event_data: EventUpdate):
         return existing
 
     merged = {**existing, **update_dict}
+    if booking_pending and "start_time" in update_dict and "end_time" not in update_dict and not merged.get("end_time"):
+        end_time = _end_time_for_duration(merged["start_time"], merged.get("duration_minutes"))
+        if end_time:
+            merged["end_time"] = update_dict["end_time"] = end_time
+    if {"start_time", "end_time"} & update_dict.keys():
+        duration = _event_duration(merged.get("start_time"), merged.get("end_time"))
+        if duration is not None or not booking_pending:
+            update_dict["duration_minutes"] = duration
 
     # Early-bird: incoming `price` is the regular price; recompute effective.
     if "price" in update_dict or "price_tiers" in update_dict:
         if "price" in update_dict:
-            merged["base_price"] = update_dict["price"]  # the edited regular price
+            merged["base_price"] = merged["price"] = update_dict["price"]
         _apply_pricing(merged)
         update_dict["base_price"] = merged.get("base_price")
         update_dict["price"] = merged.get("price")
@@ -5211,10 +5243,21 @@ async def update_event(event_id: str, event_data: EventUpdate):
             logging.error(f"Failed to update Google Calendar event {gcal_id}: {e}")
             raise HTTPException(status_code=502, detail="не вдалося оновити подію в Google Calendar — локальну подію не змінено")
     
+    if booking_pending and _has_booking_details(merged):
+        await _ensure_no_duplicate_active_event(merged["title"], merged["date"], merged["start_time"], exclude_id=event_id)
+        update_dict["booking_details_pending"] = False
     pricing_changed = "price" in update_dict or "price_tiers" in update_dict
-    if pricing_changed and (existing.get("price_tiers") or merged.get("price_tiers") or existing.get("altegio_price_sync_pending")):
+    if not booking_pending and pricing_changed and (existing.get("price_tiers") or merged.get("price_tiers") or existing.get("altegio_price_sync_pending")):
         update_dict["altegio_price_sync_pending"] = True
-    await db.events.update_one({"id": event_id}, {"$set": update_dict})
+    query = {"id": event_id}
+    if booking_pending:
+        query.update({field: existing.get(field) for field in (
+            "booking_details_pending", "title", "date", "price", "base_price", "price_tiers",
+            "spots", "start_time", "end_time", "duration_minutes",
+        )})
+    result = await db.events.update_one(query, {"$set": update_dict})
+    if booking_pending and not result.matched_count:
+        raise HTTPException(status_code=409, detail="Подію щойно змінили. Відкрий її знову")
     if pricing_changed:
         early_bird_schedule_changed.set()
     
@@ -5475,7 +5518,7 @@ async def patch_event(event_id: str, event_data: dict, request: Request):
     # Handle restoration
     elif event_data.get("cancelled") == False:
         update_dict["cancelled"] = False
-        if existing.get("price_tiers"):
+        if existing.get("price_tiers") and not existing.get("booking_details_pending"):
             update_dict["altegio_price_sync_pending"] = True
         update_dict["cancellation_pending"] = False
         update_dict["cancellation_manager_confirmed"] = False
@@ -5485,7 +5528,8 @@ async def patch_event(event_id: str, event_data: dict, request: Request):
         update_dict["reminders"] = calculate_reminder_dates(existing["date"], settings.reminder_types)
         update_dict["smm_tasks"] = calculate_smm_dates(existing["date"])
 
-        if existing.get("cancelled") and ALTEGIO_PARTNER_TOKEN and not (existing.get("altegio_activity_id") or existing.get("altegio_id")):
+        if (existing.get("cancelled") and not existing.get("booking_details_pending")
+                and ALTEGIO_PARTNER_TOKEN and not (existing.get("altegio_activity_id") or existing.get("altegio_id"))):
             service_id = await _resolve_altegio_service_id(
                 existing.get("title", ""),
                 explicit_service_id=existing.get("altegio_service_id") or None,
@@ -6349,11 +6393,13 @@ EVENT_FIELD_QUESTIONS = {
 
 
 def _event_field_value(field, value):
-    if field in ("price", "spots"):
+    if field in ("price", "spots", "duration_minutes"):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             return None
         if field == "price":
             return value if value >= 0 else None
+        if field == "duration_minutes" and value >= 24 * 60:
+            return None
         return int(value) if value > 0 and int(value) == value else None
     if not isinstance(value, str) or not value.strip():
         return None
@@ -6367,6 +6413,59 @@ def _event_field_value(field, value):
     if field == "start_time" and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value):
         return None
     return value
+
+
+def _event_duration(start, end):
+    if not all(_event_field_value("start_time", value) for value in (start, end)):
+        return None
+    start_at = datetime.strptime(start.strip(), "%H:%M")
+    end_at = datetime.strptime(end.strip(), "%H:%M")
+    return (end_at - start_at).seconds // 60 or None
+
+
+def _end_time_for_duration(start, minutes):
+    if not _event_field_value("start_time", start) or not minutes:
+        return ""
+    return (datetime.strptime(start.strip(), "%H:%M") + timedelta(minutes=minutes)).strftime("%H:%M")
+
+
+def _has_booking_details(event):
+    return (all(_event_field_value(field, event.get(field)) is not None for field in ("price", "spots"))
+            and _event_duration(event.get("start_time"), event.get("end_time")) is not None)
+
+
+def _require_complete_booking(event):
+    if event.get("booking_details_pending"):
+        raise HTTPException(status_code=422, detail="Вкажи початок, тривалість, ціну й кількість місць перед синхронізацією")
+
+
+_EVENT_HISTORY_FIELDS = ("duration_minutes", "price", "spots", "host")
+_EVENT_PARSE_FIELDS = ("title", "date", "start_time", *_EVENT_HISTORY_FIELDS)
+
+
+async def _previous_events(events, today):
+    cutoffs = {}
+    for event in events:
+        title = _normalize_for_match(event.title)
+        if title and any(event.field_sources[field] is None for field in _EVENT_HISTORY_FIELDS):
+            cutoff = min(today, event.date) if event.date else today
+            cutoffs.setdefault(cutoff, set()).add(title)
+
+    previous = {}
+    for cutoff, titles in cutoffs.items():
+        cursor = db.events.find(
+            {"date": {"$lt": cutoff}, "cancelled": {"$ne": True}},
+            {"_id": 0, "title": 1, "duration_minutes": 1, "price": 1, "base_price": 1,
+             "spots": 1, "host": 1, "start_time": 1, "end_time": 1},
+        ).sort([("date", -1), ("start_time", -1), ("created_at", -1)])
+        async for row in cursor:
+            title = _normalize_for_match(row.get("title", ""))
+            if title in titles:
+                previous[cutoff, title] = row
+                titles.remove(title)
+                if not titles:
+                    break
+    return previous
 
 
 # Catch explicit either/or starts even if the model silently picks one.
@@ -6394,40 +6493,67 @@ def _explicit_start_choices(request):
     return times if times[0] != times[1] else []
 
 
-def _parsed_event_response(rows, request):
-    # Only user utterances can support a value. A suggested answer in our
-    # own question is not evidence that the user chose it.
+async def _parsed_event_response(rows, request, today):
     utterances = [request.text, *(turn.answer for turn in request.clarifications)]
-    events = []
-    question = ""
-    for index, row in enumerate(rows or [{}]):
+    rows = rows or [{}]
+    events, choices = [], []
+    for row in rows:
         evidence = row.get("evidence") or {}
-        alternatives = row.get("alternatives") or {}
-        if len(rows) == 1:
-            explicit = _explicit_start_choices(request)
-            if explicit:
-                alternatives["start_time"] = explicit
-        values, missing = {}, []
-        for field, prompt in EVENT_FIELD_QUESTIONS.items():
+        alternatives = dict(row.get("alternatives") or {})
+        explicit = _explicit_start_choices(request) if len(rows) == 1 else []
+        if explicit:
+            alternatives["start_time"] = explicit
+
+        def spoken(field):
             quote = evidence.get(field)
-            supported = isinstance(quote, str) and quote.strip() and any(quote.strip().casefold() in u.casefold() for u in utterances)
-            options = alternatives.get(field) or []
-            value = _event_field_value(field, row.get(field))
-            if supported and value is not None and not options:
-                values[field] = value
-                continue
-            missing.append(field)
-            if not question:
-                choices = [str(option) for option in options if isinstance(option, (str, int, float))]
-                question = prompt[:-1] + " — " + " чи ".join(choices[:2]) + "?" if len(choices) >= 2 else prompt
-                if len(rows) > 1:
-                    label = row.get("title") or f"подія {index + 1}"
-                    question = f"«{label}»: {question}"
+            if (not isinstance(quote, str) or not quote.strip() or alternatives.get(field)
+                    or not any(quote.strip().casefold() in u.casefold() for u in utterances)):
+                return None
+            return _event_field_value(field, row.get(field))
+
+        values = {field: value for field in _EVENT_PARSE_FIELDS if (value := spoken(field)) is not None}
+        if "duration_minutes" not in values and not alternatives.get("duration_minutes"):
+            duration = _event_duration(values.get("start_time"), spoken("end_time"))
+            if duration is not None:
+                values["duration_minutes"] = duration
+        sources = {field: "spoken" if field in values else None for field in _EVENT_PARSE_FIELDS}
         tiers = [PriceTier(price=t["price"], until=t.get("until") or None, label=t.get("label") or "")
                  for t in row.get("price_tiers") or [] if isinstance(t, dict) and t.get("price") is not None]
-        events.append(ParsedEvent(**values, missing_fields=missing, confidence=0.5 if missing else 0.9,
-                                  description=row.get("description") or "", end_time=row.get("end_time") or "",
-                                  price_tiers=tiers))
+        events.append(ParsedEvent(**values, field_sources=sources,
+                                  description=row.get("description") or "", price_tiers=tiers))
+        choices.append(alternatives)
+
+    previous = await _previous_events(events, today)
+    question = ""
+    for index, (event, alternatives) in enumerate(zip(events, choices)):
+        cutoff = min(today, event.date) if event.date else today
+        prior = previous.get((cutoff, _normalize_for_match(event.title)), {})
+        prior_values = {
+            **prior,
+            "price": prior["base_price"] if prior.get("base_price") is not None else prior.get("price"),
+            "duration_minutes": _event_duration(prior.get("start_time"), prior.get("end_time"))
+                                or prior.get("duration_minutes"),
+        }
+        for field in _EVENT_HISTORY_FIELDS:
+            if event.field_sources[field] is not None or alternatives.get(field):
+                continue
+            value = _event_field_value(field, prior_values.get(field))
+            if value is not None:
+                setattr(event, field, value)
+                event.field_sources[field] = "previous_event"
+        event.end_time = _end_time_for_duration(event.start_time, event.duration_minutes)
+        event.missing_fields = [field for field, source in event.field_sources.items() if source is None]
+        event.confidence = 0.5 if event.missing_fields else 0.9
+
+        if not question:
+            field = next((field for field in EVENT_FIELD_QUESTIONS if field in event.missing_fields), None)
+            if field:
+                prompt = EVENT_FIELD_QUESTIONS[field]
+                options = [str(option) for option in alternatives.get(field) or [] if isinstance(option, (str, int, float))]
+                question = prompt[:-1] + " — " + " чи ".join(options[:2]) + "?" if len(options) >= 2 else prompt
+                if len(events) > 1:
+                    label = event.title or f"подія {index + 1}"
+                    question = f"«{label}»: {question}"
     return ParseEventResponse(events=events, clarification_needed=bool(question), clarification_message=question)
 
 
@@ -6442,7 +6568,8 @@ async def parse_events_with_ai(request: ParseEventRequest):
     prompt = f"""Розбери український опис подій. Сьогодні в Києві {today.isoformat()}.
 Поверни JSON з масивом events, по одному обʼєкту на подію, у початковому порядку.
 Для кожної витягни title (назва), date (YYYY-MM-DD), start_time (HH:MM), price (повна ціна у гривнях),
-spots (кількість місць), host (імʼя ведучого). Числа повертай числами.
+spots (кількість місць), host (імʼя ведучого), duration_minutes (явно названа тривалість у хвилинах).
+Числа повертай числами.
 Для кожного з цих семи полів додай до обʼєкта evidence під відповідним ключем дослівну коротку цитату
 з опису або відповіді людини, яка підтверджує саме це значення. Питання асистента не є джерелом даних.
 Відносні дати рахуй від сьогодні. Якщо вказано лише день і місяць, візьми найближчу таку дату.
@@ -6452,7 +6579,7 @@ spots (кількість місць), host (імʼя ведучого). Чис�
 Врахуй уточнення по черзі: остання відповідь про конкретне поле замінює попередню невизначеність.
 Зберігай решту підтверджених полів та подій. Не вигадуй значень.
 Також поверни description (опис за наявності), end_time (HH:MM лише якщо вказано)
-і price_tiers (ранні ціни як обʼєкти з price та until — останнім днем дії у YYYY-MM-DD).
+з дослівною цитатою в evidence.end_time, і price_tiers (ранні ціни як обʼєкти з price та until — останнім днем дії у YYYY-MM-DD).
 Якщо для ранньої ціни немає кінцевої дати, залиш until порожнім. Звичайну ціну зберігай у price.
 Якщо подію не вдалося розібрати, поверни один порожній обʼєкт у events."""
     messages = [{"role": "system", "content": prompt}, {"role": "user", "content": request.text}]
@@ -6464,7 +6591,7 @@ spots (кількість місць), host (імʼя ведучого). Чис�
                 model="gpt-6.2-sol", messages=messages, response_format={"type": "json_object"},
             )
         parsed = json.loads(completion.choices[0].message.content)
-        return _parsed_event_response(parsed["events"], request)
+        return await _parsed_event_response(parsed["events"], request, today.isoformat())
     except Exception:
         logging.exception("AI event parsing failed")
         raise HTTPException(status_code=502, detail="Не вдалося розпізнати опис події")
@@ -7188,7 +7315,7 @@ async def get_statistics():
         if event.get("cancelled"):
             stats["cancelled_count"] += 1
         else:
-            stats["planned_revenue"] += event.get("price", 0) * event.get("spots", 10)
+            stats["planned_revenue"] += (event.get("price") or 0) * (event.get("spots", 10) or 0)
         
         # Calculate deadline compliance
         reminders = event.get("reminders", {})
@@ -7457,6 +7584,7 @@ async def export_event_to_google_calendar(event_id: str):
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
+    _require_complete_booking(event)
     
     try:
         service = build('calendar', 'v3', credentials=creds)
@@ -7544,7 +7672,8 @@ async def export_all_events_to_google_calendar():
     # Filter future events that are not cancelled
     future_events = [
         e for e in events 
-        if not e.get("cancelled") and datetime.strptime(e["date"][:10], '%Y-%m-%d').date() >= today
+        if not e.get("cancelled") and not e.get("booking_details_pending")
+        and datetime.strptime(e["date"][:10], '%Y-%m-%d').date() >= today
     ]
     
     if not future_events:
@@ -7633,6 +7762,7 @@ async def get_google_calendar_url(event_id: str):
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
+    _require_complete_booking(event)
     
     try:
         event_date = datetime.fromisoformat(event["date"].replace('Z', '+00:00'))
@@ -8424,6 +8554,7 @@ async def push_single_event_to_altegio(event_id: str):
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
+    _require_complete_booking(event)
     if event.get("cancelled") or event.get("archived"):
         raise HTTPException(status_code=409, detail="подія скасована — в Altegio її не відправляємо")
 
@@ -8603,8 +8734,8 @@ async def get_event_bookings_from_altegio(event_id: str):
                 "altegio_id": altegio_id,
                 "booked_count": booked_count,
                 "paid_count": paid_count,
-                "capacity": event.get("spots", 0),
-                "available": event.get("spots", 0) - booked_count,
+                "capacity": event.get("spots") or 0,
+                "available": (event.get("spots") or 0) - booked_count,
                 "bookings": [
                     {
                         "id": b.get("id"),
@@ -8639,6 +8770,7 @@ async def sync_single_event_from_altegio(event_id: str):
         event = await db.events.find_one({"id": event_id})
         if not event:
             raise HTTPException(status_code=404, detail="Event not found")
+        _require_complete_booking(event)
 
         # A disabled service can hide an existing activity from the search.
         altegio_id = event.get("altegio_id") or event.get("altegio_activity_id")
@@ -8822,8 +8954,12 @@ async def sync_single_event_from_altegio(event_id: str):
 async def link_event_to_altegio(event_id: str, altegio_id: str):
     """Manually link a local event to an Altegio activity"""
     try:
+        event = await db.events.find_one({"id": event_id}, {"booking_details_pending": 1})
+        if not event:
+            raise HTTPException(status_code=404, detail="Event not found")
+        _require_complete_booking(event)
         result = await db.events.update_one(
-            {"id": event_id},
+            {"id": event_id, "booking_details_pending": {"$ne": True}},
             {"$set": {"altegio_id": altegio_id, "altegio_activity_id": altegio_id}}
         )
         

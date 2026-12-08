@@ -383,7 +383,7 @@ const api = {
   updateStandaloneTask: (id, completed) => axios.put(`${API}/tasks/standalone/${id}?completed=${completed}`),
   updateStandaloneTaskFull: (id, data) => axios.patch(`${API}/tasks/standalone/${id}`, data),
   deleteStandaloneTask: (id) => axios.delete(`${API}/tasks/standalone/${id}`),
-  parseEvents: (text, clarifications, signal) => axios.post(`${API}/events/parse`, { text, clarifications }, { signal }),
+  parseEvents: (text, signal) => axios.post(`${API}/events/parse`, { text }, { signal }),
   // Altegio API
   getAltegioStatus: () => axios.get(`${API}/altegio/status`),
   getAltegioEvents: () => axios.get(`${API}/altegio/events`),
@@ -799,7 +799,7 @@ const deleteEventPermanentlyFlow = async (event, { refreshEvents, onDeleted, onC
 
 // Helper function to get booking status color
 const getBookingStatusColor = (event) => {
-  if (!event.altegio_booked_count && event.altegio_booked_count !== 0) return 'default';
+  if (event.spots === null || event.altegio_booked_count == null) return 'default';
 
   const eventDate = new Date(event.date);
   const today = new Date();
@@ -2603,7 +2603,7 @@ const EventsPage = () => {
   };
 
   const renderBooked = (event) => {
-    const spots = event.spots || 10;
+    const spots = event.spots ?? "—";
     const has = event.altegio_booked_count !== undefined && event.altegio_booked_count !== null;
     const n = has ? Number(event.altegio_booked_count) || 0 : null;
     return (
@@ -2975,7 +2975,7 @@ const EventDetailPage = () => {
     const regularPrice = event.base_price ?? event.price;
     const hasBookings = event.altegio_booked_count !== null && event.altegio_booked_count !== undefined;
     const bookedN = hasBookings ? (Number(event.altegio_booked_count) || 0) : null;
-    const spots = event.spots || 10;
+    const spots = event.spots ?? "—";
     const altegioWarningText = {
       no_service: "послугу не знайдено в Altegio—подія не зʼявиться для запису",
       no_staff: "послуга не привʼязана до жодного учасника команди—онлайн-запис не працює",
@@ -3176,7 +3176,7 @@ const EventDetailPage = () => {
                       <span style={{ flex: 1, minWidth: 0 }} className={`m-b${inst.cancelled ? " m-done" : isPast ? " m-muted" : ""}`}>
                         {UK_WEEKDAYS_SHORT[d.getDay()]}, {d.getDate()} {UK_MONTHS[d.getMonth()]}{inst.start_time ? <span className="m-c"> · {inst.start_time}</span> : null}
                       </span>
-                      <span className="m-b">{n != null ? <span className={Number(n) === 0 && !isPast && !inst.cancelled ? "m-red" : ""}>{n}</span> : <span className="m-faint">—</span>}<span className="m-faint">/{inst.spots || 10}</span></span>
+                      <span className="m-b">{n != null ? <span className={Number(n) === 0 && !isPast && !inst.cancelled ? "m-red" : ""}>{n}</span> : <span className="m-faint">—</span>}<span className="m-faint">/{inst.spots ?? "—"}</span></span>
                     </button>
                   );
                 })}
@@ -3238,9 +3238,9 @@ const EventDetailPage = () => {
               <div className="flex justify-between items-center">
                 <span className="text-sm text-secondary">місць</span>
                 {(event.altegio_booked_count !== null && event.altegio_booked_count !== undefined) ? (
-                  <span className={`font-bold text-lg ${colorClass}`}>{event.altegio_booked_count}/{event.spots || 10}</span>
+                  <span className={`font-bold text-lg ${colorClass}`}>{event.altegio_booked_count}/{event.spots ?? "—"}</span>
                 ) : (
-                  <span className="font-semibold">{event.spots || 10}</span>
+                  <span className="font-semibold">{event.spots ?? "—"}</span>
                 )}
               </div>
             </div>
@@ -3291,16 +3291,18 @@ const EventDetailPage = () => {
 // submitted form, so the two can be diffed field by field).
 const buildEditPayload = (fd) => {
   const tiers = (fd.price_tiers || []).filter(t => t.price !== "" && t.price != null && t.until).map(t => ({ price: parseFloat(t.price), until: t.until }));
-  return normalizeEventPayload({
+  return {
     title: fd.title,
     date: fd.date,
-    price: parseFloat(fd.price),
+    price: fd.price === "" ? null : Number(fd.price),
     price_tiers: tiers,
-    spots: fd.spots,
+    spots: fd.booking_details_pending ? (fd.spots === "" ? null : Number(fd.spots)) :
+      normalizeEventPayload(fd).spots,
+    host: fd.host ?? "",
     description: fd.description ?? "",
     start_time: fd.start_time || "",
     end_time: fd.end_time || "",
-  });
+  };
 };
 
 // Мобільна форма події: дата у форматі «неділя, 22 листопада».
@@ -3501,34 +3503,119 @@ function DictationStopLabel({ voicePhase }) {
   </>;
 }
 
-function EventAiInput({ mobile, onParsed }) {
-  const [original, setOriginal] = useState("");
+const voiceEventFields = [
+  { key: "title", label: "назва", type: "text" },
+  {
+    key: "date", label: "дата", type: "date",
+    display: value => {
+      const { day, month, weekday } = formatDateWithWeekday(parseYmdLocal(value));
+      return `${day} ${month}, ${weekday}`;
+    },
+  },
+  { key: "start_time", label: "початок", type: "time" },
+  {
+    key: "duration_minutes", label: "тривалість", type: "number", min: 1, max: 1439, unit: "хв",
+    display: value => [Math.floor(value / 60) && `${Math.floor(value / 60)} год`, value % 60 && `${value % 60} хв`].filter(Boolean).join(" "),
+  },
+  { key: "price", label: "ціна", type: "number", min: 0, step: "0.01", unit: "₴", display: value => `${formatMoney(value)} ₴` },
+  { key: "spots", label: "місць", type: "number", min: 1 },
+  { key: "host", label: "ведучий", type: "text" },
+];
+
+function canConfirmEvent(event) {
+  return !!(event.title.trim() && event.date);
+}
+
+function VoiceEventCard({ event, index, busy, onChange, onCreate }) {
+  const [editing, setEditing] = useState(null);
+  const [draft, setDraft] = useState("");
+  const editor = useRef(null);
+
+  const editedEvent = () => {
+    if (!editing) return event;
+    const field = voiceEventFields.find(({ key }) => key === editing);
+    const value = field.type === "number" ? (draft === "" ? null : Number(draft)) : draft.trim();
+    if (value === event[editing]) return event;
+    return {
+      ...event,
+      [editing]: value,
+      field_sources: { ...event.field_sources, [editing]: null },
+    };
+  };
+
+  return <section className="voice-event-card" data-testid={`parsed-event-${index}`} aria-label={event.title || "подія"}>
+    <div className="voice-event-fields">
+      {voiceEventFields.map(({ key, label, type, display, unit, min, max, step }) => {
+        const value = event[key];
+        const empty = value == null || value === "";
+        if (editing === key) {
+          return <form key={key} ref={editor} className="voice-event-editor"
+            onSubmit={e => {
+              e.preventDefault();
+              onChange(editedEvent());
+              setEditing(null);
+            }}>
+            <label>
+              <span>{label}{unit && `, ${unit}`}</span>
+              <input autoFocus type={type} min={min} max={max} step={step}
+                inputMode={type === "number" ? (key === "price" ? "decimal" : "numeric") : undefined}
+                value={draft} onChange={e => setDraft(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key !== "Escape") return;
+                  e.stopPropagation();
+                  setEditing(null);
+                }} />
+            </label>
+            <button type="submit">ок</button>
+          </form>;
+        }
+        return <button key={key} type="button" className="voice-event-row" disabled={busy}
+          onClick={() => {
+            if (editor.current && !editor.current.reportValidity()) return;
+            if (editing) onChange(editedEvent());
+            setDraft(value ?? "");
+            setEditing(key);
+          }}>
+          <span>{label}</span>
+          <span className={empty ? "voice-event-missing" : event.field_sources?.[key] === "previous_event" ? "voice-event-inherited" : undefined}>
+            {empty ? "не вказано" : display ? display(value) : value}
+          </span>
+        </button>;
+      })}
+    </div>
+    <button type="button" className="voice-event-create" data-testid={`confirm-event-${index}`}
+      disabled={busy || !canConfirmEvent(editedEvent())}
+      onClick={() => {
+        if (editor.current && !editor.current.reportValidity()) return;
+        const result = editedEvent();
+        if (editing) onChange(result);
+        setEditing(null);
+        onCreate(result);
+      }}>створити</button>
+  </section>;
+}
+
+function EventAiInput({ mobile, onCreate, onComplete }) {
   const [input, setInput] = useState("");
-  const [turns, setTurns] = useState([]);
-  const [question, setQuestion] = useState("");
+  const [cards, setCards] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
   const pending = useRef(null);
-  const { listening, toggleVoice, voicePhase, voiceHint } = useDictation(input, setInput, { isBusy: () => !!pending.current });
+  const creating = useRef(false);
+  const { listening, toggleVoice, voicePhase, voiceHint } = useDictation(input, setInput, {
+    isBusy: () => !!pending.current,
+    onFinal: transcript => parse([input.trim(), transcript].filter(Boolean).join(" ")),
+  });
   useEffect(() => () => pending.current?.abort(), []);
 
-  const parse = async () => {
-    if (!input.trim() || pending.current || listening) return;
+  const parse = async text => {
+    if (!text.trim() || pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
     setBusy(true);
-    const text = question ? original : input.trim();
-    const answers = question ? [...turns, { question, answer: input.trim() }] : [];
     try {
-      const { data } = await api.parseEvents(text, answers, controller.signal);
-      if (controller.signal.aborted) return;
-      if (data.clarification_needed) {
-        setOriginal(text);
-        setTurns(answers);
-        setQuestion(data.clarification_message);
-        setInput("");
-      } else {
-        onParsed(data.events);
-      }
+      const { data } = await api.parseEvents(text.trim(), controller.signal);
+      if (!controller.signal.aborted) setCards(data.events);
     } catch {
       if (!controller.signal.aborted) toast.error("не вдалося розпізнати. спробуй ще раз");
     } finally {
@@ -3536,35 +3623,50 @@ function EventAiInput({ mobile, onParsed }) {
       if (!controller.signal.aborted) setBusy(false);
     }
   };
-  return <div className="event-dictation">
-    <p className={mobile ? "m-c" : "text-secondary text-sm"} aria-live="polite">
-      {question || "напиши або надиктуй назву, дату, час, ціну, кількість місць, ведучого й місце. можна вказати кілька подій"}
-    </p>
+
+  const save = async (event, index) => {
+    if (creating.current || !canConfirmEvent(event)) return;
+    creating.current = true;
+    setSaving(true);
+    try {
+      await onCreate(event);
+      if (cards.filter(Boolean).length === 1) {
+        onComplete();
+      } else {
+        setCards(previous => previous.map((card, i) => i === index ? null : card));
+      }
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, "помилка створення"));
+    } finally {
+      creating.current = false;
+      setSaving(false);
+    }
+  };
+
+  if (cards) {
+    return <div className="event-dictation voice-event-review">
+      <p className="voice-event-transcript">почув: <span>{input.trim()}</span></p>
+      {cards.map((event, index) => event && <VoiceEventCard key={index} index={index} event={event} busy={saving}
+        onChange={updated => setCards(previous => previous.map((card, i) => i === index ? updated : card))}
+        onCreate={updated => save(updated, index)} />)}
+    </div>;
+  }
+
+  return <div className="event-dictation voice-event-entry">
     <div className={mobile ? "m-field field" : "field"}>
-      <textarea autoFocus rows={6} className={mobile ? "" : "form-input w-full min-h-40 resize-none text-lg"}
-        aria-label={question || "опис події"} placeholder={question ? "твоя відповідь" : "опис події"}
+      <textarea autoFocus rows={4} className={mobile ? "" : "form-input w-full resize-none text-lg"}
+        aria-label="опис події" placeholder="надиктуй або впиши подію"
         value={input} readOnly={listening || busy} onChange={e => setInput(e.target.value)} />
       <DictationMic listening={listening} toggleVoice={toggleVoice} disabled={busy || voicePhase === "stopping"} />
     </div>
     {voiceHint && <p role="status" className={mobile ? "m-c" : "text-secondary text-sm"}>{voiceHint}</p>}
-    <div className={mobile ? "m-sticky-cta" : ""}>
-      <button type="button" className={`${mobile ? "m-btn" : "btn-dark w-full text-lg h-14"}${listening ? " voice-stop" : ""}`}
-        onClick={listening ? toggleVoice : parse} disabled={listening ? voicePhase === "stopping" : busy || !input.trim()}>
-        {listening ? <DictationStopLabel voicePhase={voicePhase} />
-          : busy ? "розпізнаю…" : question ? "відповісти" : "розпізнати"}
+    <div>
+      <button type="button" className={`voice-event-create${listening ? " voice-stop" : ""}`}
+        onClick={listening ? toggleVoice : () => parse(input)} disabled={listening ? voicePhase === "stopping" : busy || !input.trim()}>
+        {listening ? <DictationStopLabel voicePhase={voicePhase} /> : busy ? "розпізнаю…" : "розпізнати"}
       </button>
     </div>
   </div>;
-}
-
-function canConfirmEvent(event) {
-  if (!event.title.trim() || !event.date) return false;
-  if (!event.from_ai_parse) return true;
-  return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(event.start_time) && event.price !== "" && event.price != null
-    && Number.isFinite(Number(event.price)) && Number(event.price) >= 0
-    && Number.isInteger(Number(event.spots)) && Number(event.spots) > 0
-    && event.host.trim() && event.venue.trim()
-    && !earlyBirdTierIssues(event.price_tiers, event.price, event.date).some(issue => issue.price || issue.until);
 }
 
 // Event Form with AI Parsing
@@ -3579,7 +3681,6 @@ const EventForm = () => {
   const [parsedEvents, setParsedEvents] = useState([{ title: "", date: formatDateLocal(new Date()), price: 0, spots: 10, description: "", start_time: "12:00", end_time: "14:30", event_type: "new", repeat_days: [0] }]);
   // Altegio service matching is now done server-side (see backend
   // _altegio_match_service_by_title) — frontend doesn't need to touch it.
-  const [showParsedResults, setShowParsedResults] = useState(false);
   const [showAiInput, setShowAiInput] = useState(false);
 
   // Manual form state (for editing)
@@ -3617,10 +3718,11 @@ const EventForm = () => {
 
   // Auto-calculate end_time when start_time changes
   const handleStartTimeChange = (time, updateFn) => {
-    if (time) {
+    const duration = formData.duration_minutes || (formData.booking_details_pending ? null : 180);
+    if (time && duration) {
       const [hours, minutes] = time.split(":").map(Number);
-      const endHours = (hours + 3) % 24;
-      const end_time = `${String(endHours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+      const end = (hours * 60 + minutes + duration) % 1440;
+      const end_time = `${String(Math.floor(end / 60)).padStart(2, "0")}:${String(end % 60).padStart(2, "0")}`;
       updateFn({ start_time: time, end_time });
     } else {
       updateFn({ start_time: time });
@@ -3646,7 +3748,10 @@ const EventForm = () => {
         date: e.date.split("T")[0],
         price: ((e.base_price != null ? e.base_price : e.price) ?? "").toString(),
         description: e.description,
-        spots: (e.spots || 10).toString(),
+        host: e.host || "",
+        spots: e.spots?.toString() ?? "",
+        duration_minutes: e.duration_minutes,
+        booking_details_pending: e.booking_details_pending,
         start_time: e.start_time || "",
         end_time: e.end_time || "",
         price_tiers: (e.price_tiers || []).map(t => ({ price: t.price?.toString() ?? "", until: t.until || "" })),
@@ -3657,20 +3762,13 @@ const EventForm = () => {
     } catch { toast.error("помилка"); navigate("/"); }
   };
 
-  const acceptParsedEvents = events => {
-    setParsedEvents(events.map(event => ({ ...event, from_ai_parse: true, event_type: "new", repeat_days: [0] })));
-    setShowParsedResults(true);
+  const createVoiceEvent = async (event) => {
+    const { title, date, start_time, duration_minutes, price, spots, host } = event;
+    const { data } = await api.createEvent({ from_ai_parse: true, title, date, start_time, duration_minutes, price, spots, host });
+    toast.success(`"${title}" створено!`);
+    emitAltegioWarning(data?.altegio_warning);
+    await refreshEvents();
   };
-  const hostAndVenue = (event, index) => event.from_ai_parse && (
-    <div className={isMobile ? "m-grid-2" : "grid grid-cols-2 gap-3"}>
-      {[["host", "ведучий"], ["venue", "місце"]].map(([key, label]) => (
-        <label className={isMobile ? "m-field" : "form-field"} key={key}>
-          <span>{label}</span>
-          <input className={isMobile ? "" : "form-input w-full"} value={event[key]} onChange={e => updateParsedEvent(index, key, e.target.value)} />
-        </label>
-      ))}
-    </div>
-  );
 
   // Confirm and create parsed event
   const handleConfirmEvent = async (event, index) => {
@@ -3679,7 +3777,6 @@ const EventForm = () => {
       const isRegular = event.event_type === "regular";
       const tiers = (event.price_tiers || []).filter(t => t.price !== "" && t.price != null && t.until).map(t => ({ price: parseFloat(t.price), until: t.until }));
       const data = normalizeEventPayload({
-        ...(event.from_ai_parse && { from_ai_parse: true, host: event.host, venue: event.venue }),
         title: event.title,
         date: event.date || formatDateLocal(new Date()),
         price: parseFloat(event.price) || 0,
@@ -3716,7 +3813,6 @@ const EventForm = () => {
     setParsedEvents(events => events.map((event, i) => {
       if (i !== index) return event;
       const selected = { ...event, title: source.title, _showTitleDropdown: false };
-      if (event.from_ai_parse) return selected;
       return {
         ...selected, price: source.price ?? event.price, spots: source.spots ?? event.spots,
         description: source.description ?? event.description, start_time: source.start_time || event.start_time,
@@ -3730,7 +3826,7 @@ const EventForm = () => {
     setParsedEvents(prev => prev.map((ev, i) => {
       if (i !== index) return ev;
       // Auto-calculate end_time when start_time changes
-      if (!ev.from_ai_parse && field === "start_time" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value)) {
+      if (field === "start_time" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value)) {
         const [hours, minutes] = value.split(":").map(Number);
         const endHours = (hours + 3) % 24;
         const end_time = `${String(endHours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
@@ -3782,13 +3878,16 @@ const EventForm = () => {
           </div>
           <div className="m-grid-2">
             <label className="m-field"><span>{(formData.price_tiers || []).length ? "звичайна ціна, ₴" : "ціна, ₴"}</span>
-              <input type="number" inputMode="numeric" placeholder="0" value={formData.price} onFocus={() => { if (formData.price === "0") setF({ price: "" }); }} onChange={(e) => setF({ price: e.target.value })} required />
+              <input type="number" inputMode="decimal" step="0.01" placeholder="0" value={formData.price} onFocus={() => { if (formData.price === "0") setF({ price: "" }); }} onChange={(e) => setF({ price: e.target.value })} required={!formData.booking_details_pending} />
             </label>
             <label className="m-field"><span>місць</span>
               <input type="number" inputMode="numeric" placeholder="10" value={formData.spots} onChange={(e) => setF({ spots: e.target.value })} />
             </label>
           </div>
           <MobileEarlyBird tiers={formData.price_tiers} eventDate={formData.date} regularPrice={formData.price} onChange={(t) => setF({ price_tiers: t })} />
+          <label className="m-field"><span>ведучий</span>
+            <input value={formData.host || ""} onChange={e => setF({ host: e.target.value })} />
+          </label>
           <label className="m-field"><span>опис</span>
             <textarea rows={3} placeholder="що буде, що взяти з собою" value={formData.description || ""} onChange={(e) => setF({ description: e.target.value })} />
           </label>
@@ -3803,7 +3902,7 @@ const EventForm = () => {
 
   // Mobile: new event (ручна форма або «заповнити з тексту»)
   if (isNew && isMobile) {
-    const aiView = showAiInput && !showParsedResults;
+    const aiView = showAiInput;
     const backToManual = () => { setShowAiInput(false); if (parsedEvents.length === 0) setParsedEvents([blankParsedEvent()]); };
     const single = parsedEvents.length === 1;
     return (
@@ -3814,7 +3913,7 @@ const EventForm = () => {
             {aiView ? (
               <button type="button" className="m-txt m-ev-topbar-txt" style={{ fontWeight: 500 }} onClick={backToManual}>вручну</button>
             ) : (
-              <button type="button" className="m-txt m-ev-topbar-txt" style={{ fontWeight: 500 }} onClick={() => { setShowAiInput(true); setShowParsedResults(false); }} data-testid="switch-to-ai">
+              <button type="button" className="m-txt m-ev-topbar-txt" style={{ fontWeight: 500 }} onClick={() => { setShowAiInput(true); }} data-testid="switch-to-ai">
                 <Sparkles strokeWidth={1.5} className="w-4 h-4" />заповнити з тексту
               </button>
             )}
@@ -3823,7 +3922,7 @@ const EventForm = () => {
           {aiView ? (
             <>
               <h1 className="m-d" style={{ marginTop: 12 }}>заповнити з тексту</h1>
-              <EventAiInput mobile onParsed={acceptParsedEvents} />
+              <EventAiInput mobile onCreate={createVoiceEvent} onComplete={goBack} />
             </>
           ) : (
             <>
@@ -3911,7 +4010,7 @@ const EventForm = () => {
                     <div className="m-grid-2">
                       <label className="m-field"><span>{(event.price_tiers || []).length ? "звичайна ціна, ₴" : "ціна, ₴"}</span>
                         <input type="text" inputMode="numeric" placeholder="0" value={event.price ?? ""} data-testid={`price-input-${index}`}
-                          onFocus={() => { if (!event.from_ai_parse && String(event.price) === "0") updateParsedEvent(index, "price", ""); closeAllDropdowns(index, '_showPriceDropdown'); updateParsedEvent(index, "_showPriceDropdown", true); }}
+                          onFocus={() => { if (String(event.price) === "0") updateParsedEvent(index, "price", ""); closeAllDropdowns(index, '_showPriceDropdown'); updateParsedEvent(index, "_showPriceDropdown", true); }}
                           onChange={(e) => updateParsedEvent(index, "price", e.target.value.replace(/[^0-9]/g, ''))}
                           onBlur={() => setTimeout(() => updateParsedEvent(index, "_showPriceDropdown", false), 200)} />
                       </label>
@@ -3928,7 +4027,6 @@ const EventForm = () => {
                       </div>
                     )}
 
-                    {hostAndVenue(event, index)}
                     <MobileEarlyBird tiers={event.price_tiers || []} eventDate={event.date} regularPrice={event.price} onChange={(t) => updateParsedEvent(index, "price_tiers", t)} />
 
                     <label className="m-field"><span>опис</span>
@@ -3983,10 +4081,11 @@ const EventForm = () => {
             </div>
           </div>
           <div className="grid grid-cols-2 gap-4">
-            <div className="form-field"><Label>{(formData.price_tiers||[]).length ? "звичайна ціна (₴)" : "ціна (₴)"}</Label><Input type="number" placeholder="0" value={formData.price} onFocus={(e) => { if (e.target.value === "0") setFormData({ ...formData, price: "" }); }} onChange={(e) => setFormData({ ...formData, price: e.target.value })} required className="form-input" /></div>
+            <div className="form-field"><Label>{(formData.price_tiers||[]).length ? "звичайна ціна (₴)" : "ціна (₴)"}</Label><Input type="number" step="0.01" placeholder="0" value={formData.price} onFocus={(e) => { if (e.target.value === "0") setFormData({ ...formData, price: "" }); }} onChange={(e) => setFormData({ ...formData, price: e.target.value })} required={!formData.booking_details_pending} className="form-input" /></div>
             <div className="form-field"><Label>місць</Label><Input type="number" placeholder="10" value={formData.spots} onChange={(e) => setFormData({ ...formData, spots: e.target.value })} className="form-input" /></div>
           </div>
           <div className="form-field"><EarlyBirdTiers tiers={formData.price_tiers} eventDate={formData.date} regularPrice={formData.price} onChange={(t) => setFormData({ ...formData, price_tiers: t })} /></div>
+          <label className="form-field"><span>ведучий</span><Input value={formData.host || ""} onChange={e => setFormData({ ...formData, host: e.target.value })} className="form-input" /></label>
           <div className="form-field"><Label>опис</Label><Textarea placeholder="що буде цікавого?" value={formData.description} onChange={(e) => setFormData({ ...formData, description: e.target.value })} className="form-input min-h-24 resize-none py-3" /></div>
           <button type="submit" className="btn-dark w-full" disabled={loading}>{loading ? "зберігаю..." : "зберегти"}</button>
           <div className="h-12" />
@@ -4009,13 +4108,13 @@ const EventForm = () => {
       <div className="desktop-dashboard flex flex-col" style={{ height: '100dvh' }}>
         <DesktopScreenHeader title="нова подія" onClose={goBack} testId="event-form-close" />
         <div className="flex-1 overflow-auto p-4 sm:p-8">
-        {showParsedResults || !showAiInput ? (
+        {!showAiInput ? (
           <div className="max-w-3xl mx-auto space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 mb-4">
               <h2 className="text-xl font-bold">
                 {parsedEvents.length > 1 ? `розпізнано ${parsedEvents.length} подій` : "нова подія"}
               </h2>
-              <button className="flex items-center gap-1.5 text-sm text-secondary hover:text-primary transition-colors" onClick={() => { setShowAiInput(true); setShowParsedResults(false); }} data-testid="switch-to-ai">
+              <button className="flex items-center gap-1.5 text-sm text-secondary hover:text-primary transition-colors" onClick={() => { setShowAiInput(true); }} data-testid="switch-to-ai">
                 <Sparkles className="w-4 h-4" /> заповнити з ШІ
               </button>
             </div>
@@ -4181,7 +4280,7 @@ const EventForm = () => {
                             inputMode="numeric"
                             value={event.price ?? ""}
                             onFocus={(e) => {
-                              if (!event.from_ai_parse && e.target.value === "0") updateParsedEvent(index, "price", "");
+                              if (e.target.value === "0") updateParsedEvent(index, "price", "");
                               closeAllDropdowns(index, '_showPriceDropdown');
                               updateParsedEvent(index, "_showPriceDropdown", true);
                             }}
@@ -4255,7 +4354,6 @@ const EventForm = () => {
                     <EarlyBirdTiers tiers={event.price_tiers || []} eventDate={event.date} regularPrice={event.price} onChange={(t) => updateParsedEvent(index, "price_tiers", t)} />
                   </div>
 
-                  {hostAndVenue(event, index)}
 
                   {/* Time inputs with dropdown */}
                   <div className="grid grid-cols-2 gap-3">
@@ -4398,7 +4496,7 @@ const EventForm = () => {
               <h2 className="text-xl font-bold">заповнити з ШІ</h2>
               <button className="text-sm text-secondary hover:text-primary transition-colors panel-action" onClick={() => { setShowAiInput(false); if (parsedEvents.length === 0) { setParsedEvents([{ title: "", date: formatDateLocal(new Date()), price: 0, spots: 10, description: "", start_time: "12:00", end_time: "14:30", event_type: "new", repeat_days: [0] }]); } }}>← вручну</button>
             </div>
-            <EventAiInput onParsed={acceptParsedEvents} />
+            <EventAiInput onCreate={createVoiceEvent} onComplete={goBack} />
           </div>
         )}
         </div>
@@ -8773,7 +8871,7 @@ const DesktopDashboard = () => {
                   const [ey, em, ed] = key.split('-').map(Number);
                   const evDate = new Date(ey, (em || 1) - 1, ed || 1);
                   const booked = event.altegio_booked_count != null ? Number(event.altegio_booked_count) || 0 : null;
-                  const spots = event.spots || 10;
+                  const spots = event.spots ?? "—";
                   return (
                     <button type="button" key={event.id} className={`dsk-ev${getEventArchiveClass(event, today)}`} onClick={() => handleEventClick(event.id)} data-event-date={key} data-testid={`desktop-event-${event.id}`}>
                       <span className="dsk-ev-main">
@@ -8940,7 +9038,7 @@ const DesktopDashboard = () => {
                           const isCurrent = inst.is_current;
                           const isMaster = inst.is_master;
                           const bookings = inst.altegio_booked_count;
-                          const cap = inst.spots || 10;
+                          const cap = inst.spots ?? "—";
                           return (
                             <button
                               key={inst.id}
@@ -8994,7 +9092,7 @@ const DesktopDashboard = () => {
                       <span className="text-secondary text-sm">учасники</span>
                       {(selectedEvent.altegio_booked_count !== null && selectedEvent.altegio_booked_count !== undefined) ? (
                         <span className={`font-bold ${getBookingColorClass(getBookingStatusColor(selectedEvent))}`}>
-                          {selectedEvent.altegio_booked_count}/{selectedEvent.spots || 10}
+                          {selectedEvent.altegio_booked_count}/{selectedEvent.spots ?? "—"}
                         </span>
                       ) : (
                         <span className="font-medium">—</span>
@@ -11422,7 +11520,7 @@ const StatsContent = ({ onClose, settings }) => {
 
   const periodEvents = getEventsInPeriod();
   const cancelledEvents = getCancelledEventsInPeriod();
-  const plannedRevenue = periodEvents.reduce((sum, e) => sum + (parseFloat(e.price) || 0) * (parseInt(e.spots) || 10), 0);
+  const plannedRevenue = periodEvents.reduce((sum, e) => sum + (parseFloat(e.price) || 0) * (e.spots === null ? 0 : parseInt(e.spots) || 10), 0);
   const cashFrom = formatDateLocal(periodStart);
   const cashTo = formatDateLocal(periodEnd);
   const [cash, setCash] = useState(null);
@@ -11883,7 +11981,7 @@ const EventsDesktopExpanded = () => {
                     {event.altegio_booked_count != null && (
                       <div className="text-right">
                         <span className={`text-sm font-bold ${getBookingColorClass(getBookingStatusColor(event))}`}>
-                          {event.altegio_booked_count}/{event.spots || 10}
+                          {event.altegio_booked_count}/{event.spots ?? "—"}
                         </span>
                       </div>
                     )}
@@ -11925,7 +12023,7 @@ const EventsDesktopExpanded = () => {
                       <span className="text-secondary text-sm">учасники</span>
                       {(selectedEvent.altegio_booked_count !== null && selectedEvent.altegio_booked_count !== undefined) ? (
                         <span className={`font-bold ${getBookingColorClass(getBookingStatusColor(selectedEvent))}`}>
-                          {selectedEvent.altegio_booked_count}/{selectedEvent.spots || 10}
+                          {selectedEvent.altegio_booked_count}/{selectedEvent.spots ?? "—"}
                         </span>
                       ) : (
                         <span className="font-medium">—</span>
