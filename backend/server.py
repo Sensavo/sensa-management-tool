@@ -10547,6 +10547,9 @@ async def ads_operation(campaign_id: str, payload: dict):
     executor = await _ads_executor()
     # Во погоджує запуск або з телеграму, або прямо тут: {"op": "activate", "approve": true}.
     # Ліміти бюджету й причини недоступності показу перевіряються так само, як у боті.
+    if payload.get("approve") is True and payload.get("op") == "set_daily_budget":
+        operation = {"op": "set_daily_budget", "daily_budget": payload.get("daily_budget")}
+        return await executor.operate(campaign_id, operation, by="vo", trusted=True)
     if payload.get("approve") is True and payload.get("op") == "activate":
         row = await executor.get(campaign_id)
         state = _event_fill_state(await executor.event(row["event_id"]))
