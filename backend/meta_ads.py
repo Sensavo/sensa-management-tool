@@ -12,7 +12,7 @@ import uuid
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import date, datetime, time, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
@@ -25,6 +25,7 @@ MEDIA_FIELDS = "id,media_type,media_product_type,caption,permalink,timestamp,thu
 MEDIA_WINDOW = 90 * DAY
 MEDIA_LIMIT = 8
 CONVERSATION_STARTED = "onsite_conversion.messaging_conversation_started_7d"
+STATS_TTL = timedelta(minutes=5)
 PLACEMENTS = {"instagram_stories": ("instagram", "story"), "instagram_feed": ("instagram", "stream"),
               "facebook_feed": ("facebook", "feed"), "instagram_reels": ("instagram", "reels"),
               "facebook_reels": ("facebook", "facebook_reels")}
@@ -260,6 +261,24 @@ def plan_destination(plan):
 def campaign_destination(row):
     # Кампанії, створені до появи destination, вели на сторінку запису.
     return row.get("destination", "link")
+
+
+def conversation_metric(insights, field):
+    return next((item.get("value") for item in insights.get(field, [])
+                 if item.get("action_type") == CONVERSATION_STARTED), None)
+
+
+def adset_metrics(insights):
+    cost = conversation_metric(insights, "cost_per_action_type")
+    return {
+        "spend": float(insights.get("spend", 0)),
+        "impressions": int(insights.get("impressions", 0)),
+        "reach": int(insights.get("reach", 0)),
+        "clicks": int(insights.get("clicks", 0)),
+        "conversations": int(conversation_metric(insights, "actions") or 0),
+        "cost_per_conversation": (float(Decimal(str(cost)).quantize(Decimal(".01"), rounding=ROUND_HALF_UP))
+                                 if cost is not None else None),
+    }
 
 
 def landing_url(event):
@@ -691,6 +710,44 @@ class Executor:
                 "spent_total": float(money(stats["maximum"].get("spend", 0))),
                 "spent_by_month." + month: float(money(stats["this_month"].get("spend", 0)))}})
         return stats
+
+    async def card_stats(self, row, report_date=None):
+        stamp = self.clock()
+        today = stamp.astimezone(KYIV).date()
+        day = (report_date or today).isoformat()
+        meta = row.get("meta") or {}
+        if not meta.get("campaign_id"):
+            return {"stats": {}, "adset_stats_date": day, "adset_stats": []}
+        ids = meta.get("adset_ids") or []
+        audiences = row.get("prepared_audiences") or []
+        names = [(audiences[i].get("name") if i < len(audiences) else None) or aid
+                 for i, aid in enumerate(ids)]
+        key = {"_id": row["id"], "campaign": meta["campaign_id"], "dry_run": self.graph.dry,
+               "ids": ids, "names": names, "today": today.isoformat(), "day": day}
+        cache = self.db.ad_card_stats
+        cached = await cache.find_one({**key, "expires_at": {"$gt": stamp}}, {"result": 1})
+        if cached:
+            return cached["result"]
+
+        stats = await self.stats(row)
+        groups = []
+        ttl = STATS_TTL
+        for aid, name in zip(ids, names):
+            try:
+                response = await self.call(row["id"], "auto", "GET", aid + "/insights", {
+                    "fields": "spend,impressions,reach,clicks,actions,cost_per_action_type",
+                    "time_range": {"since": day, "until": day},
+                })
+                metrics = adset_metrics(next(iter(response["data"]), {}))
+            except AdsError:
+                metrics = dict.fromkeys(("spend", "impressions", "reach", "clicks", "conversations", "cost_per_conversation"))
+                metrics["error"] = "Статистика групи тимчасово недоступна."
+                ttl = timedelta(seconds=30)
+            groups.append({"adset_id": aid, "name": name, **metrics})
+        result = {"stats": stats, "adset_stats_date": day, "adset_stats": groups}
+        await cache.replace_one({"_id": row["id"]}, {**key, "expires_at": stamp + ttl, "result": result},
+                                upsert=True)
+        return result
 
     async def check_budget(self, row, event, daily, instant):
         validate_end(event, datetime.fromisoformat(row["ends_at"]), instant)

@@ -69,6 +69,8 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.fail("Спроба надіслати повідомлення у dry-run")
 
     async def clean(self):
+        ids = await self.db.ad_campaigns.distinct("id", {"event_id": self.eid})
+        await self.db.ad_card_stats.delete_many({"_id": {"$in": ids}})
         for name in ("events", "task_runs", "ad_campaigns"):
             await self.db[name].delete_many({"$or": [{"id": self.eid}, {"event_id": self.eid},
                                                      {"event_id": self.eid + "-other"}]})
@@ -107,6 +109,75 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             self.assertIn("15000", x["args"]["message"])
             self.assertFalse(x["result"]["delivered"])
 
+    async def test_adset_stats_shared_by_api_and_telegram(self):
+        day = "2026-12-08"
+        stamp = datetime.fromisoformat(day).replace(hour=12, tzinfo=meta_ads.KYIV)
+        cid = uuid.uuid4().hex
+        await self.db.ad_campaigns.insert_one({
+            "id": cid, "dry_run": True, "event_id": self.eid, "status": "active", "daily_budget": 500,
+            "meta": {"campaign_id": "campaign", "adset_ids": ["cold", "warm"]},
+            "prepared_audiences": [{"name": "Холодна"}, {"name": "Тепла"}], "destination": "direct",
+        })
+
+        def response(method, path, args):
+            self.assertEqual(method, "GET")
+            if path == "campaign/insights":
+                return {"data": [{"spend": "999.00"}]}
+            self.assertEqual(args["fields"], "spend,impressions,reach,clicks,actions,cost_per_action_type")
+            self.assertEqual(args["time_range"]["since"], args["time_range"]["until"])
+            count, cost, spend = {"cold/insights": ("4", "95.46", "381.84"),
+                                  "warm/insights": ("3", "126.72", "380.16")}[path]
+            def actions(value):
+                return [{"action_type": "link_click", "value": "88"},
+                        {"action_type": meta_ads.CONVERSATION_STARTED, "value": value}]
+            return {"data": [{"actions": actions(count), "cost_per_action_type": actions(cost),
+                              "spend": spend, "impressions": "108", "reach": "85", "clicks": "17"}]}
+
+        update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+        with patch.object(meta_ads.Graph, "request", AsyncMock(side_effect=response)) as graph, \
+             patch.object(meta_ads, "now", return_value=stamp) as clock, \
+             patch.object(self.server, "_telegram_is_marketer", AsyncMock(return_value=True)):
+            url = "/api/ads/" + cid
+            report = (await self.api.get(url, params={"date": day})).json()
+            self.assertEqual(report["adset_stats_date"], day)
+            self.assertEqual(report["stats"]["maximum"], {"spend": "999.00"})
+            self.assertEqual([(g["adset_id"], g["name"], g["conversations"], g["cost_per_conversation"])
+                              for g in report["adset_stats"]],
+                             [("cold", "Холодна", 4, 95.46), ("warm", "Тепла", 3, 126.72)])
+            self.assertEqual(graph.await_count, 4)
+            self.assertEqual(graph.await_args_list[-1].args[2]["time_range"], {"since": day, "until": day})
+            await self.server.telegram_ads_command(update, None)
+            card = update.message.reply_text.await_args.args[0]
+            self.assertIn("Групи за 08.12.2026", card)
+            self.assertIn("Холодна\nВитрати 381,84 ₴ · покази 108 · охоплення 85 · кліки 17\n"
+                          "Розпочаті розмови 4 · ціна розмови 95,46 ₴", card)
+            self.assertIn("Розпочаті розмови 3 · ціна розмови 126,72 ₴", card)
+            self.assertEqual(graph.await_count, 4)
+            clock.return_value += meta_ads.STATS_TTL
+            await self.api.get(url)
+            self.assertEqual(graph.await_count, 8)
+            await self.api.get(url, params={"date": "2026-12-07"})
+            self.assertEqual(graph.await_args_list[-1].args[2]["time_range"],
+                             {"since": "2026-12-07", "until": "2026-12-07"})
+            def partial(method, path, args):
+                if path == "cold/insights":
+                    raise meta_ads.AdsError("Група недоступна", 502)
+                return response(method, path, args)
+            graph.side_effect = partial
+            report = (await self.api.get(url)).json()
+            self.assertEqual(report["stats"]["maximum"], {"spend": "999.00"})
+            cold, warm = report["adset_stats"]
+            self.assertIsNone(cold["spend"])
+            self.assertIn("недоступна", cold["error"])
+            self.assertEqual(warm["conversations"], 3)
+            await self.server.telegram_ads_command(update, None)
+            card = update.message.reply_text.await_args.args[0]
+            self.assertIn("Холодна\nСтатистика групи тимчасово недоступна.", card)
+            self.assertIn("Розпочаті розмови 3 · ціна розмови 126,72 ₴", card)
+            graph.side_effect = response
+            clock.return_value += timedelta(seconds=30)
+            self.assertEqual((await self.api.get(url)).json()["adset_stats"][0]["conversations"], 4)
+
     async def test_no_active_reserve_12000_passes(self):
         response, row = await self.submit()
         self.assertEqual(response.status_code, 200, response.text)
@@ -124,7 +195,13 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         ads = [x["body"] for x in calls if x["path"].endswith("/ads")]
         self.assertEqual(len(ads), 2)
         self.assertIn("utm_campaign=" + self.eid, ads[0]["creative"]["object_story_spec"]["link_data"]["link"])
-        self.assertEqual((await self.api.get("/api/ads/" + cid)).json()["stats"]["this_month"], {})
+        detail = (await self.api.get("/api/ads/" + cid)).json()
+        self.assertEqual(detail["stats"]["this_month"], {})
+        self.assertEqual([g["adset_id"] for g in detail["adset_stats"]], row["meta"]["adset_ids"])
+        for group in detail["adset_stats"]:
+            self.assertEqual(group, {"adset_id": group["adset_id"], "name": "Група", "spend": 0,
+                                     "impressions": 0, "reach": 0, "clicks": 0, "conversations": 0,
+                                     "cost_per_conversation": None})
         self.assertIn(cid, [r["id"] for r in (await self.api.get("/api/ads")).json()])
         self.assertTrue((await self.api.get("/api/admin/ads/status")).json()["dry_run"])
         for changes, reason in (({"daily_budget": 601}, "Денний"), ({"days": 7}, "Бюджет події"),
