@@ -684,6 +684,7 @@ class Executor:
                    "spent_by_month": {}, "meta": {"campaign_id": None, "adset_ids": [], "ad_ids": [],
                                                   "image_hash": None},
                    "plan": plan, "destination": destination, "ops": [], "pending_ops": [], "unmatched_interests": [],
+                   "renamed_interests": [],
                    "unmatched_custom_audiences": [],
                    "fill_at_start": self.fill_state(event)["fill_percent"], "created_at": instant.isoformat(),
                    "updated_at": instant.isoformat()}
@@ -798,7 +799,7 @@ class Executor:
                          c.get("type") == "city" and c["name"].casefold() == city.casefold()), None)
         if not city_key:
             raise AdsError(f"Місто {city} не знайдене в Meta")
-        groups, skipped, unmatched = [], [], []
+        groups, skipped, unmatched, renamed = [], [], [], []
         for a, radius, (includes, excludes), included, cents in zip(
             audiences, radii, custom_specs, includes_by_group, amounts
         ):
@@ -824,12 +825,30 @@ class Executor:
             if not isinstance(a.get("interests"), list):
                 raise AdsError("Інтереси аудиторії мають бути списком")
             for name in a["interests"]:
-                found = (await call("GET", "search", {"type": "adinterest", "q": name, "locale": "uk_UA"}))["data"]
-                match = next((i for i in found if i["name"].casefold() == name.casefold()), None)
-                if match:
-                    interests.append({"id": match["id"], "name": match["name"]})
-                else:
+                match = None
+                for locale in ("uk_UA", "en_US"):
+                    found = (await call("GET", "search",
+                                        {"type": "adinterest", "q": name, "locale": locale}))["data"]
+                    found = [i for i in found if isinstance(i, dict) and i.get("id") and i.get("name")]
+                    if not found:
+                        continue
+                    # Meta рідко віддає назву слово в слово: «йога» приходить як
+                    # «Йога (фітнес)». Беремо точний збіг, тоді входження, тоді
+                    # найбільшу за охопленням знахідку—і називаємо її в підсумку.
+                    key = name.casefold()
+                    match = next((i for i in found if i["name"].casefold() == key), None)
+                    if not match:
+                        match = next((i for i in found
+                                      if key in i["name"].casefold() or i["name"].casefold() in key), None)
+                    if not match:
+                        match = max(found, key=lambda i: i.get("audience_size_upper_bound") or 0)
+                    break
+                if not match:
                     unmatched.append(name)
+                    continue
+                interests.append({"id": match["id"], "name": match["name"]})
+                if match["name"].casefold() != name.casefold():
+                    renamed.append(f"{name} → {match['name']}")
             if interests:
                 target["flexible_spec"] = [{"interests": interests}]
             excluded = resolve_audiences(excludes)
@@ -850,7 +869,8 @@ class Executor:
             result = await call("POST", graph.account + "/adimages", {"bytes": encoded})
             image = next(iter(result["images"].values()))["hash"]
             await self.db.events.update_one({"id": event["id"]}, {"$set": {image_field: image}})
-        fields = {"meta.image_hash": image, "unmatched_interests": unmatched}
+        fields = {"meta.image_hash": image, "unmatched_interests": unmatched,
+                  "renamed_interests": renamed}
         if requested_names:
             fields["prepared_audiences"] = [audience for audience, _, _ in groups]
         if skipped:

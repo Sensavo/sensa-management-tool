@@ -4073,7 +4073,7 @@ async def _run_due_ai_tasks(limit: int = 12, notify: bool = True) -> dict:
                 )
                 if existing:
                     continue
-                run = await _create_task_run(event, column, task_id, task_def)
+                run = await _create_task_run(event, column, task_id, task_def, feedback=feedback)
                 if not run:
                     continue
                 if executor == EXECUTOR_AI:
@@ -8079,7 +8079,7 @@ async def decide_task_run(run_id: str, payload: TaskRunDecision, request: Reques
 
 
 @api_router.post("/events/{event_id}/tasks/{column}/{task_id}/draft")
-async def draft_task_now(event_id: str, column: str, task_id: str, notify: bool = True):
+async def draft_task_now(event_id: str, column: str, task_id: str, notify: bool = True, feedback: str = ""):
     """Згенерувати чернетку просто зараз, не чекаючи на фонову перевірку."""
     if column not in COLUMN_TO_FIELD:
         raise HTTPException(status_code=400, detail="невідома колонка")
