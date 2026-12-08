@@ -383,7 +383,7 @@ const api = {
   updateStandaloneTask: (id, completed) => axios.put(`${API}/tasks/standalone/${id}?completed=${completed}`),
   updateStandaloneTaskFull: (id, data) => axios.patch(`${API}/tasks/standalone/${id}`, data),
   deleteStandaloneTask: (id) => axios.delete(`${API}/tasks/standalone/${id}`),
-  parseEvents: (text) => axios.post(`${API}/events/parse`, { text }),
+  parseEvents: (text, clarifications, signal) => axios.post(`${API}/events/parse`, { text, clarifications }, { signal }),
   // Altegio API
   getAltegioStatus: () => axios.get(`${API}/altegio/status`),
   getAltegioEvents: () => axios.get(`${API}/altegio/events`),
@@ -464,7 +464,7 @@ const normalizeEventPayload = (event) => {
   const spots = parseInt(event.spots);
   return {
     ...event,
-    spots: isKadlTitle(event.title) && (!spots || spots === 10) ? 16 : (spots || 10),
+    spots: !event.from_ai_parse && isKadlTitle(event.title) && (!spots || spots === 10) ? 16 : (spots || 10),
   };
 };
 
@@ -3132,6 +3132,8 @@ const EventDetailPage = () => {
             )}
           </div>
 
+          {event.host && <p>ведучий · {event.host}</p>}
+          {event.venue && <p>місце · {event.venue}</p>}
           {event.description && (
             <>
               <h2 className="m-sec" style={{ marginTop: 20 }}>опис</h2>
@@ -3228,6 +3230,8 @@ const EventDetailPage = () => {
               <p className="text-sm text-secondary">{formatDateUkrainian(event.date)}</p>
               {event.start_time && <p className="text-sm text-secondary mt-1">{event.start_time}{event.end_time ? ` — ${event.end_time}` : ''}</p>}
             </div>
+            {event.host && <p className="text-sm">ведучий · {event.host}</p>}
+            {event.venue && <p className="text-sm">місце · {event.venue}</p>}
             {event.description && <p className="text-sm">{event.description}</p>}
             <div className="space-y-2">
               <div className="flex justify-between"><span className="text-sm text-secondary">ціна</span><span className="font-semibold">{event.price} ₴</span></div>
@@ -3373,6 +3377,196 @@ const MobileEarlyBird = ({ tiers, onChange, eventDate, regularPrice }) => {
   );
 };
 
+function useDictation(text, setText, { isBusy, onStart, onFinal } = {}) {
+  const recognitionRef = useRef(null);
+  const [voicePhase, setVoicePhase] = useState("idle");
+  const listening = voicePhase !== "idle";
+  const [voiceHint, setVoiceHint] = useState("");
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const toggleVoice = () => {
+    if (isBusy?.()) return;
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      return;
+    }
+    if (!Recognition) {
+      setVoiceHint("цей браузер не підтримує диктування. введи опис або скористайся мікрофоном клавіатури");
+      return;
+    }
+    let session;
+    let restartTimer;
+    let stopTimer;
+    let stopping = false;
+    let completed = "";
+    let words = "";
+    let finalized = "";
+    let finalizedRuns = "";
+    let emptyRuns = 0;
+    const join = (...parts) => parts.filter(Boolean).join(" ");
+    const finish = message => {
+      if (recognitionRef.current !== control) return;
+      clearTimeout(restartTimer);
+      clearTimeout(stopTimer);
+      recognitionRef.current = null;
+      setVoicePhase("idle");
+      const transcript = join(completed, words);
+      if (!message && transcript && transcript === join(finalizedRuns, finalized)) onFinal?.(transcript);
+      setVoiceHint(message || (transcript ? "перевір запис перед збереженням" : "мовлення не виявлено. спробуй ще раз"));
+    };
+    const control = {
+      stop() {
+        if (stopping) return;
+        stopping = true;
+        if (!session) { finish(); return; }
+        setVoicePhase("stopping");
+        setVoiceHint("завершую диктування…");
+        stopTimer = setTimeout(() => { finish(); session?.abort(); }, 1500);
+        try { session.stop(); } catch { finish(); }
+      },
+      abort() {
+        clearTimeout(restartTimer);
+        clearTimeout(stopTimer);
+        session?.abort();
+      },
+    };
+    const start = () => {
+      if (recognitionRef.current !== control || stopping) return;
+      const run = new Recognition();
+      session = run;
+      run.lang = "uk-UA";
+      run.interimResults = true;
+      run.continuous = true;
+      const current = () => recognitionRef.current === control && session === run;
+      run.onstart = () => {
+        if (!current() || stopping) return;
+        setVoicePhase("recording");
+        setVoiceHint("триває диктування");
+      };
+      run.onresult = event => {
+        if (!current()) return;
+        const results = Array.from(event.results);
+        words = results.map(result => result[0].transcript.trim()).filter(Boolean).join(" ");
+        finalized = results.filter(result => result.isFinal).map(result => result[0].transcript.trim()).filter(Boolean).join(" ");
+        const transcript = join(completed, words);
+        setText(transcript ? text + (text && !/\s$/.test(text) ? " " : "") + transcript : text);
+      };
+      run.onerror = event => {
+        if (!current() || event.error === "no-speech") return;
+        finish(({
+          "not-allowed": "дозволь доступ до мікрофона в налаштуваннях сайту",
+          "audio-capture": "перевір, чи підключено мікрофон",
+          "network": "сервіс диктування недоступний. перевір з’єднання або введи текст",
+        })[event.error] || "диктування перервано. можна продовжити з цього місця");
+      };
+      run.onend = () => {
+        if (!current()) return;
+        session = null;
+        if (stopping) { finish(); return; }
+        emptyRuns = words ? 0 : emptyRuns + 1;
+        completed = join(completed, words);
+        finalizedRuns = join(finalizedRuns, finalized);
+        words = "";
+        finalized = "";
+        // Some browsers end continuous recognition after a pause.
+        setVoicePhase("starting");
+        setVoiceHint("відновлюю мікрофон…");
+        restartTimer = setTimeout(start, Math.min(2000, 150 * (1 + emptyRuns)));
+      };
+      try { run.start(); } catch { finish("не вдалося ввімкнути мікрофон. перевір дозвіл у браузері"); }
+    };
+    recognitionRef.current = control;
+    onStart?.();
+    setVoicePhase("starting");
+    setVoiceHint("вмикаю мікрофон…");
+    start();
+  };
+  useEffect(() => () => {
+    const session = recognitionRef.current;
+    recognitionRef.current = null;
+    session?.abort();
+  }, []);
+  return { recognitionRef, voicePhase, listening, voiceHint, toggleVoice };
+}
+
+function DictationMic({ listening, toggleVoice, disabled }) {
+  const micLabel = listening ? "завершити диктування" : "надиктувати українською";
+  return <button type="button" className={`mic${listening ? " on" : ""}`} disabled={disabled}
+    aria-label={micLabel} title={micLabel} aria-pressed={listening} onClick={toggleVoice}>{listening ? <span className="voice-stop-icon" aria-hidden="true" /> : <MoneyIcon name="mic" />}</button>;
+}
+
+function DictationStopLabel({ voicePhase }) {
+  return <>
+          <span className={voicePhase === "recording" ? "voice-bars active" : "voice-bars"} aria-hidden="true"><i /><i /><i /></span>
+          {voicePhase === "stopping" ? "завершую…" : "завершити диктування"}
+  </>;
+}
+
+function EventAiInput({ mobile, onParsed }) {
+  const [original, setOriginal] = useState("");
+  const [input, setInput] = useState("");
+  const [turns, setTurns] = useState([]);
+  const [question, setQuestion] = useState("");
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(null);
+  const { listening, toggleVoice, voicePhase, voiceHint } = useDictation(input, setInput, { isBusy: () => !!pending.current });
+  useEffect(() => () => pending.current?.abort(), []);
+
+  const parse = async () => {
+    if (!input.trim() || pending.current || listening) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    const text = question ? original : input.trim();
+    const answers = question ? [...turns, { question, answer: input.trim() }] : [];
+    try {
+      const { data } = await api.parseEvents(text, answers, controller.signal);
+      if (controller.signal.aborted) return;
+      if (data.clarification_needed) {
+        setOriginal(text);
+        setTurns(answers);
+        setQuestion(data.clarification_message);
+        setInput("");
+      } else {
+        onParsed(data.events);
+      }
+    } catch {
+      if (!controller.signal.aborted) toast.error("не вдалося розпізнати. спробуй ще раз");
+    } finally {
+      pending.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  };
+  return <div className="event-dictation">
+    <p className={mobile ? "m-c" : "text-secondary text-sm"} aria-live="polite">
+      {question || "напиши або надиктуй назву, дату, час, ціну, кількість місць, ведучого й місце. можна вказати кілька подій"}
+    </p>
+    <div className={mobile ? "m-field field" : "field"}>
+      <textarea autoFocus rows={6} className={mobile ? "" : "form-input w-full min-h-40 resize-none text-lg"}
+        aria-label={question || "опис події"} placeholder={question ? "твоя відповідь" : "опис події"}
+        value={input} readOnly={listening || busy} onChange={e => setInput(e.target.value)} />
+      <DictationMic listening={listening} toggleVoice={toggleVoice} disabled={busy || voicePhase === "stopping"} />
+    </div>
+    {voiceHint && <p role="status" className={mobile ? "m-c" : "text-secondary text-sm"}>{voiceHint}</p>}
+    <div className={mobile ? "m-sticky-cta" : ""}>
+      <button type="button" className={`${mobile ? "m-btn" : "btn-dark w-full text-lg h-14"}${listening ? " voice-stop" : ""}`}
+        onClick={listening ? toggleVoice : parse} disabled={listening ? voicePhase === "stopping" : busy || !input.trim()}>
+        {listening ? <DictationStopLabel voicePhase={voicePhase} />
+          : busy ? "розпізнаю…" : question ? "відповісти" : "розпізнати"}
+      </button>
+    </div>
+  </div>;
+}
+
+function canConfirmEvent(event) {
+  if (!event.title.trim() || !event.date) return false;
+  if (!event.from_ai_parse) return true;
+  return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(event.start_time) && event.price !== "" && event.price != null
+    && Number.isFinite(Number(event.price)) && Number(event.price) >= 0
+    && Number.isInteger(Number(event.spots)) && Number(event.spots) > 0
+    && event.host.trim() && event.venue.trim()
+    && !earlyBirdTierIssues(event.price_tiers, event.price, event.date).some(issue => issue.price || issue.until);
+}
+
 // Event Form with AI Parsing
 const EventForm = () => {
   const navigate = useNavigate();
@@ -3382,12 +3576,9 @@ const EventForm = () => {
   const eventId = !isNew ? location.pathname.split("/").pop() : null;
 
   // AI parsing state
-  const [aiInput, setAiInput] = useState("");
-  const [aiParsing, setAiParsing] = useState(false);
   const [parsedEvents, setParsedEvents] = useState([{ title: "", date: formatDateLocal(new Date()), price: 0, spots: 10, description: "", start_time: "12:00", end_time: "14:30", event_type: "new", repeat_days: [0] }]);
   // Altegio service matching is now done server-side (see backend
   // _altegio_match_service_by_title) — frontend doesn't need to touch it.
-  const [clarificationMessage, setClarificationMessage] = useState("");
   const [showParsedResults, setShowParsedResults] = useState(false);
   const [showAiInput, setShowAiInput] = useState(false);
 
@@ -3466,41 +3657,29 @@ const EventForm = () => {
     } catch { toast.error("помилка"); navigate("/"); }
   };
 
-  // AI parsing function
-  const handleAiParse = async () => {
-    if (!aiInput.trim()) return;
-    setAiParsing(true);
-    setClarificationMessage("");
-    try {
-      const response = await api.parseEvents(aiInput);
-      const data = response.data;
-
-      if (data.clarification_needed) {
-        setClarificationMessage(data.clarification_message);
-      }
-
-      // Parse API returns no event_type/repeat_days — fill the same defaults the UI
-      // displays, so switching to «регулярна» sends the weekdays shown (not []).
-      setParsedEvents((data.events || []).map(ev => ({
-        ...ev,
-        event_type: ev.event_type || "new",
-        repeat_days: ev.repeat_days?.length ? ev.repeat_days : [0],
-      })));
-      setShowParsedResults(true);
-    } catch (e) {
-      toast.error("не вдалося розпізнати. спробуй ще раз");
-      console.error(e);
-    } finally {
-      setAiParsing(false);
-    }
+  const acceptParsedEvents = events => {
+    setParsedEvents(events.map(event => ({ ...event, from_ai_parse: true, event_type: "new", repeat_days: [0] })));
+    setShowParsedResults(true);
   };
+  const hostAndVenue = (event, index) => event.from_ai_parse && (
+    <div className={isMobile ? "m-grid-2" : "grid grid-cols-2 gap-3"}>
+      {[["host", "ведучий"], ["venue", "місце"]].map(([key, label]) => (
+        <label className={isMobile ? "m-field" : "form-field"} key={key}>
+          <span>{label}</span>
+          <input className={isMobile ? "" : "form-input w-full"} value={event[key]} onChange={e => updateParsedEvent(index, key, e.target.value)} />
+        </label>
+      ))}
+    </div>
+  );
 
   // Confirm and create parsed event
   const handleConfirmEvent = async (event, index) => {
+    if (!canConfirmEvent(event)) return;
     try {
       const isRegular = event.event_type === "regular";
       const tiers = (event.price_tiers || []).filter(t => t.price !== "" && t.price != null && t.until).map(t => ({ price: parseFloat(t.price), until: t.until }));
       const data = normalizeEventPayload({
+        ...(event.from_ai_parse && { from_ai_parse: true, host: event.host, venue: event.venue }),
         title: event.title,
         date: event.date || formatDateLocal(new Date()),
         price: parseFloat(event.price) || 0,
@@ -3533,12 +3712,25 @@ const EventForm = () => {
     }
   };
 
+  const selectTitle = (index, source) => {
+    setParsedEvents(events => events.map((event, i) => {
+      if (i !== index) return event;
+      const selected = { ...event, title: source.title, _showTitleDropdown: false };
+      if (event.from_ai_parse) return selected;
+      return {
+        ...selected, price: source.price ?? event.price, spots: source.spots ?? event.spots,
+        description: source.description ?? event.description, start_time: source.start_time || event.start_time,
+        end_time: source.end_time || event.end_time,
+      };
+    }));
+  };
+
   // Update parsed event field
   const updateParsedEvent = (index, field, value) => {
     setParsedEvents(prev => prev.map((ev, i) => {
       if (i !== index) return ev;
       // Auto-calculate end_time when start_time changes
-      if (field === "start_time" && value) {
+      if (!ev.from_ai_parse && field === "start_time" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value)) {
         const [hours, minutes] = value.split(":").map(Number);
         const endHours = (hours + 3) % 24;
         const end_time = `${String(endHours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
@@ -3631,20 +3823,11 @@ const EventForm = () => {
           {aiView ? (
             <>
               <h1 className="m-d" style={{ marginTop: 12 }}>заповнити з тексту</h1>
-              <p className="m-c" style={{ marginTop: 8 }}>напиши про подію своїми словами—розпізнаємо назву, дату, ціну й кількість місць. можна вставити кілька подій одразу</p>
-              <label className="m-field" style={{ marginTop: 8 }}><span>текст</span>
-                <textarea rows={6} autoFocus placeholder="наприклад: Bodyart Light 15 лютого, 700 грн, 10 місць" value={aiInput} onChange={(e) => setAiInput(e.target.value)} />
-              </label>
-              <div className="m-sticky-cta">
-                <button type="button" className="m-btn" onClick={handleAiParse} disabled={aiParsing || !aiInput.trim()}>
-                  {aiParsing ? "розпізнаю…" : <><Sparkles strokeWidth={1.5} className="w-4 h-4" />розпізнати</>}
-                </button>
-              </div>
+              <EventAiInput mobile onParsed={acceptParsedEvents} />
             </>
           ) : (
             <>
               <h1 className="m-d" style={{ marginTop: 12 }}>{parsedEvents.length > 1 ? `розпізнано ${parsedEvents.length} подій` : "нова подія"}</h1>
-              {clarificationMessage && <p className="m-c m-red" style={{ marginTop: 8 }}>{clarificationMessage}</p>}
 
               {parsedEvents.map((event, index) => {
                 const hasTierIssue = earlyBirdTierIssues(event.price_tiers, event.price, event.date).some((x) => x.price || x.until);
@@ -3657,7 +3840,7 @@ const EventForm = () => {
                   .filter(e => !titleQ || e.title.toLowerCase().includes(titleQ))
                   .slice(0, 8) : [];
                 const confirmBtn = (
-                  <button type="button" className="m-btn" onClick={() => handleConfirmEvent(event, index)} disabled={!event.title || !event.date} data-testid={`confirm-event-${index}`}>створити подію</button>
+                  <button type="button" className="m-btn" onClick={() => handleConfirmEvent(event, index)} disabled={!canConfirmEvent(event)} data-testid={`confirm-event-${index}`}>створити подію</button>
                 );
                 return (
                   <section key={index} data-testid={`parsed-event-${index}`} style={{ marginTop: index === 0 ? 16 : 36 }}>
@@ -3688,18 +3871,7 @@ const EventForm = () => {
                       {suggestions.length > 0 && (
                         <div className="m-ev-suggest">
                           {suggestions.map((src, i) => (
-                            <button key={i} type="button" className="m-ev-suggest-item m-ellipsis" onMouseDown={() => {
-                              setParsedEvents(prev => prev.map((ev, idx) => idx !== index ? ev : {
-                                ...ev,
-                                title: src.title,
-                                price: src.price ?? ev.price,
-                                spots: src.spots ?? ev.spots,
-                                description: src.description ?? ev.description,
-                                start_time: src.start_time || ev.start_time,
-                                end_time: src.end_time || ev.end_time,
-                                _showTitleDropdown: false,
-                              }));
-                            }}>{src.title}</button>
+                            <button key={i} type="button" className="m-ev-suggest-item m-ellipsis" onMouseDown={() => selectTitle(index, src)}>{src.title}</button>
                           ))}
                         </div>
                       )}
@@ -3730,16 +3902,16 @@ const EventForm = () => {
 
                     <div className="m-grid-2">
                       <label className="m-field"><span>початок</span>
-                        <input type="time" value={event.start_time || "12:00"} onChange={(e) => updateParsedEvent(index, "start_time", e.target.value)} data-testid={`start-time-${index}`} />
+                        <input type="time" value={event.start_time ?? ""} onChange={(e) => updateParsedEvent(index, "start_time", e.target.value)} data-testid={`start-time-${index}`} />
                       </label>
                       <label className="m-field"><span>кінець</span>
-                        <input type="time" value={event.end_time || "14:30"} onChange={(e) => updateParsedEvent(index, "end_time", e.target.value)} data-testid={`end-time-${index}`} />
+                        <input type="time" value={event.end_time ?? ""} onChange={(e) => updateParsedEvent(index, "end_time", e.target.value)} data-testid={`end-time-${index}`} />
                       </label>
                     </div>
                     <div className="m-grid-2">
                       <label className="m-field"><span>{(event.price_tiers || []).length ? "звичайна ціна, ₴" : "ціна, ₴"}</span>
-                        <input type="text" inputMode="numeric" placeholder="0" value={event.price || ""} data-testid={`price-input-${index}`}
-                          onFocus={() => { if (String(event.price) === "0") updateParsedEvent(index, "price", ""); closeAllDropdowns(index, '_showPriceDropdown'); updateParsedEvent(index, "_showPriceDropdown", true); }}
+                        <input type="text" inputMode="numeric" placeholder="0" value={event.price ?? ""} data-testid={`price-input-${index}`}
+                          onFocus={() => { if (!event.from_ai_parse && String(event.price) === "0") updateParsedEvent(index, "price", ""); closeAllDropdowns(index, '_showPriceDropdown'); updateParsedEvent(index, "_showPriceDropdown", true); }}
                           onChange={(e) => updateParsedEvent(index, "price", e.target.value.replace(/[^0-9]/g, ''))}
                           onBlur={() => setTimeout(() => updateParsedEvent(index, "_showPriceDropdown", false), 200)} />
                       </label>
@@ -3756,6 +3928,7 @@ const EventForm = () => {
                       </div>
                     )}
 
+                    {hostAndVenue(event, index)}
                     <MobileEarlyBird tiers={event.price_tiers || []} eventDate={event.date} regularPrice={event.price} onChange={(t) => updateParsedEvent(index, "price_tiers", t)} />
 
                     <label className="m-field"><span>опис</span>
@@ -3838,17 +4011,11 @@ const EventForm = () => {
         <div className="flex-1 overflow-auto p-4 sm:p-8">
         {showParsedResults || !showAiInput ? (
           <div className="max-w-3xl mx-auto space-y-6">
-            {clarificationMessage && (
-              <div className="p-4 rounded-xl bg-yellow-100 text-yellow-800 mb-4">
-                <p className="font-medium">{clarificationMessage}</p>
-              </div>
-            )}
-
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 mb-4">
               <h2 className="text-xl font-bold">
                 {parsedEvents.length > 1 ? `розпізнано ${parsedEvents.length} подій` : "нова подія"}
               </h2>
-              <button className="flex items-center gap-1.5 text-sm text-secondary hover:text-primary transition-colors" onClick={() => setShowAiInput(true)} data-testid="switch-to-ai">
+              <button className="flex items-center gap-1.5 text-sm text-secondary hover:text-primary transition-colors" onClick={() => { setShowAiInput(true); setShowParsedResults(false); }} data-testid="switch-to-ai">
                 <Sparkles className="w-4 h-4" /> заповнити з ШІ
               </button>
             </div>
@@ -3919,23 +4086,7 @@ const EventForm = () => {
                           return (
                             <div className="absolute z-20 top-full left-0 right-0 mt-1 bg-[#F1EEE7] border rounded-xl shadow-lg max-h-48 overflow-y-auto">
                               {recentEvents.map((src, i) => (
-                                <button key={i} className="w-full text-left px-3 py-2 text-sm hover:bg-black/5 transition-colors" onMouseDown={() => {
-                                  // Auto-fill everything from the past event EXCEPT the date.
-                                  // Altegio service mapping is resolved server-side from title.
-                                  setParsedEvents(prev => prev.map((ev, idx) => {
-                                    if (idx !== index) return ev;
-                                    return {
-                                      ...ev,
-                                      title: src.title,
-                                      price: src.price ?? ev.price,
-                                      spots: src.spots ?? ev.spots,
-                                      description: src.description ?? ev.description,
-                                      start_time: src.start_time || ev.start_time,
-                                      end_time: src.end_time || ev.end_time,
-                                      _showTitleDropdown: false,
-                                    };
-                                  }));
-                                }}>{src.title}</button>
+                                <button key={i} className="w-full text-left px-3 py-2 text-sm hover:bg-black/5 transition-colors" onMouseDown={() => selectTitle(index, src)}>{src.title}</button>
                               ))}
                             </div>
                           );
@@ -4028,9 +4179,9 @@ const EventForm = () => {
                           <input
                             type="text"
                             inputMode="numeric"
-                            value={event.price || ""}
+                            value={event.price ?? ""}
                             onFocus={(e) => {
-                              if (e.target.value === "0") updateParsedEvent(index, "price", "");
+                              if (!event.from_ai_parse && e.target.value === "0") updateParsedEvent(index, "price", "");
                               closeAllDropdowns(index, '_showPriceDropdown');
                               updateParsedEvent(index, "_showPriceDropdown", true);
                             }}
@@ -4104,7 +4255,7 @@ const EventForm = () => {
                     <EarlyBirdTiers tiers={event.price_tiers || []} eventDate={event.date} regularPrice={event.price} onChange={(t) => updateParsedEvent(index, "price_tiers", t)} />
                   </div>
 
-                  {/* Calendar is now in Popover above */}
+                  {hostAndVenue(event, index)}
 
                   {/* Time inputs with dropdown */}
                   <div className="grid grid-cols-2 gap-3">
@@ -4113,17 +4264,12 @@ const EventForm = () => {
                       <div className="relative">
                         <input
                           type={isNarrow ? "time" : "text"}
-                          value={event.start_time || "12:00"}
+                          value={event.start_time ?? ""}
                           onChange={(e) => {
                             const val = e.target.value;
                             updateParsedEvent(index, "start_time", val);
                             // hide dropdown while typing
                             if (event._showStartDropdown) updateParsedEvent(index, "_showStartDropdown", false);
-                            if (/^\d{2}:\d{2}$/.test(val)) {
-                              const [h, m] = val.split(":").map(Number);
-                              const endH = (h + 3) % 24;
-                              updateParsedEvent(index, "end_time", `${String(endH).padStart(2,"0")}:${String(m).padStart(2,"0")}`);
-                            }
                           }}
                           onFocus={() => { closeAllDropdowns(index, '_showStartDropdown'); if (!isNarrow) updateParsedEvent(index, "_showStartDropdown", true); }}
                           onBlur={() => setTimeout(() => updateParsedEvent(index, "_showStartDropdown", false), 200)}
@@ -4141,7 +4287,7 @@ const EventForm = () => {
                             className="absolute z-20 top-full left-0 right-0 mt-1 bg-[#F1EEE7] border rounded-xl shadow-lg max-h-48 overflow-y-auto"
                           >
                             {TIME_OPTIONS.map(t => {
-                              const selected = (event.start_time || "12:00") === t;
+                              const selected = (event.start_time ?? "") === t;
                               return (
                                 <button
                                   key={t}
@@ -4149,9 +4295,6 @@ const EventForm = () => {
                                   className={`w-full text-left px-3 py-1.5 text-sm hover:bg-black/5 transition-colors tabular-nums ${selected ? 'bg-black/5 font-medium' : ''}`}
                                   onMouseDown={() => {
                                     updateParsedEvent(index, "start_time", t);
-                                    const [h, m] = t.split(":").map(Number);
-                                    const endH = (h + 3) % 24;
-                                    updateParsedEvent(index, "end_time", `${String(endH).padStart(2,"0")}:${String(m).padStart(2,"0")}`);
                                     updateParsedEvent(index, "_showStartDropdown", false);
                                   }}
                                 >{t}</button>
@@ -4166,7 +4309,7 @@ const EventForm = () => {
                       <div className="relative">
                         <input
                           type={isNarrow ? "time" : "text"}
-                          value={event.end_time || "14:30"}
+                          value={event.end_time ?? ""}
                           onChange={(e) => {
                             updateParsedEvent(index, "end_time", e.target.value);
                             if (event._showEndDropdown) updateParsedEvent(index, "_showEndDropdown", false);
@@ -4227,7 +4370,7 @@ const EventForm = () => {
                   <button
                     className="btn-dark flex-1"
                     onClick={() => handleConfirmEvent(event, index)}
-                    disabled={!event.title || !event.date}
+                    disabled={!canConfirmEvent(event)}
                     data-testid={`confirm-event-${index}`}
                   >
                     <Check className="w-4 h-4 mr-2" />
@@ -4255,25 +4398,7 @@ const EventForm = () => {
               <h2 className="text-xl font-bold">заповнити з ШІ</h2>
               <button className="text-sm text-secondary hover:text-primary transition-colors panel-action" onClick={() => { setShowAiInput(false); if (parsedEvents.length === 0) { setParsedEvents([{ title: "", date: formatDateLocal(new Date()), price: 0, spots: 10, description: "", start_time: "12:00", end_time: "14:30", event_type: "new", repeat_days: [0] }]); } }}>← вручну</button>
             </div>
-            <p className="text-secondary text-sm">напиши інформацію про подію своїми словами — AI розпізнає назву, дату, ціну та кількість місць</p>
-            <Textarea
-              placeholder="наприклад: Bodyart Light 15 лютого, 700 грн, 10 місць. або встав список кількох подій..."
-              value={aiInput}
-              onChange={(e) => setAiInput(e.target.value)}
-              className="form-input min-h-40 resize-none text-lg"
-              autoFocus
-            />
-            <button
-              className="btn-dark w-full text-lg h-14"
-              onClick={handleAiParse}
-              disabled={aiParsing || !aiInput.trim()}
-            >
-              {aiParsing ? (
-                <span className="flex items-center gap-2"><span className="animate-spin">⏳</span> розпізнаю...</span>
-              ) : (
-                <span className="flex items-center gap-2"><Sparkles className="w-5 h-5" /> розпізнати</span>
-              )}
-            </button>
+            <EventAiInput onParsed={acceptParsedEvents} />
           </div>
         )}
         </div>
@@ -9899,18 +10024,6 @@ const MONEY_STYLES = `
   color:var(--ink);font:500 18px/1.45 Geist,Arial,sans-serif;min-height:104px;
   padding:0 56px 12px 0}
 .money-screen .field textarea::placeholder{color:var(--faint)}
-.money-screen .mic{position:absolute;top:12px;right:12px;width:44px;height:44px;border-radius:22px;
-  background:var(--field-hover);color:var(--ink);display:grid;place-items:center}
-.money-screen .voice-stop-icon{display:inline-block;width:12px;height:12px;border-radius:3px;background:currentColor}
-.money-screen .send.save.voice-stop{display:flex;align-items:center;justify-content:center;gap:12px;background:var(--garden-moss);color:var(--garden-sand)}
-.money-screen .voice-bars{height:20px;display:inline-flex;align-items:center;gap:3px}
-.money-screen .voice-bars i{width:3px;height:10px;border-radius:3px;background:currentColor}
-.money-screen .voice-bars i:nth-child(2){height:18px;animation-delay:-.3s}
-.money-screen .voice-bars i:nth-child(3){height:13px;animation-delay:-.6s}
-@media(prefers-reduced-motion:no-preference){.money-screen .voice-bars.active i{animation-name:money-voice-wave;animation-duration:.85s;animation-direction:alternate;animation-iteration-count:infinite}}
-@keyframes money-voice-wave{from{transform:scaleY(.4)}to{transform:scaleY(1)}}
-.money-screen .mic:hover{background:var(--field-hover)}
-.money-screen .field .mic.on{background:var(--garden-moss);color:var(--garden-sand)}
 .money-screen .dates{display:flex;align-items:center;gap:4px}
 .money-screen .dates button{height:36px;padding:0 13px;border-radius:18px;font-size:14px;font-weight:600;color:var(--muted)}
 .money-screen .dates button:hover{background:var(--field-hover);color:var(--ink)}
@@ -9937,7 +10050,6 @@ const MONEY_STYLES = `
 .money-screen .scrim::backdrop{background:transparent}
 .money-screen .modal{max-height:100%;overflow:auto}
 .money-screen :is(input,select,textarea){color-scheme:light}
-.money-screen .field .mic{color:#386228}
 .money-screen .mic-hint{position:absolute;right:5px;top:59px;font-size:10px;color:var(--muted)}
 .money-screen .field textarea{padding-right:78px}
 .money-screen .bar{display:flex;align-items:center;justify-content:space-between}
@@ -10301,114 +10413,19 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
   const [manualAmount, setManualAmount] = useState("");
   const [receiptAmount, setReceiptAmount] = useState(null);
   const [reading, setReading] = useState(false);
-  const recognitionRef = useRef(null);
-  const [voicePhase, setVoicePhase] = useState("idle");
-  const listening = voicePhase !== "idle";
-  const [voiceHint, setVoiceHint] = useState("");
-  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const toggleVoice = () => {
-    if (receiptJob.current || saveInProgress.current) return;
-    if (recognitionRef.current) {
-      recognitionRef.current.stop();
-      return;
-    }
-    if (!Recognition) {
-      setVoiceHint("цей браузер не підтримує диктування. введи опис або скористайся мікрофоном клавіатури");
-      return;
-    }
-    let session;
-    let restartTimer;
-    let stopTimer;
-    let stopping = false;
-    let completed = "";
-    let words = "";
-    let finalized = "";
-    let finalizedRuns = "";
-    let emptyRuns = 0;
-    const join = (...parts) => parts.filter(Boolean).join(" ");
-    const finish = message => {
-      if (recognitionRef.current !== control) return;
-      clearTimeout(restartTimer);
-      clearTimeout(stopTimer);
-      recognitionRef.current = null;
-      setVoicePhase("idle");
-      const transcript = join(completed, words);
-      if (!message && transcript === join(finalizedRuns, finalized) && compact && !receiptMode && !/(?:^|[^\p{L}])коп(?:ій\p{L}*)?(?!\p{L})/iu.test(transcript)) {
+  const { recognitionRef, voicePhase, listening, voiceHint, toggleVoice } = useDictation(text, setText, {
+    isBusy: () => receiptJob.current || saveInProgress.current,
+    onStart: () => setError(""),
+    onFinal: transcript => {
+      if (compact && !receiptMode && !/(?:^|[^\p{L}])коп(?:ій\p{L}*)?(?!\p{L})/iu.test(transcript)) {
         const amounts = [...transcript.matchAll(/(?<![\d.,])(\d{1,3}(?:[ \u00a0]\d{3})+|\d+)([.,]\d{1,2})?\s*(?:₴|грн|грив(?:ня|ні|ень|ну))/giu)];
         if (amounts.length === 1) {
           const amount = amounts[0][1].replace(/\s/g, "") + (amounts[0][2] || "").replace(".", ",");
           setManualAmount(previous => previous || amount);
         }
       }
-      setVoiceHint(message || (transcript ? "перевір запис перед збереженням" : "мовлення не виявлено. спробуй ще раз"));
-    };
-    const control = {
-      stop() {
-        if (stopping) return;
-        stopping = true;
-        if (!session) { finish(); return; }
-        setVoicePhase("stopping");
-        setVoiceHint("завершую диктування…");
-        stopTimer = setTimeout(() => { finish(); session?.abort(); }, 1500);
-        try { session.stop(); } catch { finish(); }
-      },
-      abort() {
-        clearTimeout(restartTimer);
-        clearTimeout(stopTimer);
-        session?.abort();
-      },
-    };
-    const start = () => {
-      if (recognitionRef.current !== control || stopping) return;
-      const run = new Recognition();
-      session = run;
-      run.lang = "uk-UA";
-      run.interimResults = true;
-      run.continuous = true;
-      const current = () => recognitionRef.current === control && session === run;
-      run.onstart = () => {
-        if (!current() || stopping) return;
-        setVoicePhase("recording");
-        setVoiceHint("триває диктування");
-      };
-      run.onresult = event => {
-        if (!current()) return;
-        const results = Array.from(event.results);
-        words = results.map(result => result[0].transcript.trim()).filter(Boolean).join(" ");
-        finalized = results.filter(result => result.isFinal).map(result => result[0].transcript.trim()).filter(Boolean).join(" ");
-        const transcript = join(completed, words);
-        setText(transcript ? text + (text && !/\s$/.test(text) ? " " : "") + transcript : text);
-      };
-      run.onerror = event => {
-        if (!current() || event.error === "no-speech") return;
-        finish(({
-          "not-allowed": "дозволь доступ до мікрофона в налаштуваннях сайту",
-          "audio-capture": "перевір, чи підключено мікрофон",
-          "network": "сервіс диктування недоступний. перевір з’єднання або введи текст",
-        })[event.error] || "диктування перервано. можна продовжити з цього місця");
-      };
-      run.onend = () => {
-        if (!current()) return;
-        session = null;
-        if (stopping) { finish(); return; }
-        emptyRuns = words ? 0 : emptyRuns + 1;
-        completed = join(completed, words);
-        finalizedRuns = join(finalizedRuns, finalized);
-        words = "";
-        finalized = "";
-        // Some browsers end continuous recognition after a pause.
-        setVoicePhase("starting");
-        setVoiceHint("відновлюю мікрофон…");
-        restartTimer = setTimeout(start, Math.min(2000, 150 * (1 + emptyRuns)));
-      };
-      try { run.start(); } catch { finish("не вдалося ввімкнути мікрофон. перевір дозвіл у браузері"); }
-    };
-    recognitionRef.current = control;
-    setError("");
-    setVoicePhase("starting");
-    setVoiceHint("вмикаю мікрофон…");
-    start();
-  };
+    },
+  });
   const receiptJob = useRef(null);
   const fileInput = useRef(null);
   const receiptMode = receiptAmount !== null;
@@ -10451,9 +10468,6 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
     dialog.showModal();
     if (window.matchMedia("(min-width: 761px)").matches) textareaRef.current.focus();
     return () => {
-      const session = recognitionRef.current;
-      recognitionRef.current = null;
-      session?.abort();
       receiptJob.current?.abort();
       dialog.close();
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
@@ -10596,9 +10610,7 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
   };
 
   const entryPrompt = "напиши, продиктуй або додай фото чека";
-  const micLabel = listening ? "завершити диктування" : "надиктувати українською";
-  const microphone = <button type="button" className={`mic${listening ? " on" : ""}`} disabled={saving || reading}
-    aria-label={micLabel} title={micLabel} aria-pressed={listening} onClick={toggleVoice}>{listening ? <span className="voice-stop-icon" aria-hidden="true" /> : <MoneyIcon name="mic" />}</button>;
+  const microphone = <DictationMic listening={listening} toggleVoice={toggleVoice} disabled={saving || reading} />;
   const calendar = calendarMonth && (
     <div className="entry-calendar">
       <GardenCalendar month={calendarMonth} onMonthChange={setCalendarMonth} selected={moneyLocalDate(date)}
@@ -10713,8 +10725,7 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
         {pendingRequest.current && !saving && <p role="status">Перевірка попереднього запису · {formatMoney(pendingRequest.current.amount)} ₴ · {pendingRequest.current.date}</p>}
         {error && <p role="alert" className="form-error">{error}</p>}
         {listening ? <button key="stop" type="button" className="send save voice-stop" onClick={toggleVoice} disabled={voicePhase === "stopping"}>
-          <span className={voicePhase === "recording" ? "voice-bars active" : "voice-bars"} aria-hidden="true"><i /><i /><i /></span>
-          {voicePhase === "stopping" ? "завершую…" : "завершити диктування"}
+          <DictationStopLabel voicePhase={voicePhase} />
         </button> : <button key="save" type="submit" className="send save" data-testid="money-save-btn" disabled={saving || reading || (!canSave && !pendingRequest.current)}>
           {saving ? "зберігаю…" : pendingRequest.current ? "повторити збереження" : compact ? (direction === "out" ? "зберегти витрату" : "зберегти надходження") : "зберегти"}
         </button>}

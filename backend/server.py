@@ -9,6 +9,7 @@ import os
 import re
 import json
 import logging
+import math
 import asyncio
 import base64
 import hashlib
@@ -641,6 +642,9 @@ class EventCreate(BaseModel):
     booking_url: Optional[str] = None
     date: str
     price: float
+    from_ai_parse: bool = Field(default=False, exclude=True)
+    host: str = ""
+    venue: str = ""
     description: str = ""
     spots: int = 10
     start_time: str = ""
@@ -671,6 +675,8 @@ class Event(BaseModel):
     booking_url: Optional[str] = None
     date: str
     price: float
+    host: str = ""
+    venue: str = ""
     description: str = ""
     spots: int = 10
     start_time: str = ""
@@ -823,14 +829,21 @@ class TelegramPreferencesUpdate(BaseModel):
     morning_hour: Optional[int] = None
     communication_style: Optional[str] = None
 
+class EventClarification(BaseModel):
+    question: str
+    answer: str
+
 class ParseEventRequest(BaseModel):
     text: str
+    clarifications: List[EventClarification] = Field(default_factory=list)
 
 class ParsedEvent(BaseModel):
-    title: str
-    date: str
-    price: float = 0
-    spots: int = 10
+    title: str = ""
+    date: str = ""
+    price: Optional[float] = None
+    spots: Optional[int] = None
+    host: str = ""
+    venue: str = ""
     description: str = ""
     start_time: str = ""
     end_time: str = ""
@@ -3519,7 +3532,9 @@ async def _ensure_no_duplicate_active_event(title: str, date_str: str, start_tim
 def _apply_event_defaults(event_data: EventCreate) -> EventCreate:
     title_norm = _normalize_for_match(event_data.title)
     if "кадл" in title_norm or "kadl" in title_norm:
-        updates = {"spots": 16, "altegio_service_id": DEFAULT_ALTEGIO_SERVICE_MAPPINGS["kadl"]}
+        updates = {"altegio_service_id": DEFAULT_ALTEGIO_SERVICE_MAPPINGS["kadl"]}
+        if not event_data.from_ai_parse:
+            updates["spots"] = 16
         return event_data.model_copy(update=updates)
     return event_data
 
@@ -4760,6 +4775,10 @@ async def _sync_event_to_external(event: Event) -> dict:
 @api_router.post("/events")
 async def create_event(event_data: EventCreate, request: Request):
     actor = _actor_from_request(request)
+    if event_data.from_ai_parse:
+        for field, question in EVENT_FIELD_QUESTIONS.items():
+            if field not in event_data.model_fields_set or _event_field_value(field, getattr(event_data, field)) is None:
+                raise HTTPException(status_code=422, detail=question)
     event_data = _apply_event_defaults(event_data)
     settings = await get_settings()
 
@@ -6231,126 +6250,138 @@ async def get_announcement_overlaps():
 
 # ==================== AI EVENT PARSING ====================
 
+EVENT_FIELD_QUESTIONS = {
+    "title": "як називається подія?",
+    "date": "на яку дату?",
+    "start_time": "о котрій початок?",
+    "price": "яка ціна участі?",
+    "spots": "скільки місць?",
+    "host": "хто веде подію?",
+    "venue": "де відбудеться подія?",
+}
+
+
+def _event_field_value(field, value):
+    if field in ("price", "spots"):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return None
+        if field == "price":
+            return value if value >= 0 else None
+        return int(value) if value > 0 and int(value) == value else None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    value = value.strip()
+    if field == "date":
+        try:
+            if date.fromisoformat(value).isoformat() != value:
+                return None
+        except ValueError:
+            return None
+    if field == "start_time" and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value):
+        return None
+    return value
+
+
+# Catch explicit either/or starts even if the model silently picks one.
+# Require a time marker so prices, dates and capacities cannot match.
+_HOUR = r"(?:[01]?\d|2[0-3])"
+_CLOCK = rf"{_HOUR}(?::[0-5]\d)?"
+_START_CHOICE = re.compile(
+    rf"(?:\b(?:о|об)\s+({_CLOCK})|(?<![\d:])({_HOUR}:[0-5]\d))"
+    rf"\s+(?:чи|або)\s+(?:(?:о|об)\s+)?({_CLOCK})(?![\d:])", re.I,
+)
+
+
+def _explicit_start_choices(request):
+    text = request.text
+    for turn in request.clarifications:
+        if turn.question.startswith(EVENT_FIELD_QUESTIONS["start_time"][:-1]):
+            text = turn.answer
+    match = _START_CHOICE.search(text)
+    if not match:
+        return []
+    times = []
+    for clock in (match[1] or match[2], match[3]):
+        hour, _, minute = clock.partition(":")
+        times.append(f"{int(hour):02}:{minute or '00'}")
+    return times if times[0] != times[1] else []
+
+
+def _parsed_event_response(rows, request):
+    # Only user utterances can support a value. A suggested answer in our
+    # own question is not evidence that the user chose it.
+    utterances = [request.text, *(turn.answer for turn in request.clarifications)]
+    events = []
+    question = ""
+    for index, row in enumerate(rows or [{}]):
+        evidence = row.get("evidence") or {}
+        alternatives = row.get("alternatives") or {}
+        if len(rows) == 1:
+            explicit = _explicit_start_choices(request)
+            if explicit:
+                alternatives["start_time"] = explicit
+        values, missing = {}, []
+        for field, prompt in EVENT_FIELD_QUESTIONS.items():
+            quote = evidence.get(field)
+            supported = isinstance(quote, str) and quote.strip() and any(quote.strip().casefold() in u.casefold() for u in utterances)
+            options = alternatives.get(field) or []
+            value = _event_field_value(field, row.get(field))
+            if supported and value is not None and not options:
+                values[field] = value
+                continue
+            missing.append(field)
+            if not question:
+                choices = [str(option) for option in options if isinstance(option, (str, int, float))]
+                question = prompt[:-1] + " — " + " чи ".join(choices[:2]) + "?" if len(choices) >= 2 else prompt
+                if len(rows) > 1:
+                    label = row.get("title") or f"подія {index + 1}"
+                    question = f"«{label}»: {question}"
+        tiers = [PriceTier(price=t["price"], until=t.get("until") or None, label=t.get("label") or "")
+                 for t in row.get("price_tiers") or [] if isinstance(t, dict) and t.get("price") is not None]
+        events.append(ParsedEvent(**values, missing_fields=missing, confidence=0.5 if missing else 0.9,
+                                  description=row.get("description") or "", end_time=row.get("end_time") or "",
+                                  price_tiers=tiers))
+    return ParseEventResponse(events=events, clarification_needed=bool(question), clarification_message=question)
+
+
 @api_router.post("/events/parse", response_model=ParseEventResponse)
 async def parse_events_with_ai(request: ParseEventRequest):
-    """Parse natural language text to extract event details using AI"""
     from openai import AsyncOpenAI
-    import json
 
-    emergent_key = os.environ.get("EMERGENT_LLM_KEY") or os.environ.get("OPENAI_API_KEY")
-    if not emergent_key:
+    key = os.environ.get("EMERGENT_LLM_KEY") or os.environ.get("OPENAI_API_KEY")
+    if not key:
         raise HTTPException(status_code=500, detail="OpenAI API key not configured")
-
-    today = datetime.now().strftime("%Y-%m-%d")
-    current_year = datetime.now().year
-
-    system_prompt = f"""Ти - асистент для парсингу інформації про події з тексту українською мовою.
-Сьогоднішня дата: {today}
-Поточний рік: {current_year}
-
-Твоя задача - витягнути з тексту інформацію про події та повернути її у форматі JSON.
-
-Для кожної події потрібно витягнути:
-- title: назва події
-- date: дата у форматі YYYY-MM-DD (якщо рік не вказано, використовуй {current_year} або {current_year + 1} якщо дата вже минула)
-- price: ЗВИЧАЙНА (повна) ціна в гривнях — та, що діє після завершення всіх ранніх пташок. Число, без валюти. Якщо не вказано - 0
-- spots: кількість місць/учасників (число). Якщо не вказано - 10
-- description: короткий опис (якщо є)
-- start_time: час початку у форматі HH:MM (24-годинний формат). ОБОВ'ЯЗКОВО витягни якщо вказано ("о 19:00", "об 11", "початок о 18:30", "18:30-21:00" → start_time "18:30"). Якщо не вказано - ""
-- end_time: час закінчення у форматі HH:MM. Якщо вказано діапазон "18:30-21:00" → end_time "21:00". Якщо не вказано - ""
-- price_tiers: масив СХОДИНОК РАННЬОЇ ПТАШКИ. Якщо в тексті є знижені ціни на ранні дати ("рання пташка 800 до 1 липня", "до 10.07 — 900 грн, далі 1200", "early bird 700 грн до 15 числа") — витягни кожну як обʼєкт {{"price": число, "until": "YYYY-MM-DD"}}, де until — ОСТАННІЙ день дії цієї ціни (включно). Повну ціну клади в price, а не сюди. Якщо ранніх пташок нема - порожній масив []
-  КРИТИЧНО: НІКОЛИ не вигадуй і не здогадуйся про дату until. Якщо для зниженої ціни кінцеву дату НЕ вказано явно в тексті — постав until: "" (порожній рядок), а ціну все одно витягни. Краще порожня дата (користувач сам впише), ніж вигадана. Те саме для будь-якого поля: не вигадуй значення, яких нема в тексті.
-
-Відповідай ТІЛЬКИ валідним JSON у форматі:
-{{
-  "events": [
-    {{
-      "title": "Назва",
-      "date": "2026-02-15",
-      "price": 1200,
-      "spots": 20,
-      "description": "Опис",
-      "start_time": "19:00",
-      "end_time": "22:00",
-      "price_tiers": [
-        {{"price": 800, "until": "2026-01-20"}},
-        {{"price": 1000, "until": "2026-02-05"}}
-      ]
-    }}
-  ],
-  "clarification_needed": false,
-  "clarification_message": ""
-}}
-
-Якщо чогось важливого бракує (дата або назва), встанови clarification_needed: true та напиши clarification_message українською, що саме потрібно уточнити.
-
-Якщо в тексті кілька подій - розпарси всі."""
-
+    today = datetime.now(ZoneInfo("Europe/Kyiv")).date()
+    prompt = f"""Розбери український опис подій. Сьогодні в Києві {today.isoformat()}.
+Поверни JSON з масивом events, по одному обʼєкту на подію, у початковому порядку.
+Для кожної витягни title (назва), date (YYYY-MM-DD), start_time (HH:MM), price (повна ціна у гривнях),
+spots (кількість місць), host (імʼя ведучого), venue (місце). Числа повертай числами.
+Для кожного з цих семи полів додай до обʼєкта evidence під відповідним ключем дослівну коротку цитату
+з опису або відповіді людини, яка підтверджує саме це значення. Питання асистента не є джерелом даних.
+Відносні дати рахуй від сьогодні. Якщо вказано лише день і місяць, візьми найближчу таку дату.
+Пропущені поля залишай null. Ціна 0 лише для явно безкоштовної події або явно вказаного нуля.
+Якщо є невирішений вибір, поле теж null, а alternatives містить ключ поля та масив варіантів.
+«О 18 чи о 19» — два варіанти початку. «З 18 до 19» — початок і кінець однієї події.
+Врахуй уточнення по черзі: остання відповідь про конкретне поле замінює попередню невизначеність.
+Зберігай решту підтверджених полів та подій. Не вигадуй значень.
+Також поверни description (опис за наявності), end_time (HH:MM лише якщо вказано)
+і price_tiers (ранні ціни як обʼєкти з price та until — останнім днем дії у YYYY-MM-DD).
+Якщо для ранньої ціни немає кінцевої дати, залиш until порожнім. Звичайну ціну зберігай у price.
+Якщо подію не вдалося розібрати, поверни один порожній обʼєкт у events."""
+    messages = [{"role": "system", "content": prompt}, {"role": "user", "content": request.text}]
+    for turn in request.clarifications:
+        messages.extend([{"role": "assistant", "content": turn.question}, {"role": "user", "content": turn.answer}])
     try:
-        client = AsyncOpenAI(api_key=emergent_key)
-        completion = await client.chat.completions.create(
-            model="gpt-4o",
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": request.text}
-            ]
-        )
-        response = completion.choices[0].message.content
-        
-        # Clean response - remove markdown code blocks if present
-        response_text = response.strip()
-        if response_text.startswith("```"):
-            lines = response_text.split("\n")
-            response_text = "\n".join(lines[1:-1] if lines[-1] == "```" else lines[1:])
-        
-        parsed = json.loads(response_text)
-        
-        # Validate and add missing_fields
-        events = []
-        for ev in parsed.get("events", []):
-            missing = []
-            if not ev.get("title"):
-                missing.append("назва")
-            if not ev.get("date"):
-                missing.append("дата")
-            
-            # Early-bird tiers: keep any with a price. A missing/blank "until" is
-            # kept as None (not dropped) so the UI flags it red and the user fills
-            # it in — better than silently swallowing a tier the model half-read.
-            tiers = []
-            for t in (ev.get("price_tiers") or []):
-                if isinstance(t, dict) and t.get("price") is not None:
-                    try:
-                        u = str(t["until"])[:10] if t.get("until") else None
-                        tiers.append(PriceTier(price=float(t["price"]), until=u, label=t.get("label", "")))
-                    except (TypeError, ValueError):
-                        pass
+        async with AsyncOpenAI(api_key=key, max_retries=0) as client:
+            completion = await client.chat.completions.create(
+                model="gpt-6.2-sol", messages=messages, response_format={"type": "json_object"},
+            )
+        parsed = json.loads(completion.choices[0].message.content)
+        return _parsed_event_response(parsed["events"], request)
+    except Exception:
+        logging.exception("AI event parsing failed")
+        raise HTTPException(status_code=502, detail="Не вдалося розпізнати опис події")
 
-            events.append(ParsedEvent(
-                title=ev.get("title", ""),
-                date=ev.get("date", ""),
-                price=float(ev.get("price", 0)),
-                spots=int(ev.get("spots", 10)),
-                description=ev.get("description", ""),
-                start_time=ev.get("start_time", "") or "",
-                end_time=ev.get("end_time", "") or "",
-                price_tiers=tiers,
-                missing_fields=missing,
-                confidence=0.9 if not missing else 0.5
-            ))
-        
-        return ParseEventResponse(
-            events=events,
-            clarification_needed=parsed.get("clarification_needed", False),
-            clarification_message=parsed.get("clarification_message", "")
-        )
-        
-    except json.JSONDecodeError as e:
-        logging.error(f"Failed to parse AI response: {e}")
-        raise HTTPException(status_code=500, detail="Failed to parse AI response")
-    except Exception as e:
-        logging.error(f"AI parsing error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 @api_router.get("/smm/tasks-definition")
 async def get_smm_tasks_definition():

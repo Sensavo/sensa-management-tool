@@ -1126,3 +1126,25 @@
   flex: 0 0 auto;
   margin-left: auto;
 }
+
+:is(.money-screen, .event-dictation) .mic{position:absolute;top:12px;right:12px;width:44px;height:44px;border-radius:22px;
+  background:var(--field-hover,#cbb99a);color:var(--ink);display:grid;place-items:center}
+:is(.money-screen, .event-dictation) .voice-stop-icon{display:inline-block;width:12px;height:12px;border-radius:3px;background:currentColor}
+:is(.money-screen, .event-dictation) .mic:hover{background:var(--field-hover,#cbb99a)}
+:is(.money-screen, .event-dictation) .field .mic.on{background:var(--garden-moss);color:var(--garden-sand)}
+:is(.money-screen, .event-dictation) .field .mic{color:#386228}
+
+.event-dictation .field { position: relative; margin: 12px 0; }
+.event-dictation .field textarea { width: 100%; padding-right: 64px; }
+.event-dictation > div:last-child { margin-top: 12px; }
+@media (max-width: 760px) {
+  .event-dictation .field .mic { width: 32px; height: 32px; }
+}
+
+.money-screen .send.save.voice-stop, .event-dictation button.voice-stop{display:flex;align-items:center;justify-content:center;gap:12px;background:var(--garden-moss);color:var(--garden-sand)}
+:is(.money-screen, .event-dictation) .voice-bars{height:20px;display:inline-flex;align-items:center;gap:3px}
+:is(.money-screen, .event-dictation) .voice-bars i{width:3px;height:10px;border-radius:3px;background:currentColor}
+:is(.money-screen, .event-dictation) .voice-bars i:nth-child(2){height:18px;animation-delay:-.3s}
+:is(.money-screen, .event-dictation) .voice-bars i:nth-child(3){height:13px;animation-delay:-.6s}
+@media(prefers-reduced-motion:no-preference){:is(.money-screen, .event-dictation) .voice-bars.active i{animation-name:money-voice-wave;animation-duration:.85s;animation-direction:alternate;animation-iteration-count:infinite}}
+@keyframes money-voice-wave{from{transform:scaleY(.4)}to{transform:scaleY(1)}}
