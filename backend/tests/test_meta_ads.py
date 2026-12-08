@@ -172,6 +172,145 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.executor.get(cid))["status"], "paused")
 
 
+    async def test_extend_one_day_with_approval_and_event_deadline(self):
+        response, row = await self.submit()
+        self.assertEqual(response.status_code, 200, response.text)
+        cid = row["id"]
+        await self.executor.operate(cid, {"op": "activate"}, trusted=True, by="vo")
+        before = await self.executor.get(cid)
+        old_end = datetime.fromisoformat(before["ends_at"])
+        new_end = (old_end + timedelta(days=1)).isoformat()
+        url = f"/api/ads/{cid}/ops"
+        operation = {"op": "extend", "ends_at": new_end}
+        queued = await self.api.post(url, json={**operation, "approve": "true"})
+        self.assertEqual(queued.json()["status"], "pending")
+        self.assertEqual((await self.executor.get(cid))["ends_at"], before["ends_at"])
+        for bad_end, reason in ((None, "ISO 8601"), ("2026-12-15T20:00:00", "часовим поясом"),
+                                (old_end.isoformat(), "пізнішою за поточну"),
+                                ("2026-12-24T12:00:00+02:00", "до 21:00 дня перед подією")):
+            rejected = await self.api.post(url, json={**operation, "ends_at": bad_end, "approve": True})
+            self.assertEqual(rejected.status_code, 422, rejected.text)
+            self.assertIn(reason, rejected.json()["detail"])
+        approved = await self.api.post(url, json={**operation, "approve": True})
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.assertEqual(approved.json(), {"status": "active", "op": "extend", "ends_at": new_end})
+        after = await self.executor.get(cid)
+        self.assertEqual(after["ends_at"], new_end)
+        self.assertEqual(after["daily_budget"], before["daily_budget"])
+        self.assertEqual(after["meta"], before["meta"])
+        self.assertNotIn("ends_at_pending", after)
+        self.assertEqual(after["pending_ops"], [])
+        writes = [x["args"] for x in after["ops"][len(before["ops"]):] if x["op"] == "graph"]
+        self.assertEqual(writes, [{"method": "POST", "path": group, "body": {"end_time": new_end}}
+                                 for group in before["meta"]["adset_ids"]])
+
+    async def test_extend_rechecks_limits_for_event_and_next_month(self):
+        self.fixed = datetime(2026, 12, 28, 12, tzinfo=meta_ads.KYIV)
+        with patch.object(meta_ads, "now", return_value=self.fixed):
+            await self.db.events.update_one({"id": self.eid}, {"$set": {"date": "2027-01-10"}})
+            response, row = await self.submit()
+            self.assertEqual(response.status_code, 200, response.text)
+            cid = row["id"]
+            new_end = "2027-01-01T23:59:59+02:00"
+            url = f"/api/ads/{cid}/ops"
+            operation = {"op": "extend", "ends_at": new_end}
+            queued = await self.api.post(url, json=operation)
+            self.assertEqual(queued.json()["status"], "pending", queued.text)
+
+            await self.db.events.update_one({"id": self.eid}, {"$set": {"spots": 11}})
+            event_refusal = await self.api.post(url, json={**operation, "approve": True})
+            self.assertEqual(event_refusal.status_code, 409, event_refusal.text)
+            self.assertRegex(event_refusal.json()["detail"], r"Бюджет події: 2500(?:\.0)? ₴ за межі 2200(?:\.0)? ₴")
+
+            await self.db.events.update_one({"id": self.eid}, {"$set": {"spots": 20}})
+            other = await self.seed("stopped", 0, 0)
+            await self.db.ad_campaigns.update_one({"id": other}, {"$set": {"spent_by_month": {"2027-01": 15000}}})
+            month_refusal = await self.api.post(url, json={**operation, "approve": True})
+            self.assertEqual(month_refusal.status_code, 409, month_refusal.text)
+            self.assertRegex(month_refusal.json()["detail"], r"Бюджет за 2027-01: 15500(?:\.0)? ₴ за межі 15000(?:\.0)? ₴")
+            after = await self.executor.get(cid)
+            self.assertEqual(after["ends_at"], row["ends_at"])
+            self.assertFalse(any(x["op"] == "graph" for x in after["ops"][len(row["ops"]):]))
+
+    async def test_telegram_extend_button_retries_partial_update(self):
+        response, row = await self.submit()
+        self.assertEqual(response.status_code, 200, response.text)
+        cid = row["id"]
+        await self.executor.operate(cid, {"op": "activate"}, trusted=True, by="vo")
+        new_end = (datetime.fromisoformat(row["ends_at"]) + timedelta(days=1)).isoformat()
+        operation = {"op": "extend", "ends_at": new_end}
+        queued = await self.api.post(f"/api/ads/{cid}/ops", json=operation)
+        pending = queued.json()
+        delivery = AsyncMock(return_value=True)
+        notification_executor = SimpleNamespace(
+            graph=SimpleNamespace(dry=False), operate=AsyncMock(return_value=pending),
+            get=self.executor.get, event=self.executor.event,
+        )
+        with patch.object(self.server, "_ads_executor", return_value=notification_executor), patch.object(
+            self.server, "send_telegram", delivery,
+        ):
+            await self.server.ads_operation(cid, operation)
+        recipient, text, keyboard = delivery.await_args.args
+        self.assertEqual(recipient, "marketer")
+        self.assertIn("11.12.2026 о 23:59 за Києвом", text)
+        button = keyboard.inline_keyboard[0][0]
+        self.assertLessEqual(len(button.callback_data.encode()), 64)
+        query = SimpleNamespace(data=button.callback_data, answer=AsyncMock(),
+                                message=SimpleNamespace(reply_text=AsyncMock()),
+                                edit_message_reply_markup=AsyncMock())
+        update = SimpleNamespace(callback_query=query)
+        with patch.object(self.server, "_telegram_is_marketer", return_value=False):
+            await self.server.telegram_ads_callback(update, None)
+        query.answer.assert_awaited_once_with("ця кнопка доступна лише маркетологу")
+        self.assertEqual((await self.executor.get(cid))["ends_at"], row["ends_at"])
+
+        simulate = meta_ads.Graph.simulate
+
+        def partial(graph, method, path, args):
+            if path == row["meta"]["adset_ids"][1] and "end_time" in args:
+                return {"success": False}
+            return simulate(graph, method, path, args)
+
+        with patch.object(self.server, "_telegram_is_marketer", return_value=True):
+            with patch.object(meta_ads.Graph, "simulate", partial):
+                await self.server.telegram_ads_callback(update, None)
+            query.message.reply_text.assert_awaited_once()
+            self.assertIn("Meta не підтвердила", query.message.reply_text.await_args.args[0])
+            query.edit_message_reply_markup.assert_not_awaited()
+            failed = await self.executor.get(cid)
+            self.assertEqual(failed["ends_at"], row["ends_at"])
+            self.assertEqual(failed["ends_at_pending"], new_end)
+            self.assertEqual(failed["pending_ops"][0]["id"], pending["request_id"])
+            other_event = {**self.event, "id": self.eid + "-candidate"}
+            with self.assertRaisesRegex(meta_ads.BudgetExceeded, r"Бюджет за 2026-12: 15500(?:\.0)? ₴ за межі 15000(?:\.0)? ₴"):
+                await self.executor.validate_draft_budget(other_event, {**self.plan, "days": 6})
+
+            await self.server.telegram_ads_callback(update, None)
+        self.assertIn("показ продовжено", query.message.reply_text.await_args.args[0])
+        query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
+        after = await self.executor.get(cid)
+        self.assertEqual(after["ends_at"], new_end)
+        self.assertNotIn("ends_at_pending", after)
+        self.assertEqual(after["pending_ops"], [])
+
+    async def test_extend_recovers_with_another_date_after_pending_end_passes(self):
+        response, row = await self.submit()
+        self.assertEqual(response.status_code, 200, response.text)
+        cid = row["id"]
+        old_end = datetime.fromisoformat(row["ends_at"])
+        await self.db.ad_campaigns.update_one({"id": cid}, {"$set": {
+            "ends_at_pending": (old_end + timedelta(days=1)).isoformat(),
+        }})
+        new_end = (old_end + timedelta(days=3)).isoformat()
+        with patch.object(meta_ads, "now", return_value=old_end + timedelta(days=2)):
+            approved = await self.api.post(f"/api/ads/{cid}/ops", json={
+                "op": "extend", "ends_at": new_end, "approve": True,
+            })
+        self.assertEqual(approved.status_code, 200, approved.text)
+        after = await self.executor.get(cid)
+        self.assertEqual(after["ends_at"], new_end)
+        self.assertNotIn("ends_at_pending", after)
+
     async def test_default_and_explicit_direct_without_booking_url(self):
         await self.db.events.update_one({"id": self.eid}, {"$unset": {"booking_url": ""}})
         plans = [dict(self.plan), {**self.plan, "destination": "direct", "objective": "engagement"}]
