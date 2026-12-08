@@ -1116,8 +1116,8 @@ const eventColumnTasks = (event, definitions, field, completedField) => definiti
     assignee: override.assignee, completed: !!event[completedField]?.[def.id] }];
 }).sort((a, b) => a.date.localeCompare(b.date));
 
-const EventTaskColumn = ({ title, tasks, colorCls = "", onToggle }) => (
-  <div className="desktop-column">
+const EventTaskColumn = ({ title, tasks, panelClass = "panel-sand", colorCls = "", onToggle }) => (
+  <div className={`desktop-column work-panel event-task-panel ${panelClass}`}>
     <div className="px-4 py-3 font-semibold">{title}</div>
     <div className="column-content">
       {[true, false].map(done => {
@@ -3266,7 +3266,7 @@ const EventDetailPage = () => {
         <EventTaskColumn title="менеджер" tasks={managementTasks} colorCls="" onToggle={handleToggleTask} />
 
         {/* Column 3: SMM */}
-        <EventTaskColumn title="smm" tasks={smmTasks} colorCls="emerald" onToggle={handleToggleSMMTask} />
+        <EventTaskColumn title="smm" panelClass="panel-moss" tasks={smmTasks} colorCls="emerald" onToggle={handleToggleSMMTask} />
 
         {/* Column 4: MARKETER */}
         <EventTaskColumn title="маркетинг" tasks={marketingTasks} colorCls="orange" onToggle={handleToggleMarketingTask} />
@@ -8931,7 +8931,7 @@ const DesktopDashboard = () => {
             </div>
 
             <EventTaskColumn title="менеджер" tasks={eventColumnTasks(selectedEvent, allTaskDefs.management || [], "reminders", "completed_tasks")} onToggle={handleToggleTaskInPopup} />
-            <EventTaskColumn title="smm" tasks={eventColumnTasks(selectedEvent, allTaskDefs.smm || [], "smm_tasks", "completed_smm_tasks")} onToggle={handleToggleSMMTaskInPopup} />
+            <EventTaskColumn title="smm" panelClass="panel-moss" tasks={eventColumnTasks(selectedEvent, allTaskDefs.smm || [], "smm_tasks", "completed_smm_tasks")} onToggle={handleToggleSMMTaskInPopup} />
             <EventTaskColumn title="маркетинг" tasks={eventColumnTasks(selectedEvent, allTaskDefs.marketing || [], "marketing_tasks", "completed_marketing_tasks")}
               onToggle={async (taskId, completed) => {
                 try {

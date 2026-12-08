@@ -724,6 +724,8 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
   }
   .sensa-home .work-panel .bg-gray-50,
   .sensa-home .work-panel .form-input { background: var(--d-soft); color: var(--d-ink); }
+  .sensa-home .event-task-panel .text-secondary { color: var(--d-muted); }
+  .sensa-home .event-task-panel .task-checkbox:not(.checked) { border-color: var(--d-muted); }
   .sensa-home .panel-sand :is(input,select,textarea) { color: var(--d-ink); color-scheme: light; }
   .sensa-home .panel-sand ::placeholder { color: var(--d-faint); opacity: 1; }
   .sensa-home .work-panel :is(.text-emerald-600,.text-green-600) { color: var(--d-green); }
