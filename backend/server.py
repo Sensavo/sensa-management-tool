@@ -10544,7 +10544,24 @@ async def ads_detail(campaign_id: str):
 
 @api_router.post("/ads/{campaign_id}/ops")
 async def ads_operation(campaign_id: str, payload: dict):
-    return await (await _ads_executor()).operate(campaign_id, payload)
+    executor = await _ads_executor()
+    # Во погоджує запуск або з телеграму, або прямо тут: {"op": "activate", "approve": true}.
+    # Ліміти бюджету й причини недоступності показу перевіряються так само, як у боті.
+    if payload.get("approve") is True and payload.get("op") == "activate":
+        row = await executor.get(campaign_id)
+        state = _event_fill_state(await executor.event(row["event_id"]))
+        reason = _ads_stop_reason(state)
+        if reason:
+            raise HTTPException(409, f"показ недоступний · {reason}")
+        if not row.get("activated_at"):
+            await db.ad_campaigns.update_one(
+                {"id": campaign_id}, {"$set": {"booked_at_start": state["booked"]}},
+            )
+        result = await executor.operate(campaign_id, {"op": "activate"}, by="vo", trusted=True)
+        if row.get("run_id") and not row.get("activated_at"):
+            await _decide_ad_task_run(row["run_id"], "ok")
+        return result
+    return await executor.operate(campaign_id, payload)
 
 
 app.include_router(api_router)
