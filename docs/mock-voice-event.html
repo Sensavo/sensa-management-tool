@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>створення події голосом — макет</title>
+<style>
+  :root{
+    --coal:#0e0d0b; --inner:#1c1a16; --soft:#302c24;
+    --sand:#e6dac4; --sand-field:#d8c9ae; --muted:#b1a58f; --faint:#90836e;
+    --lime:#d4e040; --clay:#d9925c;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--coal);color:var(--sand);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    padding:48px 24px 90px}
+  main{max-width:520px;margin:0 auto}
+  h1{font-size:17px;font-weight:600;margin:0 0 6px}
+  .lead{color:var(--faint);margin:0 0 28px;font-size:13px}
+
+  .screen{background:var(--inner);border-radius:18px;padding:18px}
+  .said{color:var(--muted);font-size:13px;background:#ffffff08;border-radius:10px;padding:10px 12px;margin-bottom:14px}
+  .said b{color:var(--sand);font-weight:500}
+
+  .card{background:var(--soft);border-radius:14px;padding:2px 4px;margin-bottom:16px}
+  .line{display:flex;justify-content:space-between;gap:12px;align-items:center;
+    padding:11px 12px;border-radius:10px;cursor:pointer}
+  .line + .line{box-shadow:inset 0 1px 0 #ffffff0d}
+  .line:hover{background:#ffffff0a}
+  .k{color:var(--faint);font-size:14px}
+  .v{text-align:right;font-size:14px}
+  .v.guess{color:var(--sand);text-decoration:underline;text-decoration-style:dotted;
+    text-decoration-color:#90836e;text-underline-offset:4px}
+  .v.none{color:var(--clay)}
+
+  .edit{padding:10px 12px}
+  .edit .k{display:block;margin-bottom:8px}
+  .edit-row{display:flex;gap:8px}
+  .edit input{flex:1;background:#00000040;color:var(--sand);border:1px solid #ffffff26;
+    border-radius:10px;padding:10px 12px;font:inherit}
+  .edit button{background:var(--sand-field);color:#1c1a16;border:none;border-radius:10px;
+    padding:10px 18px;font:inherit;font-weight:600;cursor:pointer}
+
+  .btns{display:flex;gap:10px}
+  button.primary{flex:1;background:var(--lime);color:#1c1a16;border:none;border-radius:12px;
+    padding:13px 16px;font:inherit;font-weight:600;cursor:pointer}
+  button.ghost{background:transparent;color:var(--muted);border:1px solid #ffffff1f;
+    border-radius:12px;padding:13px 16px;font:inherit;cursor:pointer}
+
+  .start{position:relative;margin-bottom:0}
+  .start textarea{width:100%;background:var(--soft);color:var(--sand);border:none;border-radius:12px;
+    padding:14px 58px 14px 14px;font:inherit;resize:none}
+  .start textarea::placeholder{color:var(--faint)}
+  .mic{position:absolute;right:8px;top:8px;width:40px;height:40px;border-radius:20px;border:none;
+    background:var(--sand-field);color:#1c1a16;display:grid;place-items:center;cursor:pointer}
+  .mic svg{width:18px;height:18px}
+
+  h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint);
+    font-weight:500;margin:34px 0 10px}
+  footer{margin-top:36px;color:var(--faint);font-size:13px}
+  footer p{margin:0 0 8px}
+</style>
+</head>
+<body>
+<main>
+  <h1>створення події голосом</h1>
+  <p class="lead">один екран. мікрофон—тільки щоб почати; цифри, дату й час правиш руками.</p>
+
+  <h2>до диктовки</h2>
+  <div class="screen">
+    <div class="start">
+      <textarea rows="3" placeholder="надиктуй або впиши подію"></textarea>
+      <button class="mic" aria-label="диктувати"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M19 11a7 7 0 0 1-14 0"/><path d="M12 18v3"/></svg></button>
+    </div>
+  </div>
+
+  <h2>після диктовки</h2>
+  <div class="screen">
+    <div class="said">почув: <b>йога нідра, двадцять сьомого грудня о сьомій вечора, шістсот гривень, веде Аля</b></div>
+    <div class="card">
+      <div class="line"><span class="k">назва</span><span class="v">йога нідра</span></div>
+      <div class="line"><span class="k">дата</span><span class="v">27 грудня, неділя</span></div>
+      <div class="line"><span class="k">початок</span><span class="v">19:00</span></div>
+      <div class="line"><span class="k">тривалість</span><span class="v guess">1 год 30 хв</span></div>
+      <div class="line"><span class="k">ціна</span><span class="v">600 ₴</span></div>
+      <div class="line"><span class="k">місць</span><span class="v guess">14</span></div>
+      <div class="line"><span class="k">ведуча</span><span class="v">Аля</span></div>
+    </div>
+    <div class="btns"><button class="primary">створити</button></div>
+  </div>
+
+  <h2>клік по полю</h2>
+  <div class="screen">
+    <div class="card">
+      <div class="line"><span class="k">назва</span><span class="v">йога нідра</span></div>
+      <div class="line"><span class="k">дата</span><span class="v">27 грудня, неділя</span></div>
+      <div class="line"><span class="k">початок</span><span class="v">19:00</span></div>
+      <div class="line"><span class="k">тривалість</span><span class="v guess">1 год 30 хв</span></div>
+      <div class="line"><span class="k">ціна</span><span class="v">600 ₴</span></div>
+      <div class="edit">
+        <span class="k">місць</span>
+        <div class="edit-row">
+          <input value="14" autofocus />
+          <button>ок</button>
+        </div>
+      </div>
+      <div class="line"><span class="k">ведуча</span><span class="v">Аля</span></div>
+    </div>
+    <div class="btns"><button class="primary">створити</button></div>
+  </div>
+
+  <h2>коли події з такою назвою ще не було</h2>
+  <div class="screen">
+    <div class="card">
+      <div class="line"><span class="k">назва</span><span class="v">вечір барабанів</span></div>
+      <div class="line"><span class="k">дата</span><span class="v">14 січня, четвер</span></div>
+      <div class="line"><span class="k">початок</span><span class="v">19:00</span></div>
+      <div class="line"><span class="k">тривалість</span><span class="v none">не вказано</span></div>
+      <div class="line"><span class="k">ціна</span><span class="v">800 ₴</span></div>
+      <div class="line"><span class="k">місць</span><span class="v none">не вказано</span></div>
+      <div class="line"><span class="k">ведуча</span><span class="v none">не вказано</span></div>
+    </div>
+    <div class="btns">
+      <button class="primary">створити</button>
+      <button class="ghost">скасувати</button>
+    </div>
+  </div>
+
+  <footer>
+    <p>пунктирне підкреслення—значення з попередньої події з такою назвою. нічого не питаємо й не підписуємо, звідки воно: видно, що це не з твоїх слів, і цього досить.</p>
+    <p>«не вказано» лишається тільки там, де значення немає ні в диктовці, ні в минулих подіях.</p>
+    <p>клік по рядку відкриває поле просто в картці. «ок» закриває. діалог не починається заново, нічого не зникає.</p>
+  </footer>
+</main>
+</body>
+</html>
