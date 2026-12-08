@@ -10173,8 +10173,13 @@ async def finance_sync_loop():
         await asyncio.sleep(60 * 60)
 
 
+def _ads_approval_keyboard(request_id: str, label: str):
+    return _ad_keyboard(request_id, (label, "do"), ("не треба", "drop"))
+
+
 async def _ads_executor():
-    return meta_ads.Executor(db, await get_settings(), send_telegram, _event_fill_state)
+    return meta_ads.Executor(db, await get_settings(), send_telegram, _event_fill_state,
+                             approval=_ads_approval_keyboard)
 
 
 async def _telegram_is_marketer(update) -> bool:
@@ -10697,7 +10702,7 @@ async def telegram_ads_callback(update, context):
         "resume": ("activate", "показ відновлено"),
         "stop": ("stop_campaign", "кампанію зупинено"),
     }
-    if len(parts) != 3 or (parts[1] not in operations and parts[1] != "extend") or not parts[2]:
+    if len(parts) != 3 or (parts[1] not in operations and parts[1] not in ("extend", "do", "drop")) or not parts[2]:
         await query.answer("невідома дія")
         return
     _, action, target = parts
@@ -10705,6 +10710,26 @@ async def telegram_ads_callback(update, context):
     message = query.message
     try:
         executor = await _ads_executor()
+        if action in ("do", "drop"):
+            # Правка чекає погодження: кнопка знає тільки її id, кампанію шукаємо за ним.
+            row = await db.ad_campaigns.find_one({
+                "dry_run": executor.graph.dry,
+                "pending_ops": {"$elemMatch": {"id": target}},
+            }, {"id": 1})
+            if not row:
+                await message.reply_text("цей запит уже закрито")
+                await query.edit_message_reply_markup(reply_markup=None)
+                return
+            if action == "drop":
+                await db.ad_campaigns.update_one({"id": row["id"]},
+                                                 {"$pull": {"pending_ops": {"id": target}}})
+                await message.reply_text("добре, лишаємо як є")
+                await query.edit_message_reply_markup(reply_markup=None)
+                return
+            await executor.operate(row["id"], {}, by="vo", trusted=True, approval_id=target)
+            await message.reply_text("зроблено")
+            await query.edit_message_reply_markup(reply_markup=None)
+            return
         if action == "extend":
             # UUID кампанії та UUID правки разом не вміщаються в callback_data.
             row = await db.ad_campaigns.find_one({

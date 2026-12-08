@@ -616,9 +616,23 @@ class Graph:
         return ids
 
 
+# Во читає запит у телеграмі, тому питаємо людською мовою, а не назвою операції.
+APPROVAL_ASKS = {
+    "stop_campaign": "зупинити показ реклами для «{title}»?",
+    "new_ad": "додати ще одне оголошення в рекламу «{title}»?",
+    "set_daily_budget": "підняти денний бюджет реклами «{title}»?",
+}
+APPROVAL_BUTTONS = {
+    "stop_campaign": "зупинити показ",
+    "new_ad": "додати оголошення",
+    "set_daily_budget": "підняти бюджет",
+}
+
+
 class Executor:
-    def __init__(self, db, settings, notify, fill_state, clock=None):
+    def __init__(self, db, settings, notify, fill_state, clock=None, approval=None):
         self.db, self.settings, self.notify = db, settings, notify
+        self.approval = approval
         self.fill_state, self.clock = fill_state, clock or now
         self.graph = Graph()
         self.rows = db.ad_campaigns
@@ -1130,10 +1144,13 @@ class Executor:
             result = {"status": "pending", "request_id": pending["id"]}
             if op == "extend":
                 return {**result, "ends_at": ends_at}
-            message = "потрібне погодження правки реклами для «{}»: {}. {}".format(
-                html.escape(event.get("title") or event["id"]), op, html.escape(str(operation.get("why", ""))))
+            title = html.escape(event.get("title") or event["id"])
+            ask = APPROVAL_ASKS.get(op, "погодити правку реклами для «{title}»?").format(title=title)
+            why = html.escape(str(operation.get("why", "")))
+            message = ask + ("\n" + why if why else "")
             if not self.graph.dry:
-                await self.notify("marketer", message)
+                markup = self.approval(pending["id"], APPROVAL_BUTTONS.get(op, "погодити")) if self.approval else None
+                await self.notify("marketer", message, markup)
             return result
         async def call(method, path, args):
             return await self.call(cid, by, method, path, args)
