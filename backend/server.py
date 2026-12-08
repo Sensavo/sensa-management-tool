@@ -3983,16 +3983,31 @@ def _task_run_keyboard(run_id: str):
     ]])
 
 
+async def _remind_task_run(run: dict, event: dict, task_def: dict) -> None:
+    """Нагадування—один рядок із кнопками. Повний план уже надсилали раніше."""
+    if "ads_revision" in run or not telegram_app:
+        return
+    owner = _event_task_owner(run.get("column") or "management", {})
+    text = (
+        f"чекає рішення—{_html_escape(task_def.get('name') or '')}\n"
+        f"{_html_escape(event.get('title') or '')} {_format_task_date((event.get('date') or '')[:10])}"
+    )
+    asyncio.create_task(send_telegram(owner, text, reply_markup=_task_run_keyboard(run["id"])))
+
+
 async def _notify_task_run(run: dict, event: dict, task_def: dict) -> None:
     if "ads_revision" in run:
         if telegram_app:
             await _send_reels_plan(run)
         return
     owner = _event_task_owner(run.get("column") or "management", {})
+    # План у телеграмі йде коротко: пояснення й поради лишаються в застосунку.
+    body = _render_campaign_plan({**run["plan"], "kind": run["plan"].get("kind")}, short=True) \
+        if isinstance(run.get("plan"), dict) and run["plan"] else (run.get("output") or "")
     text = (
         f"чернетка готова—{_html_escape(task_def.get('name') or '')}\n"
         f"{_html_escape(event.get('title') or '')} {_format_task_date((event.get('date') or '')[:10])}\n\n"
-        f"{_html_escape(run.get('output') or '')}"
+        f"{_html_escape(body)}"
     )
     if telegram_app:
         asyncio.create_task(send_telegram(owner, text, reply_markup=_task_run_keyboard(run["id"])))
@@ -4085,7 +4100,7 @@ async def _run_due_ai_tasks(limit: int = 12, notify: bool = True) -> dict:
                     # пішло в день створення і більше ніколи.
                     if notify and existing.get("status") == "draft" and existing.get("notified_on") != today:
                         await db.task_runs.update_one({"id": existing["id"]}, {"$set": {"notified_on": today}})
-                        await _notify_task_run(existing, event, task_def)
+                        await _remind_task_run(existing, event, task_def)
                         reminded.append(existing["id"])
                     continue
                 run = await _create_task_run(event, column, task_id, task_def)
@@ -4351,7 +4366,8 @@ async def _generate_campaign_plan(
     return plan
 
 
-def _render_campaign_plan(plan: dict) -> str:
+def _render_campaign_plan(plan: dict, short: bool = False) -> str:
+    """short—версія для телеграму: без пояснень, щоб рішення було видно з екрана."""
     state = plan.get("state") or {}
     head = {
         "start": "план запуску таргетингу",
@@ -4389,7 +4405,7 @@ def _render_campaign_plan(plan: dict) -> str:
             names = audience.get(field)
             if isinstance(names, list) and names:
                 lines.append(f"  {label}: {', '.join(map(str, names))}")
-        if audience.get("why"):
+        if audience.get("why") and not short:
             lines.append(f"  навіщо: {audience['why']}")
 
     placements = plan.get("placements") or []
@@ -4402,10 +4418,12 @@ def _render_campaign_plan(plan: dict) -> str:
 
     media = plan.get("creative_media")
     if media:
-        lines += ["", f"Reels · {media['permalink']}", media["why"]]
+        lines += ["", f"Reels · {media['permalink']}"]
+        if not short:
+            lines.append(media["why"])
         if plan.get("hook"):
             lines.append(plan["hook"])
-        if plan.get("operator_note"):
+        if plan.get("operator_note") and not short:
             lines.append(f"для команди: {plan['operator_note']}")
         lines.append("кнопка: написати" if destination == "direct" else "кнопка: забронювати")
     elif plan.get("creative_reel_reason"):
@@ -4423,7 +4441,7 @@ def _render_campaign_plan(plan: dict) -> str:
             f"  заголовок: {creative.get('headline') or ''} · кнопка: {cta}",
         ]
 
-    if plan.get("rationale"):
+    if plan.get("rationale") and not short:
         lines += ["", plan["rationale"]]
     return "\n".join(lines)
 
