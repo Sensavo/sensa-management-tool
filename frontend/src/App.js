@@ -962,6 +962,7 @@ const getStandaloneTaskPayload = (task, overrides = {}) => {
   return {
     title: source.title || '',
     date: source.date,
+    move_date: source.move_date ?? (source._originalDate == null ? undefined : source.date !== source._originalDate),
     icon: source.teamwork ? TEAMWORK_ICON : (source.icon || 'coffee'),
     type: source.type || 'regular',
     color: source.teamwork ? TEAMWORK_COLOR : (source.color || 'manager'),
@@ -1101,6 +1102,47 @@ const formatTaskCondition = (cond) => {
   if (cond.type === 'booking_above') return `>${cond.threshold}%`;
   return null;
 };
+const targetingSchedule = (id, date, condition) => {
+  if (!/^mktg_(start_targeting|stop_targeting|update_target_)/.test(id) || !date) return null;
+  const threshold = formatTaskCondition(condition);
+  return [formatDateUkrainian(date), threshold && `заповнення ${threshold}`].filter(Boolean).join(" · ");
+};
+
+const eventColumnTasks = (event, definitions, field, completedField) => definitions.flatMap(def => {
+  const date = event[field]?.[def.id];
+  if (!date) return [];
+  const override = event.task_overrides?.[def.id] || {};
+  return [{ ...def, name: override.title || def.name, date, icon: eventTaskIcon(def, override),
+    assignee: override.assignee, completed: !!event[completedField]?.[def.id] }];
+}).sort((a, b) => a.date.localeCompare(b.date));
+
+const EventTaskColumn = ({ title, tasks, colorCls = "", onToggle }) => (
+  <div className="desktop-column">
+    <div className="px-4 py-3 font-semibold">{title}</div>
+    <div className="column-content">
+      {[true, false].map(done => {
+        const group = tasks.filter(task => task.completed === done);
+        return <section key={String(done)} aria-label={done ? "виконано" : "відкриті"}>
+          <h3 className="text-xs text-secondary py-2">{done ? "виконано" : "відкриті"} · {group.length}</h3>
+          {group.map(task => {
+            const Icon = getIconComponent(task.icon);
+            const schedule = targetingSchedule(task.id, task.date, task.condition);
+            return <button type="button" key={task.id} role="checkbox" aria-checked={done}
+              className="task-item w-full text-left" onClick={() => onToggle(task.id, !done)} data-testid={`detail-task-${task.id}`}>
+              <span className={`task-icon ${colorCls}`}><Icon /></span>
+              <span className="flex-1 min-w-0">
+                <span className={`block text-sm font-medium ${done ? "line-through" : ""}`}>{task.name}</span>
+                <span className="block text-xs text-secondary">{schedule || [formatDateUkrainian(task.date), formatTaskCondition(task.condition)].filter(Boolean).join(" · ")}</span>
+              </span>
+              <span className={`task-checkbox ${done ? "checked" : ""}`}>{done && <Check />}</span>
+            </button>;
+          })}
+        </section>;
+      })}
+    </div>
+  </div>
+);
+
 const UK_WEEKDAYS = ["неділя", "понеділок", "вівторок", "середа", "четвер", "пʼятниця", "субота"];
 // Accusative weekday phrases with eufonic preposition (в / у picked to avoid
 // awkward consonant stacking like "в вівторок"). Reads as a date prefix:
@@ -1317,6 +1359,8 @@ const SMMTaskItem = ({ task, onToggle, onEventClick, onStandaloneClick, onEdit, 
     String(task.task_name || "").toLocaleLowerCase("uk-UA").includes(String(task.event_title).toLocaleLowerCase("uk-UA"))
     ? "" : task.event_title;
 
+  const schedule = targetingSchedule(task.task_id, task.task_date, task.condition);
+
   // Get task color - directly from task object (set by getSMMTasks)
   const taskColor = task.color || "manager";
   const colorClass = getColorClass(taskColor);
@@ -1346,6 +1390,7 @@ const SMMTaskItem = ({ task, onToggle, onEventClick, onStandaloneClick, onEdit, 
         </button>
         <span style={{ flex: 1, minWidth: 0 }}>
           <span className={`m-b m-ellipsis ${localCompleted ? "m-done" : ""}`} style={{ display: 'block' }}>{task.task_name}</span>
+          {schedule && <span className="m-c" style={{ display: "block" }}>{schedule}</span>}
           {sub && <span className="m-c m-ellipsis" style={{ display: 'block' }}>{sub}</span>}
         </span>
         {task.isOverlapping && (
@@ -1353,7 +1398,7 @@ const SMMTaskItem = ({ task, onToggle, onEventClick, onStandaloneClick, onEdit, 
             <button type="button" className="m-txt m-txt--danger m-task-overlap" onClick={(e) => { e.stopPropagation(); onOverlapClick(task); }} title="на цей день є інший анонс — перенести">перетин</button>
           ) : <span className="m-c m-red">перетин</span>
         )}
-        {showDate && <span className={`m-c ${isOverdue ? "m-red" : ""}`} style={{ whiteSpace: 'nowrap' }}>{formatDateUkrainian(task.task_date)}</span>}
+        {showDate && !schedule && <span className={`m-c ${isOverdue ? "m-red" : ""}`} style={{ whiteSpace: 'nowrap' }}>{formatDateUkrainian(task.task_date)}</span>}
       </div>
     );
   }
@@ -1374,6 +1419,7 @@ const SMMTaskItem = ({ task, onToggle, onEventClick, onStandaloneClick, onEdit, 
       </button>
       <button type="button" className="dsk-task-main">
         <span className="dsk-task-title" title={task.task_name}>{task.task_name}</span>
+        {schedule && <span className="dsk-task-sub">{schedule}</span>}
         {deskSub && <span className="dsk-task-sub">{deskSub}</span>}
       </button>
       {task.isOverlapping && (
@@ -1388,7 +1434,7 @@ const SMMTaskItem = ({ task, onToggle, onEventClick, onStandaloneClick, onEdit, 
           <span className="dsk-overlap" title="на цей день є інший анонс">перетин</span>
         )
       )}
-      {showDate && <span className={`dsk-task-when ${isOverdue && !localCompleted ? "is-overdue" : ""}`}>{formatShortDateUk(task.task_date)}</span>}
+      {showDate && !schedule && <span className={`dsk-task-when ${isOverdue && !localCompleted ? "is-overdue" : ""}`}>{formatShortDateUk(task.task_date)}</span>}
     </div>
   );
 };
@@ -1721,7 +1767,7 @@ const Dashboard = ({ initialTab, footer = null }) => {
         const taskInfo = smmTasksMap[taskId]; if (!taskInfo) return;
         const taskDate = new Date(taskDateStr); taskDate.setHours(0, 0, 0, 0);
         const ov = (event.task_overrides || {})[taskId] || {};
-        const task = { event_id: event.id, event_title: event.title, task_id: taskId, task_name: ov.title || taskInfo.name, task_date: taskDateStr, completed: !!(completedDict || {})[taskId], color: ov.color || taskInfo.color || "standard", icon: ov.icon || taskInfo.icon, assignee: normalizeAssignee(ov.assignee, ""), order: ov.order || 0, _kind: kind };
+        const task = { event_id: event.id, event_title: event.title, task_id: taskId, task_name: ov.title || taskInfo.name, condition: taskInfo.condition, task_date: taskDateStr, completed: !!(completedDict || {})[taskId], color: ov.color || taskInfo.color || "standard", icon: ov.icon || taskInfo.icon, assignee: normalizeAssignee(ov.assignee, ""), order: ov.order || 0, _kind: kind };
         if (taskDateStr === todayStr) todayTasks.push(task);
         else if (taskDate < today && !task.completed) overdueTasks.push(task);
         else if (taskDate > today && taskDateStr <= twoWeeksStr) soonTasks.push(task);
@@ -1817,7 +1863,7 @@ const Dashboard = ({ initialTab, footer = null }) => {
     if (task.is_standalone) {
       const fullTask = standaloneTasks.find(t => t.id === task.event_id);
       if (fullTask) {
-        setEditingTask({...fullTask, _isStandalone: true, assignee: fullTask.assignee || task.assignee || 'manager', ...placement});
+        setEditingTask({...fullTask, _originalDate: fullTask.date, _isStandalone: true, assignee: fullTask.assignee || task.assignee || 'manager', ...placement});
         setShowEditDialog(true);
       }
     } else {
@@ -2745,7 +2791,7 @@ const SMMPage = () => {
 // Event Detail Page (Mobile) - Full screen view of event details
 const EventDetailPage = () => {
   const navigate = useNavigate();
-  const { events, settings, refreshEvents, smmTasksDefinition, allTaskDefs } = useApp();
+  const { events, settings, refreshEvents, allTaskDefs } = useApp();
   const location = useLocation();
   const pathParts = location.pathname.split("/");
   const eventId = pathParts[pathParts.length - 2]; // /event/{id}/view
@@ -2901,62 +2947,10 @@ const EventDetailPage = () => {
   const bookingColor = getBookingStatusColor(event);
   const colorClass = getBookingColorClass(bookingColor);
 
-  // Build task lists for 3 columns from this event
-  const smmMap = {};
-  smmTasksDefinition.forEach(t => { smmMap[t.id] = t; });
-
-  const mgmtDefs = allTaskDefs.management || [];
-  const smmDefs = allTaskDefs.smm || [];
-  const mktgDefs = allTaskDefs.marketing || [];
-
-  const taskOverrides = event.task_overrides || {};
-  const mgmtDefMap = Object.fromEntries(mgmtDefs.map(d => [d.id, d]));
-  const managementTasks = (mgmtDefs.length ? mgmtDefs : (settings?.reminder_types || [])).map(rt => {
-    const date = event.reminders?.[rt.id];
-    if (!date) return null;
-    const ov = taskOverrides[rt.id] || {};
-    return { id: rt.id, name: ov.title || rt.name, date, icon: eventTaskIcon(rt, ov), completed: !!event.completed_tasks?.[rt.id], type: 'management', condition: (mgmtDefMap[rt.id] || rt).condition, assignee: ov.assignee };
-  }).filter(Boolean).sort((a, b) => new Date(a.date) - new Date(b.date));
-
-  const smmTasks = smmDefs.map(td => {
-    const date = event.smm_tasks?.[td.id];
-    if (!date) return null;
-    const ov = taskOverrides[td.id] || {};
-    return { id: td.id, name: ov.title || td.name, date, icon: eventTaskIcon(td, ov), completed: !!event.completed_smm_tasks?.[td.id], type: 'smm', is_announcement: td.is_announcement, is_teamwork: td.is_teamwork, condition: td.condition, assignee: ov.assignee };
-  }).filter(Boolean).sort((a, b) => new Date(a.date) - new Date(b.date));
-
-  const marketingTasks = mktgDefs.map(td => {
-    const date = event.marketing_tasks?.[td.id];
-    if (!date) return null;
-    const ov = taskOverrides[td.id] || {};
-    return { id: td.id, name: ov.title || td.name, date, icon: eventTaskIcon(td, ov), completed: !!event.completed_marketing_tasks?.[td.id], type: 'marketing', condition: td.condition, assignee: ov.assignee };
-  }).filter(Boolean).sort((a, b) => new Date(a.date) - new Date(b.date));
-
-  const TaskColumn = ({ title, tasks, colorCls, onToggle }) => (
-    <div className="desktop-column">
-      <div className="px-4 py-3 flex items-center justify-between">
-        <span className="text-sm font-semibold tracking-wide">{title}</span>
-        <span className="text-xs text-secondary">{tasks.filter(t => t.completed).length}/{tasks.length}</span>
-      </div>
-      <div className="column-content">
-        {tasks.length > 0 ? tasks.map(task => {
-          const IconComponent = getIconComponent(task.icon);
-          return (
-            <div key={task.id} className="task-item cursor-pointer" onClick={() => onToggle(task.id, !task.completed)} data-testid={`detail-task-${task.id}`}>
-              <div className={`task-icon ${colorCls}`}><IconComponent /></div>
-              <div className="flex-1 min-w-0">
-                <p className={`text-sm font-medium truncate${task.completed ? " line-through" : ""}`}>{task.name}</p>
-                <p className="text-xs text-secondary">{formatDateUkrainian(task.date)}</p>
-              </div>
-              <button className={`task-checkbox ${task.completed ? "checked" : ""}`} onClick={(e) => { e.stopPropagation(); onToggle(task.id, !task.completed); }}>
-                <Check className="w-4 h-4" />
-              </button>
-            </div>
-          );
-        }) : <p className="text-secondary text-center py-6 text-sm">немає завдань</p>}
-      </div>
-    </div>
-  );
+  const managementDefs = allTaskDefs.management?.length ? allTaskDefs.management : settings?.reminder_types || [];
+  const managementTasks = eventColumnTasks(event, managementDefs, "reminders", "completed_tasks");
+  const smmTasks = eventColumnTasks(event, allTaskDefs.smm || [], "smm_tasks", "completed_smm_tasks");
+  const marketingTasks = eventColumnTasks(event, allTaskDefs.marketing || [], "marketing_tasks", "completed_marketing_tasks");
 
   const cancelSeriesDialog = (
     <AlertDialog open={cancelSeriesOpen} onOpenChange={setCancelSeriesOpen}>
@@ -3022,7 +3016,9 @@ const EventDetailPage = () => {
     // Спершу невиконані за датою, потім виконані.
     const roleTasks = [...role.tasks].sort((a, b) => (a.completed === b.completed ? 0 : a.completed ? 1 : -1));
     const TASK_PREVIEW = 4;
-    const shownTasks = showAllTasks ? roleTasks : roleTasks.slice(0, TASK_PREVIEW);
+    const openTasks = roleTasks.filter(task => !task.completed);
+    const completedTasks = roleTasks.filter(task => task.completed);
+    const shownTasks = showAllTasks ? openTasks : openTasks.slice(0, TASK_PREVIEW);
 
     // Шторка «⋯» має закритись до відкриття діалогу підтвердження (Radix не любить два модальні шари одночасно).
     const closeSheet = () => new Promise((r) => { setMoreOpen(false); setTimeout(r, 180); });
@@ -3090,7 +3086,7 @@ const EventDetailPage = () => {
             </div>
             <div>
               <div className="m-n m-n-28">{doneAll}<span className="m-faint">/{allTasks.length}</span></div>
-              <div className="m-c" style={{ marginTop: 2 }}>задач</div>
+              <div className="m-c" style={{ marginTop: 2 }}>задач виконано</div>
             </div>
           </div>
 
@@ -3103,12 +3099,14 @@ const EventDetailPage = () => {
           </div>
           <div role="tabpanel">
             {roleTasks.length === 0 && <p className="m-c" style={{ padding: "16px 6px" }}>немає задач</p>}
-            {shownTasks.length > 0 && <div className="m-list" style={{ marginTop: 12 }}>
-            {shownTasks.map(task => {
+            {[["виконано", completedTasks, completedTasks.length], ["відкриті", shownTasks, openTasks.length]].map(([label, group, count]) => <section key={label}>
+            <h3 className="m-c" style={{ margin: "12px 6px 4px" }}>{label} · {count}</h3>
+            <div className="m-list">
+            {group.map(task => {
               const overdue = !task.completed && String(task.date).slice(0, 10) < todayStr;
               const meta = [
                 overdue ? `протерміновано з ${formatDateUkrainian(task.date)}` : formatDateUkrainian(task.date),
-                formatTaskCondition(task.condition),
+                formatTaskCondition(task.condition) && `заповнення ${formatTaskCondition(task.condition)}`,
                 task.assignee ? getAssigneeLabel(task.assignee) : null,
               ].filter(Boolean).join(" · ");
               return (
@@ -3121,15 +3119,15 @@ const EventDetailPage = () => {
                   </button>
                   <span style={{ flex: 1, minWidth: 0 }}>
                     <span className={`m-b${task.completed ? " m-done" : ""}`} style={{ display: "block", overflowWrap: "anywhere" }}>{task.name}</span>
-                    {!task.completed && <span className={`m-c${overdue ? " m-red" : ""}`}>{meta}</span>}
+                    <span className={`m-c${overdue ? " m-red" : ""}`}>{meta}</span>
                   </span>
                 </div>
               );
             })}
-            </div>}
-            {roleTasks.length > TASK_PREVIEW && (
+            </div></section>)}
+            {openTasks.length > TASK_PREVIEW && (
               <button type="button" className="m-txt" style={{ paddingLeft: 6, marginTop: 4 }} onClick={() => setShowAllTasks(v => !v)}>
-                {showAllTasks ? "згорнути" : `усі ${roleTasks.length} задач`}
+                {showAllTasks ? "згорнути" : `усі відкриті (${openTasks.length})`}
               </button>
             )}
           </div>
@@ -3265,13 +3263,13 @@ const EventDetailPage = () => {
         </div>
 
         {/* Column 2: MANAGER */}
-        <TaskColumn title="менеджер" tasks={managementTasks} colorCls="" onToggle={handleToggleTask} />
+        <EventTaskColumn title="менеджер" tasks={managementTasks} colorCls="" onToggle={handleToggleTask} />
 
         {/* Column 3: SMM */}
-        <TaskColumn title="smm" tasks={smmTasks} colorCls="emerald" onToggle={handleToggleSMMTask} />
+        <EventTaskColumn title="smm" tasks={smmTasks} colorCls="emerald" onToggle={handleToggleSMMTask} />
 
         {/* Column 4: MARKETER */}
-        <TaskColumn title="маркетинг" tasks={marketingTasks} colorCls="orange" onToggle={handleToggleMarketingTask} />
+        <EventTaskColumn title="маркетинг" tasks={marketingTasks} colorCls="orange" onToggle={handleToggleMarketingTask} />
       </div>
 
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
@@ -7934,7 +7932,7 @@ const DesktopDashboard = () => {
         const taskInfo = smmTasksMap[taskId]; if (!taskInfo) return;
         const taskDate = new Date(taskDateStr); taskDate.setHours(0, 0, 0, 0);
         const ov2 = (event.task_overrides || {})[taskId] || {};
-        const task = { event_id: event.id, event_title: event.title, task_id: taskId, task_name: ov2.title || taskInfo.name, task_date: taskDateStr, completed: !!(completedDict || {})[taskId], color: ov2.color || taskInfo.color || "standard", icon: ov2.icon || taskInfo.icon, assignee: normalizeAssignee(ov2.assignee, ""), order: ov2.order || 0, _kind: kind };
+        const task = { event_id: event.id, event_title: event.title, task_id: taskId, task_name: ov2.title || taskInfo.name, condition: taskInfo.condition, task_date: taskDateStr, completed: !!(completedDict || {})[taskId], color: ov2.color || taskInfo.color || "standard", icon: ov2.icon || taskInfo.icon, assignee: normalizeAssignee(ov2.assignee, ""), order: ov2.order || 0, _kind: kind };
         if (taskDateStr === todayStr) todayTasks.push(task);
         else if (taskDate < today && !task.completed) overdueTasks.push(task);
         else if (taskDate > today && taskDateStr <= twoWeeksStr) soonTasks.push(task);
@@ -8285,7 +8283,7 @@ const DesktopDashboard = () => {
         // Find full standalone task and PATCH with new assignee
         const full = standaloneTasks.find(t => t.id === task.event_id);
         if (!full) return;
-        await api.updateStandaloneTaskFull(full.id, getStandaloneTaskPayload(full, { assignee: newAssignee }));
+        await api.updateStandaloneTaskFull(full.id, getStandaloneTaskPayload(full, { assignee: newAssignee, move_date: false }));
         pushUndo({ label: "перенесення таска", run: async () => { await api.updateStandaloneTaskFull(full.id, getStandaloneTaskPayload(full)); refreshStandaloneTasks(); } });
         toast.success(`перенесено на ${labels[newAssignee] || newAssignee}`);
         refreshStandaloneTasks();
@@ -8311,7 +8309,7 @@ const DesktopDashboard = () => {
     if (task.is_standalone) {
       const fullTask = standaloneTasks.find(t => t.id === task.event_id);
       if (fullTask) {
-        setEditingStandaloneTask({...fullTask, _isStandalone: true, assignee: fullTask.assignee || task.assignee || 'manager'});
+        setEditingStandaloneTask({...fullTask, _originalDate: fullTask.date, _isStandalone: true, assignee: fullTask.assignee || task.assignee || 'manager'});
         setShowEditStandaloneDialog(true);
       }
     } else {
@@ -8484,7 +8482,7 @@ const DesktopDashboard = () => {
         pushUndo({ label: "перенесення таска", run: async () => { await api.updateEventTask(beforeEventTask._eventId, beforeEventTask._taskId, { color: beforeEventTask.color, icon: beforeEventTask.icon, title: beforeEventTask.title, assignee: beforeEventTask.assignee, date: beforeEventTask.date, order: beforeEventTask.order || 0 }); refreshEvents(); } });
         refreshEvents();
       } else {
-        await api.updateStandaloneTaskFull(task.id, getStandaloneTaskPayload(task));
+        await api.updateStandaloneTaskFull(task.id, getStandaloneTaskPayload(task, { move_date: true }));
         if (beforeStandalone) pushUndo({ label: "перенесення таска", run: async () => { await api.updateStandaloneTaskFull(beforeStandalone.id, getStandaloneTaskPayload(beforeStandalone)); refreshStandaloneTasks(); } });
         refreshStandaloneTasks();
       }
@@ -8932,114 +8930,17 @@ const DesktopDashboard = () => {
               </div>
             </div>
 
-            {/* Column 2 - MANAGER */}
-            <div className="desktop-column">
-              <div className="px-4 py-3">
-                <span className="text-sm font-semibold tracking-wide">менеджер</span>
-              </div>
-              <div className="column-content">
-                <div className="space-y-2">
-                  {(allTaskDefs.management || []).map(rt => {
-                    const reminderDate = selectedEvent.reminders?.[rt.id];
-                    const isCompleted = !!selectedEvent.completed_tasks?.[rt.id];
-                    if (!reminderDate) return null;
-                    const IconComponent = getIconComponent(eventTaskIcon(rt, selectedEvent.task_overrides?.[rt.id]));
-                    const condBadge = formatTaskCondition(rt.condition);
-                    return (
-                      <div key={rt.id} className="task-item" onClick={() => handleToggleTaskInPopup(rt.id, !isCompleted)}>
-                        <div className="task-icon"><IconComponent /></div>
-                        <div className="flex-1 min-w-0">
-                          <p className={`text-sm font-medium ${isCompleted ? "opacity-50" : ""}`}>{rt.name}</p>
-                          <div className="flex items-center gap-1.5 mt-0.5">
-                            <p className="text-xs text-secondary">{formatDateUkrainian(reminderDate)}</p>
-                            {condBadge && <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-black/8 text-[#1A1717]/65 font-medium">{condBadge}</span>}
-                          </div>
-                        </div>
-                        <button className={`task-checkbox ${isCompleted ? "checked" : ""}`}><Check className="w-4 h-4" /></button>
-                      </div>
-                    );
-                  })}
-                  {!(allTaskDefs.management || []).some(rt => selectedEvent.reminders?.[rt.id]) && (
-                    <p className="text-secondary text-sm py-4">немає завдань</p>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Column 3 - SMM */}
-            <div className="desktop-column">
-              <div className="px-4 py-3">
-                <span className="text-sm font-semibold tracking-wide">smm</span>
-              </div>
-              <div className="column-content">
-                <div className="space-y-2">
-                  {smmTasksDefinition.map(t => {
-                    const taskDate = selectedEvent.smm_tasks?.[t.id];
-                    const isCompleted = !!selectedEvent.completed_smm_tasks?.[t.id];
-                    if (!taskDate) return null;
-                    const IconComponent = getIconComponent(eventTaskIcon(t, selectedEvent.task_overrides?.[t.id]));
-                    const condBadge = formatTaskCondition(t.condition);
-                    return (
-                      <div key={t.id} className="task-item" onClick={() => handleToggleSMMTaskInPopup(t.id, !isCompleted)}>
-                        <div className="task-icon"><IconComponent /></div>
-                        <div className="flex-1 min-w-0">
-                          <p className={`text-sm font-medium ${isCompleted ? "opacity-50" : ""}`}>{t.name}</p>
-                          <div className="flex items-center gap-1.5 mt-0.5">
-                            <p className="text-xs text-secondary">{formatDateUkrainian(taskDate)}</p>
-                            {condBadge && <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-black/8 text-[#1A1717]/65 font-medium">{condBadge}</span>}
-                          </div>
-                        </div>
-                        <button className={`task-checkbox ${isCompleted ? "checked" : ""}`}><Check className="w-4 h-4" /></button>
-                      </div>
-                    );
-                  })}
-                  {!smmTasksDefinition.some(t => selectedEvent.smm_tasks?.[t.id]) && (
-                    <p className="text-secondary text-sm py-4">немає smm завдань</p>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Column 4 - MARKETER */}
-            <div className="desktop-column">
-              <div className="px-4 py-3">
-                <span className="text-sm font-semibold tracking-wide">маркетинг</span>
-              </div>
-              <div className="column-content">
-                <div className="space-y-2">
-                  {(allTaskDefs.marketing || []).map(t => {
-                    const taskDate = selectedEvent.marketing_tasks?.[t.id];
-                    const isCompleted = !!selectedEvent.completed_marketing_tasks?.[t.id];
-                    if (!taskDate) return null;
-                    const IconComponent = getIconComponent(eventTaskIcon(t, selectedEvent.task_overrides?.[t.id]));
-                    const condBadge = formatTaskCondition(t.condition);
-                    return (
-                      <div key={t.id} className="task-item" onClick={async () => {
-                        try {
-                          await api.completeMarketingTask({ event_id: selectedEvent.id, task_id: t.id, completed: !isCompleted });
-                          refreshEvents();
-                          const r = await axios.get(`${API}/events/${selectedEvent.id}`);
-                          setSelectedEvent(r.data);
-                        } catch { toast.error("помилка"); }
-                      }}>
-                        <div className="task-icon"><IconComponent /></div>
-                        <div className="flex-1 min-w-0">
-                          <p className={`text-sm font-medium ${isCompleted ? "opacity-50" : ""}`}>{t.name}</p>
-                          <div className="flex items-center gap-1.5 mt-0.5">
-                            <p className="text-xs text-secondary">{formatDateUkrainian(taskDate)}</p>
-                            {condBadge && <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-black/8 text-[#1A1717]/65 font-medium">{condBadge}</span>}
-                          </div>
-                        </div>
-                        <button className={`task-checkbox ${isCompleted ? "checked" : ""}`}><Check className="w-4 h-4" /></button>
-                      </div>
-                    );
-                  })}
-                  {!(allTaskDefs.marketing || []).some(t => selectedEvent.marketing_tasks?.[t.id]) && (
-                    <p className="text-secondary text-sm py-4">немає маркетинг завдань</p>
-                  )}
-                </div>
-              </div>
-            </div>
+            <EventTaskColumn title="менеджер" tasks={eventColumnTasks(selectedEvent, allTaskDefs.management || [], "reminders", "completed_tasks")} onToggle={handleToggleTaskInPopup} />
+            <EventTaskColumn title="smm" tasks={eventColumnTasks(selectedEvent, allTaskDefs.smm || [], "smm_tasks", "completed_smm_tasks")} onToggle={handleToggleSMMTaskInPopup} />
+            <EventTaskColumn title="маркетинг" tasks={eventColumnTasks(selectedEvent, allTaskDefs.marketing || [], "marketing_tasks", "completed_marketing_tasks")}
+              onToggle={async (taskId, completed) => {
+                try {
+                  await api.completeMarketingTask({ event_id: selectedEvent.id, task_id: taskId, completed });
+                  refreshEvents();
+                  const r = await axios.get(`${API}/events/${selectedEvent.id}`);
+                  setSelectedEvent(r.data);
+                } catch { toast.error("помилка"); }
+              }} />
           </div>
         )}
       </FullscreenModal>
@@ -9098,7 +8999,7 @@ const DesktopDashboard = () => {
               </div>
               <DialogFooter>
                 <Button variant="destructive" onClick={handleDeleteStandaloneTask}><Trash2 className="w-4 h-4 mr-1" />ВИДАЛИТИ</Button>
-                <button className="btn-dark" onClick={() => { setEditingStandaloneTask({...selectedStandaloneTask}); setShowStandaloneTaskPopup(false); setShowEditStandaloneDialog(true); }}>РЕДАГУВАТИ</button>
+                <button className="btn-dark" onClick={() => { setEditingStandaloneTask({...selectedStandaloneTask, _originalDate: selectedStandaloneTask.date}); setShowStandaloneTaskPopup(false); setShowEditStandaloneDialog(true); }}>РЕДАГУВАТИ</button>
               </DialogFooter>
             </>
           )}

@@ -809,6 +809,10 @@ class StandaloneTaskCreate(BaseModel):
     start_time: Optional[str] = None
     end_time: Optional[str] = None
 
+class StandaloneTaskEdit(StandaloneTaskCreate):
+    move_date: Optional[bool] = None
+
+
 class SMMTaskUpdate(BaseModel):
     name: Optional[str] = None
     days_before: Optional[int] = None
@@ -5908,8 +5912,43 @@ async def update_standalone_task(task_id: str, completed: bool):
     await db.standalone_tasks.update_one({"id": task_id}, {"$set": update})
     return {"success": True}
 
+# Each generated meeting has a task per role. Scope the link to its planning month.
+MONTHLY_MEETING_SOURCES = (
+    ("monthly_content_plan_tw", "monthly_mktg_content_tw"),
+    ("monthly_plan_teamwork", "monthly_mktg_plan_tw"),
+)
+
+
+async def _save_standalone_edit(existing: dict, update: dict, move_date: Optional[bool]):
+    tasks = db.standalone_tasks
+    task_id = existing["id"]
+    month = existing.get("target_month")
+    meeting = next((pair for pair in MONTHLY_MEETING_SOURCES
+                    if existing.get("monthly_source") in pair), None)
+    if not move_date and update["date"] == existing.get("date"):
+        # A title/assignee edit must not overwrite a concurrent meeting move.
+        await tasks.update_one({"id": task_id}, {"$set": {k: v for k, v in update.items() if k != "date"}})
+        return
+    if not month or not meeting:
+        await tasks.update_one({"id": task_id}, {"$set": update})
+        return
+
+    scope = {"target_month": month, "monthly_source": {"$in": list(meeting)}}
+    # A single update also works on a standalone MongoDB used for local development.
+    # Only the date is shared. All other form fields belong to the edited participant.
+    fields = {key: {"$cond": [{"$eq": ["$id", task_id]}, {"$literal": value}, "$" + key]}
+              for key, value in update.items() if key != "date"}
+    fields["date"] = {"$literal": update["date"]}
+    pipeline = [{"$set": fields}]
+    if db.client.topology_description.topology_type_name == "Single":
+        await tasks.update_many(scope, pipeline)
+    else:
+        async with await db.client.start_session() as session:
+            await session.with_transaction(lambda txn: tasks.update_many(scope, pipeline, session=txn))
+
+
 @api_router.patch("/tasks/standalone/{task_id}")
-async def update_standalone_task_full(task_id: str, task_data: StandaloneTaskCreate, request: Request):
+async def update_standalone_task_full(task_id: str, task_data: StandaloneTaskEdit, request: Request):
     """Full update of standalone task (title, date, icon, color, type)"""
     existing = await db.standalone_tasks.find_one({"id": task_id}, {"_id": 0})
     if not existing:
@@ -5917,7 +5956,7 @@ async def update_standalone_task_full(task_id: str, task_data: StandaloneTaskCre
     
     update = {
         "title": task_data.title,
-        "date": task_data.date,
+        "date": existing["date"] if task_data.move_date is False else task_data.date,
         "icon": "users" if task_data.teamwork else task_data.icon,
         "type": task_data.type,
         "color": "blue" if task_data.teamwork else task_data.color,
@@ -5943,7 +5982,7 @@ async def update_standalone_task_full(task_id: str, task_data: StandaloneTaskCre
         update["google_calendar_id"] = None
         update["google_calendar_last_error"] = None
     
-    await db.standalone_tasks.update_one({"id": task_id}, {"$set": update})
+    await _save_standalone_edit(existing, update, task_data.move_date)
     updated = await db.standalone_tasks.find_one({"id": task_id}, {"_id": 0})
     return updated
 
