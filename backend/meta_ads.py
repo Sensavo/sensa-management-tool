@@ -216,6 +216,7 @@ async def resolve_interests(call, account, audience, cache):
 
 
 MIN_CITY_RADIUS_KM = 17.0
+AGE_MIN, AGE_MAX = 18, 40
 
 
 def geo_radius(geo, city):
@@ -883,6 +884,10 @@ class Executor:
             lo, hi = a.get("age_min"), a.get("age_max")
             if type(lo) is not int or type(hi) is not int or not 13 <= lo <= hi <= 65:
                 raise AdsError("Некоректний вік аудиторії")
+            # Межі Во: ширше за 18–40 не показуємо, хай би що віддала модель.
+            lo, hi = max(lo, AGE_MIN), min(hi, AGE_MAX)
+            if lo > hi:
+                raise AdsError("Вік аудиторії поза межами 18–40")
             # Meta вимагає явного рішення щодо Advantage audience. Вимикаємо:
             # інакше вона розширює набір поза теплі аудиторії та виключення.
             target = dict(positions, age_min=lo, age_max=hi, geo_locations={"cities": [location]},
