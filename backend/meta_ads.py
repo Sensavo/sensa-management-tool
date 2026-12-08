@@ -113,7 +113,7 @@ def budget_limits(campaign, rows, settings, revenue_left, daily, instant):
             monthly[month] = monthly.get(month, 0) + money(spent)
         if row["status"] != "active" or row["id"] == campaign["id"]:
             continue
-        end = datetime.fromisoformat(row["ends_at"]).astimezone(KYIV)
+        end = datetime.fromisoformat(row.get("ends_at_pending") or row["ends_at"]).astimezone(KYIV)
         if end <= instant:
             continue
         rate = max(money(row["daily_budget"]), money(row.get("budget_pending", 0)))
@@ -1074,7 +1074,7 @@ class Executor:
 
     async def change(self, row, operation, by, trusted):
         op, cid, meta = operation.get("op"), row["id"], row["meta"]
-        allowed = {"pause_ad", "pause_adset", "set_daily_budget", "new_ad", "stop_campaign", "nothing"}
+        allowed = {"pause_ad", "pause_adset", "set_daily_budget", "extend", "new_ad", "stop_campaign", "nothing"}
         if trusted:
             allowed.update({"activate", "pause_campaign"})
         if not isinstance(op, str) or op not in allowed:
@@ -1088,6 +1088,17 @@ class Executor:
             repair = trusted and op == "set_daily_budget" and money(operation.get("daily_budget")) == money(row["budget_pending"])
             if not repair and op not in ("pause_campaign", "stop_campaign"):
                 raise AdsError("Зміна бюджету не завершена: потрібен повтор погодженої суми", 409)
+        if op == "extend":
+            requested_end = operation.get("ends_at")
+            try:
+                end = datetime.fromisoformat(requested_end)
+                if end.utcoffset() is None:
+                    raise ValueError
+                ends_at = end.astimezone(KYIV).isoformat()
+            except (TypeError, ValueError, OverflowError):
+                raise AdsError("Укажіть ends_at у форматі ISO 8601 з часовим поясом") from None
+        if row.get("ends_at_pending") and op not in ("extend", "pause_campaign", "stop_campaign"):
+            raise AdsError("Продовження не завершене: погодьте дату завершення", 409)
         increasing = False
         if op == "set_daily_budget":
             daily = money(operation.get("daily_budget"))
@@ -1096,6 +1107,12 @@ class Executor:
             increasing = daily > money(row["daily_budget"])
             if increasing:
                 await self.limits(row, event, daily, by)
+        if op == "extend":
+            if end <= datetime.fromisoformat(row["ends_at"]):
+                raise AdsError("Нова дата завершення має бути пізнішою за поточну")
+            if not meta["adset_ids"]:
+                raise AdsError("У кампанії немає груп оголошень для продовження", 409)
+            await self.limits({**row, "ends_at": ends_at}, event, row["daily_budget"], by)
         if op == "new_ad":
             if "creative_media" in row["plan"]:
                 raise AdsError("Текст оголошення з Reels береться з опублікованого допису")
@@ -1105,14 +1122,19 @@ class Executor:
             creative_data(operation.get("creative"), url, meta["image_hash"])
         state = self.fill_state(event)
         safe_stop = state["fill_percent"] >= 80 or state["days_left"] == 1
-        if not trusted and (increasing or op == "new_ad" or (op == "stop_campaign" and not safe_stop)):
+        if not trusted and (increasing or op in ("extend", "new_ad") or (op == "stop_campaign" and not safe_stop)):
+            if op == "extend":
+                operation = {**operation, "ends_at": ends_at}
             pending = {"id": uuid.uuid4().hex, "operation": operation}
             await self.rows.update_one({"id": cid}, {"$push": {"pending_ops": pending}})
+            result = {"status": "pending", "request_id": pending["id"]}
+            if op == "extend":
+                return {**result, "ends_at": ends_at}
             message = "потрібне погодження правки реклами для «{}»: {}. {}".format(
                 html.escape(event.get("title") or event["id"]), op, html.escape(str(operation.get("why", ""))))
             if not self.graph.dry:
                 await self.notify("marketer", message)
-            return {"status": "pending", "request_id": pending["id"]}
+            return result
         async def call(method, path, args):
             return await self.call(cid, by, method, path, args)
         status = row["status"]
@@ -1149,6 +1171,21 @@ class Executor:
             for target, amount in zip(meta["adset_ids"], amounts):
                 await call("POST", target, {"daily_budget": amount})
             await self.rows.update_one({"id": cid}, {"$set": update, "$unset": {"budget_pending": ""}})
+        elif op == "extend":
+            # До підтвердження всіх груп зберігаємо найдальшу дату, яку Meta могла прийняти.
+            reserved_end = max(end, datetime.fromisoformat(row.get("ends_at_pending") or row["ends_at"]))
+            await self.renew()
+            await self.rows.update_one({"id": cid}, {"$set": {"ends_at_pending": reserved_end.astimezone(KYIV).isoformat()}})
+            for target in meta["adset_ids"]:
+                result = await call("POST", target, {"end_time": ends_at})
+                if result.get("success") is not True:
+                    raise AdsError("Meta не підтвердила зміну дати завершення", 502)
+            await self.rows.update_one({"id": cid}, {
+                "$set": {"ends_at": ends_at},
+                "$unset": {"ends_at_pending": ""},
+                "$pull": {"pending_ops": {"operation.op": "extend", "operation.ends_at": ends_at}},
+            })
+            return {"status": status, "op": op, "ends_at": ends_at}
         elif op == "new_ad":
             await self.graph.identity(call)
             await self.add_ad(row, operation["adset_id"], operation["creative"], url,

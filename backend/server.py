@@ -10697,14 +10697,28 @@ async def telegram_ads_callback(update, context):
         "resume": ("activate", "показ відновлено"),
         "stop": ("stop_campaign", "кампанію зупинено"),
     }
-    if len(parts) != 3 or parts[1] not in operations or not parts[2]:
+    if len(parts) != 3 or (parts[1] not in operations and parts[1] != "extend") or not parts[2]:
         await query.answer("невідома дія")
         return
-    _, action, cid = parts
+    _, action, target = parts
     await query.answer()
     message = query.message
     try:
         executor = await _ads_executor()
+        if action == "extend":
+            # UUID кампанії та UUID правки разом не вміщаються в callback_data.
+            row = await db.ad_campaigns.find_one({
+                "dry_run": executor.graph.dry,
+                "pending_ops": {"$elemMatch": {"id": target, "operation.op": "extend"}},
+            }, {"id": 1})
+            if not row:
+                raise meta_ads.AdsError("Запит на продовження не знайдено", 404)
+            result = await executor.operate(row["id"], {}, by="vo", trusted=True, approval_id=target)
+            end = datetime.fromisoformat(result["ends_at"])
+            await message.reply_text(f"показ продовжено до {end:%d.%m.%Y о %H:%M} за Києвом")
+            await query.edit_message_reply_markup(reply_markup=None)
+            return
+        cid = target
         row = await executor.get(cid)
         status = row["status"]
         launched = bool(row.get("activated_at"))
@@ -10921,6 +10935,22 @@ async def ads_operation(campaign_id: str, payload: dict):
     if payload.get("approve") is True and payload.get("op") == "set_daily_budget":
         operation = {"op": "set_daily_budget", "daily_budget": payload.get("daily_budget")}
         return await executor.operate(campaign_id, operation, by="vo", trusted=True)
+    if payload.get("op") == "extend":
+        if payload.get("approve") is True:
+            operation = {"op": "extend", "ends_at": payload.get("ends_at")}
+            return await executor.operate(campaign_id, operation, by="vo", trusted=True)
+        result = await executor.operate(campaign_id, payload)
+        if not executor.graph.dry:
+            row = await executor.get(campaign_id)
+            event = await executor.event(row["event_id"])
+            title = _html_escape(event.get("title") or event["id"])
+            end = datetime.fromisoformat(result["ends_at"])
+            why = _html_escape(str(payload.get("why") or ""))
+            message = f"продовжити показ для «{title}» до {end:%d.%m.%Y о %H:%M} за Києвом?"
+            if why:
+                message += "\n" + why
+            await send_telegram("marketer", message, _ad_keyboard(result["request_id"], ("продовжити", "extend")))
+        return result
     if payload.get("approve") is True and payload.get("op") == "activate":
         row = await executor.get(campaign_id)
         state = _event_fill_state(await executor.event(row["event_id"]))
