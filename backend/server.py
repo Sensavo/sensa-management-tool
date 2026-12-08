@@ -3553,6 +3553,11 @@ async def _auto_create_altegio_service(
     return int(result["service_id"])
 
 
+def _altegio_booking_fingerprint(event_id: str, title: str, description: str, price: float) -> str:
+    data = json.dumps([event_id, title, description, int(round(float(price)))], ensure_ascii=False)
+    return hashlib.sha256(data.encode()).hexdigest()[:10]
+
+
 async def _altegio_service_for_new_activity(event: dict) -> Optional[int]:
     """Select a booking service without overwriting an earlier event's public data."""
     title = event["title"]
@@ -3568,8 +3573,7 @@ async def _altegio_service_for_new_activity(event: dict) -> Optional[int]:
 
     # The internal name lets a retry recover a service created before a local
     # failure. The booking page still uses the title entered in Poriadok.
-    booking_data = json.dumps([event["id"], title, description, target_price], ensure_ascii=False)
-    fingerprint = hashlib.sha256(booking_data.encode()).hexdigest()[:10]
+    fingerprint = _altegio_booking_fingerprint(event["id"], title, description, target_price)
     internal_title = f"{title} · {event['date'][:10]} · {fingerprint}"
     services = await altegio_client.get_services()
     owned_service = next((item for item in services if item.get("title") == internal_title), None)
@@ -3597,10 +3601,15 @@ async def _altegio_service_for_new_activity(event: dict) -> Optional[int]:
                 and price_min == price_max == target_price):
             return int(service_id)
 
-    return await _auto_create_altegio_service(
+    created_service_id = await _auto_create_altegio_service(
         internal_title if service_id else title, price, spots,
         description=description, template_id=service_id, booking_title=title,
     )
+    if created_service_id:
+        await db.events.update_one(
+            {"id": event["id"]}, {"$set": {"altegio_owned_service_id": created_service_id}},
+        )
+    return created_service_id
 
 
 async def _ensure_no_duplicate_active_event(title: str, date_str: str, start_time: str = "", *, exclude_id: str = "") -> None:
@@ -7950,7 +7959,7 @@ class AltegioClient:
         result = await self.get_group_events_result()
         return result.get("data", []) if result.get("ok") else []
 
-    async def get_group_events_result(self, date_from: str = None, date_to: str = None):
+    async def get_group_events_result(self, date_from: str = None, date_to: str = None, *, service_id: Optional[int] = None):
         """Fetch group activities and preserve error details for critical guards."""
         url = f"{self.base_url}/activity/{self.company_id}/search/"
         params = {
@@ -7958,6 +7967,9 @@ class AltegioClient:
             "till": date_to or (datetime.now() + timedelta(days=90)).strftime("%Y-%m-%d")
         }
         
+        if service_id is not None:
+            params.update({"service_ids[]": service_id, "page": 1, "count": 2})
+
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.get(url, headers=self.get_v2_headers(), params=params)
             if response.status_code == 200:
@@ -8036,6 +8048,15 @@ class AltegioClient:
         `is_multi` and sets `capacity` so the service becomes group-capable.
         Existing non-zero capacities are never shrunk.
         """
+        async def update_price():
+            return await self._update_service_price_result(service_id, price, ensure_live, min_capacity, expected_event_snapshot)
+
+        result = await _run_with_job_lock(f"altegio_service_write:{int(service_id)}", 180, update_price)
+        if result is None:
+            raise HTTPException(status_code=409, detail="Послуга Altegio зараз оновлюється. Спробуй ще раз.")
+        return result
+
+    async def _update_service_price_result(self, service_id, price, ensure_live, min_capacity, expected_event_snapshot):
         try:
             target_price = int(round(float(price or 0)))
         except (TypeError, ValueError):
@@ -8081,6 +8102,48 @@ class AltegioClient:
             logging.error(f"Altegio service price update error: {response.status_code} - {response.text[:300]}")
             return {"ok": False, "status_code": response.status_code, "data": None, "body": response.text[:1000]}
     
+    async def update_service_description(self, service_id: int, description: str, expected_event: dict):
+        async def update_description():
+            await self._update_service_description(service_id, description, expected_event)
+            return True
+
+        if not await _run_with_job_lock(f"altegio_service_write:{service_id}", 180, update_description):
+            raise HTTPException(status_code=409, detail="Послуга Altegio зараз оновлюється. Спробуй ще раз.")
+
+    async def _update_service_description(self, service_id: int, description: str, expected_event: dict):
+        # The service endpoint expects a full payload. Preserve the latest
+        # catalogue settings and keep staff assignments out of service writes.
+        service = next((row for row in await self.get_services() if str(row.get("id")) == str(service_id)), None)
+        if not service:
+            raise HTTPException(status_code=502, detail="Послугу Altegio не знайдено. Опис не відправлено.")
+        payload = {key: service[key] for key in ALTEGIO_SERVICE_PATCH_KEYS if key in service and key != "staff"}
+        if "is_online" in service:
+            payload["is_online"] = service["is_online"]
+        payload["comment"] = description
+
+        url = f"{self.base_url}/company/{self.company_id}/services/{service_id}"
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            saved = await db.events.update_one(expected_event, {"$set": {"altegio_owned_service_id": service_id}})
+            if not saved.matched_count:
+                raise HTTPException(status_code=409, detail="Подію змінили під час синхронізації. Онови її ще раз.")
+            response = await client.patch(url, headers=self.get_v2_push_headers(), json=payload)
+        if response.status_code not in (200, 201):
+            logging.warning("Altegio rejected a service description update for %s: HTTP %s", service_id, response.status_code)
+            raise HTTPException(status_code=502, detail="Altegio відхилив оновлення опису послуги.")
+
+        _altegio_services_cache["fetched_at"] = 0.0
+        await self.confirm_service_description(service_id, description)
+
+    async def confirm_service_description(self, service_id: int, description: str):
+        confirmed = await self.get_service_detail_result(service_id)
+        service = confirmed.get("data") or {}
+        if (
+            not confirmed.get("ok")
+            or str(service.get("id")) != str(service_id)
+            or (service.get("comment") or "") != description
+        ):
+            raise HTTPException(status_code=502, detail="Altegio не підтвердив новий опис послуги.")
+
     async def create_service_result(
         self, title: str, price: float, capacity: int, template_service_ids: list[int], *,
         description: str = "", booking_title: Optional[str] = None,
@@ -8762,8 +8825,72 @@ async def get_event_bookings_from_altegio(event_id: str):
         logging.error(f"Failed to get bookings: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+async def _publish_altegio_booking_description(event: dict, activity: dict):
+    """Update the public service description while leaving the activity and its bookings alone."""
+    if "description" not in event or event["description"] is None:
+        raise HTTPException(status_code=409, detail="Збережи опис події в «Порядку» перед оновленням в Altegio.")
+    service_value = _altegio_activity_service_id(activity)
+    if not service_value or (event.get("altegio_service_id") and str(event["altegio_service_id"]) != str(service_value)):
+        raise HTTPException(status_code=409, detail="Не вдалося підтвердити послугу цієї події в Altegio. Опис не відправлено.")
+    service_id = int(service_value)
+    description = event.get("description") or ""
+    service_result = await altegio_client.get_service_detail_result(service_id)
+    service = service_result.get("data") or {}
+    if not service_result.get("ok") or str(service.get("id")) != str(service_id):
+        raise HTTPException(status_code=502, detail="Не вдалося прочитати опис послуги в Altegio.")
+    if (service.get("comment") or "") == description:
+        return
+
+    other_event = await db.events.find_one({
+        "id": {"$ne": event["id"]},
+        "$or": [{"altegio_service_id": service_id}, {"altegio_service_id": str(service_id)}],
+    }, {"_id": 0, "id": 1})
+    if other_event:
+        raise HTTPException(status_code=409, detail="Цю послугу Altegio використовує інша подія. Спільний опис не змінено.")
+
+    if event.get("altegio_owned_service_id") != service_id:
+        # Earlier versions marked event-specific copies with a fingerprint in
+        # the private service name. Do not rewrite an ordinary catalogue item.
+        parts = (service.get("title") or "").rsplit(" · ", 2)
+        try:
+            owns_service = len(parts) == 3 and parts[2] == _altegio_booking_fingerprint(
+                event["id"], parts[0], service.get("comment") or "", service["price_min"],
+            )
+        except (TypeError, ValueError, KeyError):
+            owns_service = False
+        if not owns_service:
+            raise HTTPException(status_code=409, detail="Altegio не підтверджує окрему послугу для цієї події. Опис не змінено.")
+
+    # Check scheduled activities created directly in Altegio, too.
+    event_day = date.fromisoformat(event["date"][:10])
+    today = datetime.now(timezone.utc).date()
+    scheduled = await altegio_client.get_group_events_result(
+        date_from=min(today, event_day).isoformat(),
+        date_to=max(today + timedelta(days=90), event_day).isoformat(),
+        service_id=service_id,
+    )
+    if not scheduled.get("ok"):
+        raise HTTPException(status_code=502, detail="Не вдалося перевірити, чи послугу використовують інші події в Altegio.")
+    total = ((scheduled.get("body") or {}).get("meta") or {}).get("count")
+    scheduled_activities = scheduled["data"]
+    if isinstance(total, int) and total > 1:
+        raise HTTPException(status_code=409, detail="Цю послугу Altegio використовує інша подія. Спільний опис не змінено.")
+    if total != 1 or len(scheduled_activities) != 1:
+        raise HTTPException(status_code=502, detail="Altegio не підтвердив, що послугу використовує лише ця подія.")
+    matched = scheduled_activities[0]
+    if str(matched.get("id")) != str(activity["id"]) or str(_altegio_activity_service_id(matched)) != str(service_id):
+        raise HTTPException(status_code=409, detail="Не вдалося повторно підтвердити прив’язку події до послуги в Altegio.")
+
+    snapshot = {
+        key: event.get(key)
+        for key in ("id", "description", "date", "altegio_service_id", "cancelled", "archived")
+    }
+    snapshot.update(altegio_id=str(activity["id"]), altegio_activity_id=str(activity["id"]))
+    await altegio_client.update_service_description(service_id, description, snapshot)
+
+
 @api_router.post("/altegio/event/{event_id}/sync")
-async def sync_single_event_from_altegio(event_id: str):
+async def sync_single_event_from_altegio(event_id: str, publish_description: bool = False):
     """Sync a single event from Altegio"""
     try:
         # Find local event
@@ -8771,6 +8898,12 @@ async def sync_single_event_from_altegio(event_id: str):
         if not event:
             raise HTTPException(status_code=404, detail="Event not found")
         _require_complete_booking(event)
+
+        if publish_description and (event.get("cancelled") or event.get("archived")):
+            raise HTTPException(status_code=409, detail="Опис скасованої або архівної події не відправлено в Altegio.")
+        if publish_description and event.get("altegio_id") and event.get("altegio_activity_id"):
+            if str(event["altegio_id"]) != str(event["altegio_activity_id"]):
+                raise HTTPException(status_code=409, detail="У події дві різні прив’язки Altegio. Опис не відправлено.")
 
         # A disabled service can hide an existing activity from the search.
         altegio_id = event.get("altegio_id") or event.get("altegio_activity_id")
@@ -8802,10 +8935,27 @@ async def sync_single_event_from_altegio(event_id: str):
                 "body": activities_result.get("body"),
             })
         altegio_events = activities_result.get("data", [])
+        total = ((activities_result.get("body") or {}).get("meta") or {}).get("count")
+        if (
+            publish_description and isinstance(total, int) and total > len(altegio_events)
+            and not any(altegio_id and str(item.get("id")) == str(altegio_id) for item in altegio_events)
+        ):
+            raise HTTPException(status_code=502, detail="Altegio повернув неповний список подій. Прив’язку й опис не змінено.")
         
         if altegio_id:
             for altegio_event in altegio_events:
                 if str(altegio_event.get("id")) == str(altegio_id):
+                    if publish_description:
+                        activity_ids = [str(altegio_id), int(altegio_id)] if str(altegio_id).isdecimal() else [altegio_id]
+                        linked_event = await db.events.find_one({
+                            "id": {"$ne": event_id},
+                            "$or": [
+                                {field: value}
+                                for field in ("altegio_id", "altegio_activity_id") for value in activity_ids
+                            ],
+                        }, {"_id": 0, "id": 1})
+                        if linked_event:
+                            raise HTTPException(status_code=409, detail="Запис Altegio прив’язано до кількох подій. Опис не відправлено.")
                     records_count = _altegio_booked_count(altegio_event)
                     paid_count = None
                     paid_map = await _altegio_paid_map(event_date, event_date) if event_date else None
@@ -8827,6 +8977,8 @@ async def sync_single_event_from_altegio(event_id: str):
                             "altegio_warning": None,
                         }}
                     )
+                    if publish_description:
+                        await _publish_altegio_booking_description(event, altegio_event)
                     return {
                         "event_id": event_id,
                         "altegio_id": altegio_id,
@@ -8848,12 +9000,15 @@ async def sync_single_event_from_altegio(event_id: str):
                 }}
             )
             pushed = await push_single_event_to_altegio(event_id)
+            if publish_description and pushed.get("service_id"):
+                await altegio_client.confirm_service_description(int(pushed["service_id"]), event.get("description") or "")
             return {**pushed, "message": "Створено заново в Altegio"}
         else:
             # Two activities with the same title can run on the same day.
             start_time = (event.get("start_time") or "14:00").zfill(5)
             matching_activity_without_time = False
             matching_activity_without_service = False
+            matching_activities = []
             for altegio_event in altegio_events:
                 same_title = _titles_match(event.get("title", ""), _altegio_event_title(altegio_event))
                 activity_date = _altegio_event_date(altegio_event)
@@ -8868,16 +9023,30 @@ async def sync_single_event_from_altegio(event_id: str):
                     continue
                 if activity_time != start_time:
                     continue
-                if svc_id and not activity_service_id:
+                if (svc_id or publish_description) and not activity_service_id:
                     matching_activity_without_service = True
                     continue
+                if not altegio_event.get("id"):
+                    raise HTTPException(status_code=502, detail="Altegio повернув відповідну подію без ідентифікатора.")
+                matching_activities.append(altegio_event)
+                if not publish_description:
+                    break
 
-                altegio_id = str(altegio_event.get("id"))
+            if publish_description and (
+                len(matching_activities) > 1
+                or (matching_activities and (matching_activity_without_time or matching_activity_without_service))
+            ):
+                raise HTTPException(status_code=409, detail="Для цієї події є кілька можливих прив’язок Altegio. Опис не відправлено.")
+
+            if matching_activities:
+                altegio_event = matching_activities[0]
+                altegio_id = str(altegio_event["id"])
+                activity_ids = [altegio_id, int(altegio_id)] if altegio_id.isdecimal() else [altegio_id]
                 linked_event = await db.events.find_one({
                     "id": {"$ne": event_id},
                     "$or": [
-                        {"altegio_id": altegio_id},
-                        {"altegio_activity_id": altegio_id},
+                        {field: value}
+                        for field in ("altegio_id", "altegio_activity_id") for value in activity_ids
                     ],
                 }, {"_id": 0, "id": 1, "title": 1, "date": 1})
                 if linked_event:
@@ -8915,6 +9084,8 @@ async def sync_single_event_from_altegio(event_id: str):
                         "altegio_warning": warn,
                     }}
                 )
+                if publish_description:
+                    await _publish_altegio_booking_description(event, altegio_event)
                 return {
                     "event_id": event_id,
                     "altegio_id": altegio_id,
@@ -8943,6 +9114,8 @@ async def sync_single_event_from_altegio(event_id: str):
                 }}
             )
             pushed = await push_single_event_to_altegio(event_id)
+            if publish_description and pushed.get("service_id"):
+                await altegio_client.confirm_service_description(int(pushed["service_id"]), event.get("description") or "")
             return {**pushed, "message": "Створено в Altegio"}
     except HTTPException:
         raise

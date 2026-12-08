@@ -391,6 +391,7 @@ const api = {
   getEventBookings: (eventId) => axios.get(`${API}/altegio/event/${eventId}/bookings`),
   getEventAltegioUrl: (eventId) => axios.get(`${API}/events/${eventId}/altegio-url`),
   syncEventFromAltegio: (eventId) => axios.post(`${API}/altegio/event/${eventId}/sync`),
+  refreshEventInAltegio: (eventId) => axios.post(`${API}/altegio/event/${eventId}/sync`, null, { params: { publish_description: true } }),
   exportEventToCalendar: (eventId) => axios.post(`${API}/calendar/events/${eventId}/export`),
   getTelegramStatus: (userId) => axios.get(`${API}/users/${userId}/telegram/status`),
   updateTelegramPreferences: (userId, data) => axios.patch(`${API}/users/${userId}/telegram/preferences`, data),
@@ -2903,7 +2904,7 @@ const EventDetailPage = () => {
 
   const handleSyncAltegio = async () => {
     setSyncing(true);
-    try { const _s = ensureAltegioSyncResult(await api.syncEventFromAltegio(eventId)); if (!_s.altegio_warning) toast.success("синхронізовано"); loadEvent(); refreshEvents(); }
+    try { const _s = ensureAltegioSyncResult(await api.refreshEventInAltegio(eventId)); if (!_s.altegio_warning) toast.success("синхронізовано"); loadEvent(); refreshEvents(); }
     catch (error) { toast.error(getApiErrorMessage(error, "помилка синхронізації")); }
     finally { setSyncing(false); }
   };
@@ -8397,7 +8398,7 @@ const DesktopDashboard = () => {
     if (!selectedEvent) return;
     setSyncingEvent(true);
     try {
-      const _s = ensureAltegioSyncResult(await api.syncEventFromAltegio(selectedEvent.id));
+      const _s = ensureAltegioSyncResult(await api.refreshEventInAltegio(selectedEvent.id));
       if (!_s.altegio_warning) toast.success("синхронізовано");
       const r = await axios.get(`${API}/events/${selectedEvent.id}`);
       setSelectedEvent(r.data);
@@ -11830,7 +11831,7 @@ const EventsDesktopExpanded = () => {
   const handleSyncAltegio = async () => {
     if (!selectedEvent) return;
     setSyncingEvent(true);
-    try { const _s = ensureAltegioSyncResult(await api.syncEventFromAltegio(selectedEvent.id)); if (!_s.altegio_warning) toast.success("синхронізовано"); refreshEvents(); }
+    try { const _s = ensureAltegioSyncResult(await api.refreshEventInAltegio(selectedEvent.id)); if (!_s.altegio_warning) toast.success("синхронізовано"); refreshEvents(); }
     catch (error) { toast.error(getApiErrorMessage(error, "помилка синхронізації")); }
     finally { setSyncingEvent(false); }
   };

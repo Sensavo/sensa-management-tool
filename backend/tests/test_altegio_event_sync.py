@@ -28,6 +28,10 @@ def sync(monkeypatch):
     }))
     monkeypatch.setattr(server, "_altegio_paid_map", AsyncMock(return_value=None))
     monkeypatch.setattr(server, "ALTEGIO_DEFAULT_STAFF_ID", 0)
+    async def run_locked(name, ttl_seconds, job):
+        return await job()
+
+    monkeypatch.setattr(server, "_run_with_job_lock", run_locked)
     return local, rows, search, create
 
 
@@ -279,3 +283,189 @@ def test_manual_sync_does_not_link_an_activity_with_a_different_or_unknown_servi
 def test_kadl_defaults_preserve_explicit_capacity():
     draft = server.EventCreate(title="КАДЛ", date="2026-12-18", price=850, spots=14)
     assert server._apply_event_defaults(draft).spots == 14
+
+
+@pytest.mark.parametrize("already_linked", [True, False])
+def test_manual_refresh_publishes_full_booking_description_and_pulls_bookings(sync, monkeypatch, already_linked):
+    local, _, search, create = sync
+    local["description"] = "Нова програма майстер-класу. " * 15
+    if already_linked:
+        local["altegio_id"] = "789"
+    search.return_value["data"] = [{
+        "id": 789, "comment": local["title"], "date": "2026-12-10T18:00:00",
+        "service_id": 123, "records_count": 2,
+    }]
+    search.return_value["body"] = {"meta": {"count": 1}}
+    server._altegio_paid_map.return_value = {"789": (2, 1)}
+    fingerprint = server._altegio_booking_fingerprint(local["id"], local["title"], "Попередній опис", 650)
+    service = {
+        "id": 123, "title": f"{local['title']} · 2026-12-10 · {fingerprint}", "booking_title": local["title"],
+        "comment": "Попередній опис", "category_id": 4, "price_min": 650,
+        "price_max": 650, "capacity": 12, "active": 1, "is_online": True, "staff": [{"id": 11}],
+    }
+    patches = []
+    expected_patch = {key: value for key, value in service.items() if key not in ("id", "staff")}
+    expected_patch["comment"] = local["description"]
+
+    def handle(request):
+        assert request.method == "PATCH"
+        assert request.url.path.endswith("/services/123")
+        patches.append(json.loads(request.content))
+        service.update(patches[-1])
+        return httpx.Response(200, json={"data": service})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(server.httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(handle), **kwargs))
+    monkeypatch.setattr(server.altegio_client, "get_services", AsyncMock(return_value=[service]))
+    monkeypatch.setattr(server.altegio_client, "get_service_detail_result", AsyncMock(return_value={"ok": True, "data": service}))
+
+    asyncio.run(server.sync_single_event_from_altegio(local["id"], publish_description=True))
+    asyncio.run(server.sync_single_event_from_altegio(local["id"], publish_description=True))
+
+    assert patches == [expected_patch]
+    assert local["altegio_id"] == local["altegio_activity_id"] == "789"
+    assert local["altegio_booked_count"] == 2
+    assert local["altegio_paid_count"] == 1
+    assert local["altegio_owned_service_id"] == 123
+    create.assert_not_awaited()
+
+
+@pytest.mark.parametrize("shared_in", ["poriadok", "altegio"])
+def test_manual_refresh_refuses_to_overwrite_shared_service(sync, monkeypatch, shared_in):
+    local, rows, search, _ = sync
+    local.update(altegio_id="789", altegio_owned_service_id=123, description="Новий опис")
+    activity = {"id": 789, "service_id": 123, "records_count": 2}
+    if shared_in == "poriadok":
+        rows.append(event(id="another", altegio_service_id="123"))
+    search.side_effect = [
+        {"ok": True, "data": [activity]},
+        {"ok": True, "data": [activity], "body": {"meta": {"count": 2}}},
+    ]
+    monkeypatch.setattr(server.altegio_client, "get_service_detail_result", AsyncMock(
+        return_value={"ok": True, "data": {"id": 123, "comment": "Старий опис"}},
+    ))
+    publish = AsyncMock()
+    monkeypatch.setattr(server.altegio_client, "update_service_description", publish)
+
+    with pytest.raises(server.HTTPException) as error:
+        asyncio.run(server.sync_single_event_from_altegio(local["id"], publish_description=True))
+
+    assert error.value.status_code == 409
+    assert local["altegio_booked_count"] == 2
+    publish.assert_not_awaited()
+
+
+def test_pull_only_refresh_keeps_description_local(sync, monkeypatch):
+    local, _, search, _ = sync
+    local.update(altegio_id="789", description="Новий опис")
+    search.return_value["data"] = [{"id": 789, "service_id": 123, "records_count": 2}]
+    publish = AsyncMock()
+    monkeypatch.setattr(server, "_publish_altegio_booking_description", publish)
+
+    asyncio.run(server.sync_single_event_from_altegio(local["id"]))
+
+    assert local["altegio_booked_count"] == 2
+    publish.assert_not_awaited()
+
+
+def test_description_patch_requires_altegio_to_confirm_new_value(sync, monkeypatch):
+    local, _, _, _ = sync
+    monkeypatch.setattr(server.altegio_client, "get_service_detail_result", AsyncMock(
+        return_value={"ok": True, "data": {"id": 123, "comment": "Старий опис"}},
+    ))
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"data": {"id": 123}}))
+    monkeypatch.setattr(server.httpx, "AsyncClient", lambda **kwargs: client(transport=transport, **kwargs))
+
+    with pytest.raises(server.HTTPException) as error:
+        asyncio.run(server.altegio_client.update_service_description(123, "Новий опис", {"id": local["id"]}))
+
+    assert error.value.status_code == 502
+    assert "не підтвердив" in error.value.detail
+
+
+def test_manual_refresh_requires_ownership_of_service(sync, monkeypatch):
+    local, _, search, _ = sync
+    local.update(altegio_id="789", description="Новий опис")
+    search.return_value["data"] = [{"id": 789, "service_id": 123}]
+    monkeypatch.setattr(server.altegio_client, "get_service_detail_result", AsyncMock(
+        return_value={"ok": True, "data": {"id": 123, "title": local["title"], "comment": "Старий опис"}},
+    ))
+    publish = AsyncMock()
+    monkeypatch.setattr(server.altegio_client, "update_service_description", publish)
+
+    with pytest.raises(server.HTTPException) as error:
+        asyncio.run(server.sync_single_event_from_altegio(local["id"], publish_description=True))
+
+    assert error.value.status_code == 409
+    publish.assert_not_awaited()
+
+
+@pytest.mark.parametrize("conflict", ["divergent_ids", "duplicate_link"])
+def test_manual_refresh_rejects_ambiguous_booking_link(sync, monkeypatch, conflict):
+    local, rows, search, _ = sync
+    local.update(altegio_id="789", description="Новий опис")
+    search.return_value["data"] = [{"id": 789, "service_id": 123}]
+    if conflict == "divergent_ids":
+        local["altegio_activity_id"] = "790"
+    else:
+        rows.append(event(id="duplicate", altegio_id=789, altegio_service_id=None))
+    publish = AsyncMock()
+    monkeypatch.setattr(server, "_publish_altegio_booking_description", publish)
+
+    with pytest.raises(server.HTTPException) as error:
+        asyncio.run(server.sync_single_event_from_altegio(local["id"], publish_description=True))
+
+    assert error.value.status_code == 409
+    publish.assert_not_awaited()
+
+
+def test_service_write_operations_share_lock(sync, monkeypatch):
+    calls = []
+
+    async def unavailable(name, ttl_seconds, job):
+        calls.append(name)
+        return None
+
+    monkeypatch.setattr(server, "_run_with_job_lock", unavailable)
+    with pytest.raises(server.HTTPException) as description_error:
+        asyncio.run(server.altegio_client.update_service_description(123, "Новий опис", {"id": "event"}))
+    with pytest.raises(server.HTTPException) as price_error:
+        asyncio.run(server.altegio_client.update_service_price_result(123, 650))
+
+    assert description_error.value.status_code == price_error.value.status_code == 409
+    assert calls == ["altegio_service_write:123", "altegio_service_write:123"]
+
+
+def test_manual_refresh_leaves_unlinked_event_alone_when_slot_is_ambiguous(sync, monkeypatch):
+    local, _, search, _ = sync
+    local.update(altegio_service_id=None, description="Новий опис")
+    search.return_value["data"] = [
+        {"id": ref, "service_id": sid, "comment": local["title"], "date": "2026-12-10T18:00:00"}
+        for ref, sid in [(789, 123), (790, 124)]
+    ]
+    publish = AsyncMock()
+    monkeypatch.setattr(server, "_publish_altegio_booking_description", publish)
+
+    with pytest.raises(server.HTTPException) as error:
+        asyncio.run(server.sync_single_event_from_altegio(local["id"], publish_description=True))
+
+    assert error.value.status_code == 409
+    assert not local.get("altegio_id")
+    publish.assert_not_awaited()
+
+
+def test_manual_refresh_does_not_link_or_create_from_incomplete_search(sync):
+    local, _, search, create = sync
+    local["description"] = "Новий опис"
+    search.return_value.update(
+        data=[{"id": 789, "service_id": 123, "comment": local["title"], "date": "2026-12-10T18:00:00"}],
+        body={"meta": {"count": 2}},
+    )
+
+    with pytest.raises(server.HTTPException) as error:
+        asyncio.run(server.sync_single_event_from_altegio(local["id"], publish_description=True))
+
+    assert error.value.status_code == 502
+    assert not local.get("altegio_id")
+    create.assert_not_awaited()

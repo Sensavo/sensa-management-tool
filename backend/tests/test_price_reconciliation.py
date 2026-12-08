@@ -231,6 +231,10 @@ def test_cancellation_during_final_catalogue_read_prevents_patch(pricing, monkey
         sent.append(request.method)
         return httpx.Response(200, json={"data": {**service, "price_min": 750, "price_max": 750}})
     real_client = httpx.AsyncClient
+    async def run_locked(name, ttl_seconds, job):
+        return await job()
+
+    monkeypatch.setattr(server, "_run_with_job_lock", run_locked)
     monkeypatch.setattr(server, "_get_altegio_services_cached", helper_catalogue)
     monkeypatch.setattr(server.altegio_client, "get_services", updater_catalogue)
     monkeypatch.setattr(server.httpx, "AsyncClient", lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
