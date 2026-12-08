@@ -4058,7 +4058,7 @@ async def _run_due_ai_tasks(limit: int = 12, notify: bool = True) -> dict:
         {"_id": 0},
     ).to_list(500)
 
-    created, auto_done = [], []
+    created, auto_done, reminded = [], [], []
     for event in events:
         for column, field in COLUMN_TO_FIELD.items():
             tasks = event.get(field) or {}
@@ -4067,7 +4067,8 @@ async def _run_due_ai_tasks(limit: int = 12, notify: bool = True) -> dict:
             completed = event.get(COLUMN_TO_COMPLETED_FIELD[column]) or {}
             for task_id, due_date in tasks.items():
                 if len(created) + len(auto_done) >= limit:
-                    return {"created": created, "auto_done": auto_done, "limit_reached": True}
+                    return {"created": created, "auto_done": auto_done,
+                            "reminded": reminded, "limit_reached": True}
                 if task_id in completed or (due_date or "") > today:
                     continue
                 task_def = _task_def_for_event_task(column, task_id)
@@ -4076,11 +4077,18 @@ async def _run_due_ai_tasks(limit: int = 12, notify: bool = True) -> dict:
                     continue
                 existing = await db.task_runs.find_one(
                     {"event_id": event.get("id"), "task_id": task_id, "status": {"$in": ["draft", "approved", "done"]}},
-                    {"_id": 0, "id": 1},
+                    {"_id": 0},
                 )
                 if existing:
+                    # Чернетка, яку ще не підтвердили, нагадує про себе щодня.
+                    # Без цього запуск реклами тихо зависає: одне повідомлення
+                    # пішло в день створення і більше ніколи.
+                    if notify and existing.get("status") == "draft" and existing.get("notified_on") != today:
+                        await db.task_runs.update_one({"id": existing["id"]}, {"$set": {"notified_on": today}})
+                        await _notify_task_run(existing, event, task_def)
+                        reminded.append(existing["id"])
                     continue
-                run = await _create_task_run(event, column, task_id, task_def, feedback=feedback)
+                run = await _create_task_run(event, column, task_id, task_def)
                 if not run:
                     continue
                 if executor == EXECUTOR_AI:
@@ -4092,9 +4100,11 @@ async def _run_due_ai_tasks(limit: int = 12, notify: bool = True) -> dict:
                     auto_done.append(run["id"])
                 else:
                     if notify:
+                        await db.task_runs.update_one({"id": run["id"]}, {"$set": {"notified_on": today}})
                         await _notify_task_run(run, event, task_def)
                     created.append(run["id"])
-    return {"created": created, "auto_done": auto_done, "limit_reached": False}
+    return {"created": created, "auto_done": auto_done,
+            "reminded": reminded, "limit_reached": False}
 
 
 # ==================== ТАРГЕТИНГ ====================
