@@ -3472,22 +3472,25 @@ async def _altegio_service_id_from_history(title: str) -> Optional[int]:
 
 async def _auto_create_altegio_service(title: str, price: Optional[float], spots: Optional[int]) -> Optional[int]:
     """No service matched → create one named after the event (Poriadok is the
-    source of truth). Template = the service our most recent Altegio-linked
-    event uses. Returns the new service id or None (caller shows no_service)."""
+    source of truth). Prefer the most recent event's service still in the
+    catalogue, with the configured default as a fallback template."""
     if not title or not ALTEGIO_PARTNER_TOKEN:
         return None
-    last = await db.events.find(
+    recent = await db.events.find(
         {"altegio_service_id": {"$ne": None}}, {"_id": 0, "altegio_service_id": 1}
-    ).sort("created_at", -1).limit(1).to_list(1)
-    template_id = int(last[0]["altegio_service_id"]) if last else None
-    if not template_id:
+    ).sort("created_at", -1).limit(100).to_list(100)
+    template_ids = list(dict.fromkeys(int(event["altegio_service_id"]) for event in recent if event.get("altegio_service_id")))
+    if ALTEGIO_DEFAULT_SERVICE_ID and ALTEGIO_DEFAULT_SERVICE_ID not in template_ids:
+        template_ids.append(ALTEGIO_DEFAULT_SERVICE_ID)
+    if not template_ids:
+        logging.warning("Altegio cannot create a service for '%s': no template is configured or linked", title)
         return None
-    result = await altegio_client.create_service_result(title, price or 0, spots or 10, template_id)
+    result = await altegio_client.create_service_result(title, price or 0, spots or 10, template_ids)
     if not result.get("ok"):
         logging.error(f"Altegio auto-create service failed for '{title}': {result.get('status_code')} {str(result.get('body'))[:300]}")
         return None
     _altegio_services_cache["fetched_at"] = 0.0
-    logging.info(f"Altegio service auto-created for '{title}': {result['service_id']} (template {template_id})")
+    logging.info(f"Altegio service auto-created for '{title}': {result['service_id']}")
     return int(result["service_id"])
 
 
@@ -7685,7 +7688,12 @@ class AltegioClient:
             response = await client.get(url, headers=self.get_v2_headers(), params=params)
             if response.status_code == 200:
                 data = response.json()
-                return {"ok": True, "status_code": response.status_code, "data": data.get("data", []), "body": data}
+                activities = data.get("data") if isinstance(data, dict) else None
+                if isinstance(data, dict) and data.get("success") is False:
+                    return {"ok": False, "status_code": response.status_code, "data": [], "body": data}
+                if not isinstance(activities, list):
+                    return {"ok": False, "status_code": response.status_code, "data": [], "body": "Altegio activity search did not return a list"}
+                return {"ok": True, "status_code": response.status_code, "data": activities, "body": data}
             else:
                 logging.error(f"Altegio activities error: {response.status_code} - {response.text}")
                 return {"ok": False, "status_code": response.status_code, "data": [], "body": response.text[:1000]}
@@ -7799,16 +7807,16 @@ class AltegioClient:
             logging.error(f"Altegio service price update error: {response.status_code} - {response.text[:300]}")
             return {"ok": False, "status_code": response.status_code, "data": None, "body": response.text[:1000]}
     
-    async def create_service_result(self, title: str, price: float, capacity: int, template_service_id: int):
+    async def create_service_result(self, title: str, price: float, capacity: int, template_service_ids: list[int]):
         """Create a group service named after a Poriadok event.
 
         Settings (category, duration, prepaid, tax…) are cloned from a template
         service Poriadok already books through, so the new one behaves the same;
         title, price, capacity and the live flags come from the event."""
-        services = await self.get_services()
-        template = next((item for item in services if str(item.get("id")) == str(int(template_service_id))), None)
+        services = {str(item.get("id")): item for item in await self.get_services()}
+        template = next((services[str(sid)] for sid in template_service_ids if str(sid) in services), None)
         if not template:
-            return {"ok": False, "status_code": 404, "service_id": None, "body": f"template service {template_service_id} not found"}
+            return {"ok": False, "status_code": 404, "service_id": None, "body": "No template service found in the Altegio catalogue"}
         payload = {key: template.get(key) for key in ALTEGIO_SERVICE_PATCH_KEYS if key in template}
         for key in ("staff", "salon_service_id", "api_service_id", "image_group", "date_from", "date_to"):
             payload.pop(key, None)
@@ -8491,20 +8499,19 @@ async def sync_single_event_from_altegio(event_id: str):
         if not event:
             raise HTTPException(status_code=404, detail="Event not found")
 
-        # Short-circuit: if the bound service is disabled/offline, the activity
-        # (even if it exists) is invisible to Altegio's search and to clients.
-        # Surface the actionable warning instead of a misleading "synced".
+        # A disabled service can hide an existing activity from the search.
+        altegio_id = event.get("altegio_id") or event.get("altegio_activity_id")
         svc_id = event.get("altegio_service_id")
+        warn = None
         if svc_id:
             state = await _altegio_service_state(int(svc_id))
             warn = _build_altegio_warning(state, int(svc_id), event.get("title") or "", price=event.get("price"))
-            if warn and (warn["type"] != "service_unverified" or not (event.get("altegio_id") or event.get("altegio_activity_id"))):
+            if warn and warn["type"] != "service_unverified":
                 await db.events.update_one({"id": event_id}, {"$set": {"altegio_warning": warn}})
                 return {"event_id": event_id, "altegio_warning": warn, "message": "сервіс вимкнений в Altegio"}
-            if event.get("altegio_warning"):
+            if altegio_id and event.get("altegio_warning"):
                 await db.events.update_one({"id": event_id}, {"$set": {"altegio_warning": None}})
 
-        altegio_id = event.get("altegio_id") or event.get("altegio_activity_id")
         event_date = (event.get("date") or "")[:10] or None
         activities_result = await altegio_client.get_group_events_result(date_from=event_date, date_to=event_date)
         if not activities_result.get("ok"):
@@ -8570,64 +8577,85 @@ async def sync_single_event_from_altegio(event_id: str):
             pushed = await push_single_event_to_altegio(event_id)
             return {**pushed, "message": "Створено заново в Altegio"}
         else:
-            # Try to find by title
+            # Two activities with the same title can run on the same day.
+            start_time = (event.get("start_time") or "14:00").zfill(5)
+            matching_activity_without_time = False
             for altegio_event in altegio_events:
                 same_title = _titles_match(event.get("title", ""), _altegio_event_title(altegio_event))
-                same_date = not _altegio_event_date(altegio_event) or event.get("date", "").startswith(_altegio_event_date(altegio_event))
-                if same_title and same_date:
-                    altegio_id = str(altegio_event.get("id"))
-                    linked_event = await db.events.find_one({
-                        "id": {"$ne": event_id},
-                        "$or": [
-                            {"altegio_id": altegio_id},
-                            {"altegio_activity_id": altegio_id},
-                        ],
-                    }, {"_id": 0, "id": 1, "title": 1, "date": 1})
-                    if linked_event:
-                        await db.events.update_one(
-                            {"id": event_id},
-                            {"$set": {
-                                "altegio_last_error": f"Altegio activity {altegio_id} already linked to {linked_event.get('id')}",
-                                "altegio_last_status_code": 409,
-                                "altegio_last_sync": datetime.now(timezone.utc).isoformat(),
-                            }}
-                        )
-                        raise HTTPException(
-                            status_code=409,
-                            detail=f"ця подія в Altegio вже привʼязана до іншої події Poriadok: {linked_event.get('title')} {linked_event.get('date')}",
-                        )
+                activity_date = altegio_event.get("date") or ""
+                if not same_title or (activity_date and activity_date[:10] != event_date):
+                    continue
+                activity_time = re.match(r"[T ](\d{1,2}:\d{2})(?=[:Z+\-]|$)", activity_date[10:])
+                if not activity_time:
+                    matching_activity_without_time = True
+                    continue
+                if activity_time[1].zfill(5) != start_time:
+                    continue
 
-                    records_count = _altegio_booked_count(altegio_event)
-                    paid_count = None
-                    paid_map = await _altegio_paid_map(event_date, event_date) if event_date else None
-                    if paid_map is not None:
-                        seats, paid_seats = paid_map.get(str(altegio_id), (0, 0))
-                        records_count = max(records_count, seats)
-                        paid_count = paid_seats
+                altegio_id = str(altegio_event.get("id"))
+                linked_event = await db.events.find_one({
+                    "id": {"$ne": event_id},
+                    "$or": [
+                        {"altegio_id": altegio_id},
+                        {"altegio_activity_id": altegio_id},
+                    ],
+                }, {"_id": 0, "id": 1, "title": 1, "date": 1})
+                if linked_event:
                     await db.events.update_one(
                         {"id": event_id},
                         {"$set": {
-                            "altegio_id": altegio_id,
-                            "altegio_activity_id": altegio_id,
-                            "altegio_booked_count": records_count,
-                            **({"altegio_paid_count": paid_count} if paid_count is not None else {}),
-                            "spots": int(altegio_event.get("capacity") or event.get("spots") or 10),
-                            "altegio_last_error": None,
-                            "altegio_last_status_code": activities_result.get("status_code"),
-                            "altegio_last_sync": datetime.now(timezone.utc).isoformat()
+                            "altegio_last_error": f"Altegio activity {altegio_id} already linked to {linked_event.get('id')}",
+                            "altegio_last_status_code": 409,
+                            "altegio_last_sync": datetime.now(timezone.utc).isoformat(),
                         }}
                     )
-                    return {
-                        "event_id": event_id,
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"ця подія в Altegio вже привʼязана до іншої події Poriadok: {linked_event.get('title')} {linked_event.get('date')}",
+                    )
+
+                records_count = _altegio_booked_count(altegio_event)
+                paid_count = None
+                paid_map = await _altegio_paid_map(event_date, event_date) if event_date else None
+                if paid_map is not None:
+                    seats, paid_seats = paid_map.get(str(altegio_id), (0, 0))
+                    records_count = max(records_count, seats)
+                    paid_count = paid_seats
+                await db.events.update_one(
+                    {"id": event_id},
+                    {"$set": {
                         "altegio_id": altegio_id,
-                        "booked_count": records_count,
-                        "message": "Знайдено та синхронізовано"
-                    }
-            
+                        "altegio_activity_id": altegio_id,
+                        "altegio_booked_count": records_count,
+                        **({"altegio_paid_count": paid_count} if paid_count is not None else {}),
+                        "spots": int(altegio_event.get("capacity") or event.get("spots") or 10),
+                        "altegio_last_error": None,
+                        "altegio_last_status_code": activities_result.get("status_code"),
+                        "altegio_last_sync": datetime.now(timezone.utc).isoformat(),
+                        "altegio_warning": warn,
+                    }}
+                )
+                return {
+                    "event_id": event_id,
+                    "altegio_id": altegio_id,
+                    "booked_count": records_count,
+                    "altegio_warning": warn,
+                    "message": "Знайдено та синхронізовано"
+                }
+
+            if matching_activity_without_time:
+                raise HTTPException(status_code=502, detail="Altegio повернув схожу подію без часу початку. Неможливо перевірити, чи подія вже існує.")
+
+            if warn:
+                # An empty search cannot rule out a hidden activity while the
+                # service's visibility is unknown. Retry from a fresh search.
+                await db.events.update_one({"id": event_id}, {"$set": {"altegio_warning": warn}})
+                return {"event_id": event_id, "altegio_warning": warn}
+
             await db.events.update_one(
                 {"id": event_id},
                 {"$set": {
-                    "altegio_last_error": "No matching Altegio activity by title/date; creating",
+                    "altegio_last_error": "No matching Altegio activity by title, date and start time; creating",
                     "altegio_last_status_code": 404,
                     "altegio_last_sync": datetime.now(timezone.utc).isoformat(),
                 }}
