@@ -10277,7 +10277,7 @@ async def telegram_ads_command(update, context):
     executor = await _ads_executor()
     campaigns = await db.ad_campaigns.find({
         "dry_run": executor.graph.dry,
-        "$or": [{"status": "active"}, {"status": "paused", "activated_at": {"$ne": None}}],
+        "$or": [{"status": "active"}, {"status": "paused"}],
     }, {"_id": 0, "ops": 0, "plan": 0}).sort("created_at", -1).to_list(None)
     if not campaigns:
         await update.message.reply_text("активних або призупинених кампаній немає")
@@ -10285,6 +10285,14 @@ async def telegram_ads_command(update, context):
         event = await db.events.find_one({"id": row["event_id"]}, {"title": 1})
         title = (event or {}).get("title") or row["event_id"]
         active = row["status"] == "active"
+        # Кампанія, зібрана через API, ще не проходила погодження в телеграмі,
+        # тому їй потрібна кнопка першого запуску, а не «відновити».
+        if not active and not row.get("activated_at"):
+            await update.message.reply_text(
+                f"«{title}» · запуск ще не підтверджено · {row['daily_budget']:g} ₴/день",
+                reply_markup=_ad_keyboard(row["id"], ("запустити", "start"), ("скасувати", "cancel")),
+            )
+            continue
         action = ("пауза", "pause") if active else ("відновити", "resume")
         status = "активна" if active else "на паузі"
         await update.message.reply_text(
