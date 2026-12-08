@@ -3080,17 +3080,28 @@ def _altegio_event_title(altegio_event: dict) -> str:
 
 
 def _altegio_event_date(altegio_event: dict) -> str:
-    return (altegio_event.get("date") or "").split(" ")[0]
+    return (altegio_event.get("date") or "")[:10]
+
+
+def _altegio_activity_start_time(altegio_event: dict) -> Optional[str]:
+    date_time = altegio_event.get("date") or ""
+    match = re.match(r"[T ](\d{1,2}:\d{2})(?=[:Z+\-]|$)", date_time[10:])
+    return match[1].zfill(5) if match else None
+
+
+def _altegio_activity_service_id(altegio_event: dict):
+    return altegio_event.get("service_id") or (altegio_event.get("service") or {}).get("id")
 
 
 async def _find_local_event_for_altegio(altegio_event: dict) -> Optional[dict]:
-    """Find a local event by exact Altegio id first, then normalized title+date."""
+    """Match an existing link or find an unlinked local event in the same slot."""
     altegio_id = str(altegio_event.get("id") or "")
     if altegio_id:
+        ids = [altegio_id, int(altegio_id)] if altegio_id.isdecimal() else [altegio_id]
         local_event = await db.events.find_one({
             "$or": [
-                {"altegio_id": altegio_id},
-                {"altegio_activity_id": altegio_id},
+                {"altegio_id": {"$in": ids}},
+                {"altegio_activity_id": {"$in": ids}},
             ]
         })
         if local_event:
@@ -3098,16 +3109,19 @@ async def _find_local_event_for_altegio(altegio_event: dict) -> Optional[dict]:
 
     title = _altegio_event_title(altegio_event)
     date_part = _altegio_event_date(altegio_event)
-    if not title:
+    start_time = _altegio_activity_start_time(altegio_event)
+    if not title or not date_part or not start_time:
         return None
 
-    query = {"cancelled": {"$ne": True}, "archived": {"$ne": True}}
-    if date_part:
-        query["date"] = {"$regex": f"^{date_part}"}
-
+    query = {"cancelled": {"$ne": True}, "archived": {"$ne": True}, "date": {"$regex": f"^{re.escape(date_part)}"}}
     candidates = await db.events.find(query).to_list(500)
+    activity_service_id = _altegio_activity_service_id(altegio_event)
     for event in candidates:
-        if _titles_match(event.get("title", ""), title):
+        if event.get("altegio_id") or event.get("altegio_activity_id"):
+            continue
+        if event.get("altegio_service_id") and str(event["altegio_service_id"]) != str(activity_service_id):
+            continue
+        if (event.get("start_time") or "14:00").zfill(5) == start_time and _titles_match(event.get("title", ""), title):
             return event
     return None
 
@@ -3151,13 +3165,21 @@ async def _sync_altegio_events_to_local(altegio_events: list) -> tuple[int, list
             updates["altegio_paid_count"] = paid_seats
             booked_count = updates["altegio_booked_count"]
 
-        title = _altegio_event_title(altegio_event)
+        # A push may have linked a different activity while this pull was
+        # matching an unlinked event by its slot.
+        saved = await db.events.update_one({
+            "id": local_event["id"],
+            "altegio_id": local_event.get("altegio_id"),
+            "altegio_activity_id": local_event.get("altegio_activity_id"),
+            "altegio_service_id": local_event.get("altegio_service_id"),
+        }, {"$set": updates})
+        if not saved.matched_count:
+            continue
         handled_activity_ids.add(altegio_id)
-        await db.events.update_one({"id": local_event["id"]}, {"$set": updates})
         synced_events.append({
             "local_id": local_event["id"],
             "altegio_id": altegio_id,
-            "title": title,
+            "title": _altegio_event_title(altegio_event),
             "booked_count": booked_count,
             "paid_count": paid_count,
         })
@@ -3470,28 +3492,86 @@ async def _altegio_service_id_from_history(title: str) -> Optional[int]:
     return None
 
 
-async def _auto_create_altegio_service(title: str, price: Optional[float], spots: Optional[int]) -> Optional[int]:
+async def _auto_create_altegio_service(
+    title: str, price: Optional[float], spots: Optional[int], *,
+    description: str = "", template_id: Optional[int] = None, booking_title: Optional[str] = None,
+) -> Optional[int]:
     """No service matched → create one named after the event (Poriadok is the
     source of truth). Prefer the most recent event's service still in the
     catalogue, with the configured default as a fallback template."""
     if not title or not ALTEGIO_PARTNER_TOKEN:
         return None
-    recent = await db.events.find(
-        {"altegio_service_id": {"$ne": None}}, {"_id": 0, "altegio_service_id": 1}
-    ).sort("created_at", -1).limit(100).to_list(100)
-    template_ids = list(dict.fromkeys(int(event["altegio_service_id"]) for event in recent if event.get("altegio_service_id")))
+    if template_id:
+        template_ids = [template_id]
+    else:
+        recent = await db.events.find(
+            {"altegio_service_id": {"$ne": None}}, {"_id": 0, "altegio_service_id": 1}
+        ).sort("created_at", -1).limit(100).to_list(100)
+        template_ids = list(dict.fromkeys(int(event["altegio_service_id"]) for event in recent if event.get("altegio_service_id")))
     if ALTEGIO_DEFAULT_SERVICE_ID and ALTEGIO_DEFAULT_SERVICE_ID not in template_ids:
         template_ids.append(ALTEGIO_DEFAULT_SERVICE_ID)
     if not template_ids:
         logging.warning("Altegio cannot create a service for '%s': no template is configured or linked", title)
         return None
-    result = await altegio_client.create_service_result(title, price or 0, spots or 10, template_ids)
+    result = await altegio_client.create_service_result(
+        title, price or 0, spots or 10, template_ids, description=description, booking_title=booking_title,
+    )
     if not result.get("ok"):
         logging.error(f"Altegio auto-create service failed for '{title}': {result.get('status_code')} {str(result.get('body'))[:300]}")
         return None
     _altegio_services_cache["fetched_at"] = 0.0
     logging.info(f"Altegio service auto-created for '{title}': {result['service_id']}")
     return int(result["service_id"])
+
+
+async def _altegio_service_for_new_activity(event: dict) -> Optional[int]:
+    """Select a booking service without overwriting an earlier event's public data."""
+    title = event["title"]
+    description = event.get("description") or ""
+    price = event.get("price") or 0
+    target_price = int(round(float(price)))
+    spots = event.get("spots") or 10
+    service_id = event.get("altegio_service_id")
+    if not service_id and event.get("event_type") == "regular" and event.get("source_event_id"):
+        master = await db.events.find_one({"id": event["source_event_id"]}, {"altegio_service_id": 1})
+        service_id = (master or {}).get("altegio_service_id")
+    service_id = await _resolve_altegio_service_id(title, explicit_service_id=service_id, spots=spots, price=price)
+
+    # The internal name lets a retry recover a service created before a local
+    # failure. The booking page still uses the title entered in Poriadok.
+    booking_data = json.dumps([event["id"], title, description, target_price], ensure_ascii=False)
+    fingerprint = hashlib.sha256(booking_data.encode()).hexdigest()[:10]
+    internal_title = f"{title} · {event['date'][:10]} · {fingerprint}"
+    services = await altegio_client.get_services()
+    owned_service = next((item for item in services if item.get("title") == internal_title), None)
+    if owned_service and owned_service.get("id"):
+        service_id = int(owned_service["id"])
+    service = next((item for item in services if service_id and str(item.get("id")) == str(service_id)), None)
+    if service_id and service is None:
+        result = await altegio_client.get_service_detail_result(int(service_id))
+        if result.get("ok") and result.get("data"):
+            service = result["data"]
+        elif result.get("status_code") != 404:
+            raise HTTPException(status_code=502, detail="Не вдалося перевірити дані послуги Altegio перед створенням події.")
+        else:
+            service_id = None
+
+    if service:
+        booking_title = service.get("booking_title") or service.get("title") or ""
+        try:
+            price_min = float(service.get("price_min"))
+            price_max = float(service["price_max"]) if service.get("price_max") is not None else price_min
+        except (TypeError, ValueError):
+            price_min = price_max = None
+        if (booking_title.strip() == title.strip()
+                and (service.get("comment") or "").strip() == description.strip()
+                and price_min == price_max == target_price):
+            return int(service_id)
+
+    return await _auto_create_altegio_service(
+        internal_title if service_id else title, price, spots,
+        description=description, template_id=service_id, booking_title=title,
+    )
 
 
 async def _ensure_no_duplicate_active_event(title: str, date_str: str, start_time: str = "") -> None:
@@ -3521,7 +3601,9 @@ async def _ensure_no_duplicate_active_event(title: str, date_str: str, start_tim
 def _apply_event_defaults(event_data: EventCreate) -> EventCreate:
     title_norm = _normalize_for_match(event_data.title)
     if "кадл" in title_norm or "kadl" in title_norm:
-        updates = {"spots": 16, "altegio_service_id": DEFAULT_ALTEGIO_SERVICE_MAPPINGS["kadl"]}
+        updates = {"altegio_service_id": DEFAULT_ALTEGIO_SERVICE_MAPPINGS["kadl"]}
+        if "spots" not in event_data.model_fields_set:
+            updates["spots"] = 16
         return event_data.model_copy(update=updates)
     return event_data
 
@@ -4641,14 +4723,7 @@ async def _sync_event_to_external(event: Event) -> dict:
     # Altegio is booking-critical: if configured, creation must be confirmed.
     try:
         if ALTEGIO_PARTNER_TOKEN:
-            service_id = await _resolve_altegio_service_id(
-                event.title,
-                explicit_service_id=event.altegio_service_id or None,
-                spots=event.spots,
-                price=event.price,
-            )
-            if not service_id:
-                service_id = await _auto_create_altegio_service(event.title, event.price, event.spots)
+            service_id = await _altegio_service_for_new_activity(event.model_dump())
             if service_id and int(service_id) != (event.altegio_service_id or 0):
                 # Persist match so subsequent updates reuse it without re-matching
                 await db.events.update_one({"id": event.id}, {"$set": {"altegio_service_id": int(service_id)}})
@@ -7807,7 +7882,10 @@ class AltegioClient:
             logging.error(f"Altegio service price update error: {response.status_code} - {response.text[:300]}")
             return {"ok": False, "status_code": response.status_code, "data": None, "body": response.text[:1000]}
     
-    async def create_service_result(self, title: str, price: float, capacity: int, template_service_ids: list[int]):
+    async def create_service_result(
+        self, title: str, price: float, capacity: int, template_service_ids: list[int], *,
+        description: str = "", booking_title: Optional[str] = None,
+    ):
         """Create a group service named after a Poriadok event.
 
         Settings (category, duration, prepaid, tax…) are cloned from a template
@@ -7823,8 +7901,8 @@ class AltegioClient:
         target_price = int(round(float(price or 0)))
         payload.update({
             "title": title,
-            "booking_title": title,
-            "comment": "",
+            "booking_title": booking_title if booking_title is not None else title,
+            "comment": description,
             "price_min": target_price,
             "price_max": target_price,
             "is_multi": True,
@@ -8313,18 +8391,12 @@ async def push_single_event_to_altegio(event_id: str):
                 "message": "Event already linked to Altegio",
             }
 
-    service_id = await _resolve_altegio_service_id(
-        event.get("title", ""),
-        explicit_service_id=event.get("altegio_service_id") or None,
-        spots=event.get("spots") or 10,
-        price=event.get("price") or 0,
-    )
-
-    if not service_id:
-        service_id = await _auto_create_altegio_service(event.get("title", ""), event.get("price"), event.get("spots"))
+    service_id = await _altegio_service_for_new_activity(event)
     if not service_id:
         raise HTTPException(status_code=400, detail="No matching Altegio service for event title")
 
+    if int(service_id) != (event.get("altegio_service_id") or 0):
+        await db.events.update_one({"id": event_id}, {"$set": {"altegio_service_id": int(service_id)}})
     await _ensure_altegio_service_price_matches(int(service_id), event.get("price") or 0, event_id, min_capacity=event.get("spots") or 10)
     if ALTEGIO_DEFAULT_STAFF_ID:
         staff_link = await altegio_client.ensure_service_staff_result(
@@ -8580,16 +8652,23 @@ async def sync_single_event_from_altegio(event_id: str):
             # Two activities with the same title can run on the same day.
             start_time = (event.get("start_time") or "14:00").zfill(5)
             matching_activity_without_time = False
+            matching_activity_without_service = False
             for altegio_event in altegio_events:
                 same_title = _titles_match(event.get("title", ""), _altegio_event_title(altegio_event))
-                activity_date = altegio_event.get("date") or ""
-                if not same_title or (activity_date and activity_date[:10] != event_date):
+                activity_date = _altegio_event_date(altegio_event)
+                if not same_title or (activity_date and activity_date != event_date):
                     continue
-                activity_time = re.match(r"[T ](\d{1,2}:\d{2})(?=[:Z+\-]|$)", activity_date[10:])
+                activity_service_id = _altegio_activity_service_id(altegio_event)
+                if svc_id and activity_service_id and str(svc_id) != str(activity_service_id):
+                    continue
+                activity_time = _altegio_activity_start_time(altegio_event)
                 if not activity_time:
                     matching_activity_without_time = True
                     continue
-                if activity_time[1].zfill(5) != start_time:
+                if activity_time != start_time:
+                    continue
+                if svc_id and not activity_service_id:
+                    matching_activity_without_service = True
                     continue
 
                 altegio_id = str(altegio_event.get("id"))
@@ -8645,6 +8724,8 @@ async def sync_single_event_from_altegio(event_id: str):
 
             if matching_activity_without_time:
                 raise HTTPException(status_code=502, detail="Altegio повернув схожу подію без часу початку. Неможливо перевірити, чи подія вже існує.")
+            if matching_activity_without_service:
+                raise HTTPException(status_code=502, detail="Altegio повернув схожу подію без даних про послугу. Неможливо перевірити привʼязку.")
 
             if warn:
                 # An empty search cannot rule out a hidden activity while the
