@@ -2158,10 +2158,8 @@ def _telegram_main_keyboard():
         return None
     return ReplyKeyboardMarkup(
         [
-            ["сьогодні", "відкрити poriadok"],
-            ["протерміновано", "вимкнути"],
-            ["увімкнути", "відвʼязати"],
-            ["реклама"],
+            ["сьогодні", "реклама"],
+            ["відкрити poriadok"],
         ],
         resize_keyboard=True,
         is_persistent=True,
@@ -2203,14 +2201,11 @@ async def _telegram_set_bot_commands():
         return
     try:
         await telegram_app.bot.set_my_commands([
-            BotCommand("today", "сьогоднішні таски"),
-            BotCommand("overdue", "протерміновані таски"),
-            BotCommand("mute", "вимкнути сповіщення"),
-            BotCommand("unmute", "увімкнути сповіщення"),
+            BotCommand("today", "задачі на сьогодні"),
+            BotCommand("ads", "реклама: що крутиться і скільки витрачено"),
+            BotCommand("overdue", "протерміновані задачі"),
             BotCommand("recurring", "постійні витрати"),
-            BotCommand("ads", "реклама"),
-            BotCommand("unlink", "відвʼязати чат"),
-            BotCommand("help", "підказка"),
+            BotCommand("help", "решта команд"),
         ])
     except Exception as e:
         logging.error(f"Telegram bot command menu setup failed: {e}")
@@ -2225,7 +2220,13 @@ async def telegram_start_command(update, context):
 
 async def telegram_help_command(update, context):
     await update.message.reply_text(
-        "можу показати день, протерміноване або відкрити poriadok. для привʼязки надішли 6-значний код.",
+        "кнопки знизу: «сьогодні»—задачі на день, «реклама»—що крутиться і скільки витрачено, "
+        "«відкрити poriadok»—застосунок.\n\n"
+        "командою: /overdue протерміноване, /recurring постійні витрати, "
+        "/mute і /unmute сповіщення, /unlink відвʼязати цей чат.\n\n"
+        "під чернеткою: «підходить»—беру як є, «переробити»—скласти інакше, "
+        "«зроблю сам»—задача лишається на тобі.\n\n"
+        "для привʼязки надішли 6-значний код.",
         reply_markup=_telegram_main_keyboard(),
     )
 
@@ -3977,7 +3978,7 @@ def _task_run_keyboard(run_id: str):
     if not InlineKeyboardMarkup or not InlineKeyboardButton:
         return None
     return InlineKeyboardMarkup([[
-        InlineKeyboardButton("ок, беру", callback_data=f"run:ok:{run_id}"),
+        InlineKeyboardButton("підходить", callback_data=f"run:ok:{run_id}"),
         InlineKeyboardButton("переробити", callback_data=f"run:redo:{run_id}"),
         InlineKeyboardButton("зроблю сам", callback_data=f"run:mine:{run_id}"),
     ]])
