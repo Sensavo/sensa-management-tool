@@ -121,7 +121,8 @@ def budget_limits(campaign, rows, settings, revenue_left, daily, instant):
         for month, count in month_days(today, end.date()):
             monthly[month] = monthly.get(month, 0) + rate * count
     event_total += daily * ((candidate_end - today).days + 1)
-    cap = min(money(settings.targeting_event_cap), money(revenue_left) / 5)
+    divisor = money(getattr(settings, "targeting_revenue_divisor", 0) or 5)
+    cap = min(money(settings.targeting_event_cap), money(revenue_left) / divisor)
     if event_total > cap:
         raise BudgetExceeded("Бюджет події", event_total, cap)
     for month, count in month_days(today, candidate_end):

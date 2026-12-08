@@ -732,6 +732,9 @@ class Settings(BaseModel):
     targeting_daily_budget_min: int = 150
     targeting_daily_budget_max: int = Field(default=600, ge=0)
     targeting_event_cap: int = Field(default=3000, ge=0)
+    # Частка недобраної виручки, яку дозволено витратити на рекламу події.
+    # 5 означає 20%: саме стільки Во поставив, коли вводив ліміт.
+    targeting_revenue_divisor: int = Field(default=5, ge=1, le=20)
     targeting_monthly_cap: int = Field(default=15000, ge=0)
 
 class TaskCompletionRequest(BaseModel):
