@@ -524,7 +524,11 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
               patch.object(self.server, "_event_brief", new=AsyncMock(return_value="Подія"))):
             plan = await self.server._generate_campaign_plan(self.event, "start")
         prompt = llm.await_args.args[1]
-        self.assertEqual(plan["audiences"], [draft["audiences"][0], {**draft["audiences"][1], "interest_queries": {}}])
+        # Вік зводиться до меж Во: тепла група 18–40, нові люди 21–37.
+        self.assertEqual(plan["audiences"], [
+            {**draft["audiences"][0], "age_max": 40},
+            {**draft["audiences"][1], "age_min": 21, "age_max": 37, "interest_queries": {}},
+        ])
         for name in ("SENSA_IG_ENG_30D", "SENSA_IG_ENG_180D", "SENSA_IG_DM_365D", "SENSA_IG_SAVED_365D",
                      "VO_IG_ENG_180D", "custom_audiences", "exclude_audiences"):
             self.assertIn(name, prompt)
@@ -567,6 +571,62 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             response, row = await self.submit(audiences=[{**audience, "interests": ["невідоме"]}])
             self.assertEqual(response.status_code, 422, response.text)
             self.assertFalse(any(op["args"].get("method") == "POST" for op in row["ops"]))
+
+    async def test_male_performer_forces_women_cold_group_whatever_the_model_returned(self):
+        await self.db.events.update_one({"id": self.eid}, {"$set": {
+            "performers": [{"role": "перформер", "gender": "man"}, {"role": "ведуча", "gender": "woman"}]}})
+        warm = {**self.plan["audiences"][0], "name": "Тепла", "interests": [],
+                "custom_audiences": ["SENSA_IG_DM_365D"], "age_max": 50}
+        cold = {**self.plan["audiences"][1], "name": "Нова", "genders": "all", "age_min": 18, "age_max": 45}
+        response, row = await self.submit(audiences=[warm, cold])
+        self.assertEqual(response.status_code, 200, response.text)
+        targets = [op["args"]["body"]["targeting"] for op in row["ops"]
+                   if op["op"] == "graph" and op["args"]["path"].endswith("/adsets")]
+        # Модель віддала «усі статі» і ширший вік—код звів холодну групу до жінок 21–37.
+        self.assertEqual([(t["age_min"], t["age_max"], t.get("genders")) for t in targets],
+                         [(18, 40, None), (21, 37, [2])])
+        self.assertEqual([a["genders"] for a in row["prepared_audiences"]], ["all", "women"])
+
+    async def test_women_group_is_not_forced_without_male_performer(self):
+        await self.db.events.update_one({"id": self.eid}, {"$set": {
+            "performers": [{"role": "ведуча", "gender": "woman"}]}})
+        response, row = await self.submit()
+        self.assertEqual(response.status_code, 200, response.text)
+        targets = [op["args"]["body"]["targeting"] for op in row["ops"]
+                   if op["op"] == "graph" and op["args"]["path"].endswith("/adsets")]
+        self.assertEqual([t.get("genders") for t in targets], [None, None])
+
+    async def test_plan_from_model_gets_women_group_before_vo_sees_it(self):
+        await self.db.events.update_one({"id": self.eid}, {"$set": {
+            "performers": [{"role": "перформер", "gender": "man"}]}})
+        event = await self.db.events.find_one({"id": self.eid})
+        draft = {**self.plan, "audiences": [
+            {**self.plan["audiences"][0], "name": "Тепла", "interests": [],
+             "custom_audiences": ["SENSA_IG_DM_365D"]},
+            {**self.plan["audiences"][1], "name": "Нова", "genders": "all", "age_min": 18, "age_max": 45},
+        ]}
+        llm = AsyncMock(return_value=json.dumps(draft, ensure_ascii=False))
+        with (patch.object(self.server, "_llm_text", new=llm),
+              patch.object(self.server, "_event_brief", new=AsyncMock(return_value="Подія"))):
+            plan = await self.server._generate_campaign_plan(event, "start")
+        self.assertEqual([(a["age_min"], a["age_max"], a["genders"]) for a in plan["audiences"]],
+                         [(18, 40, "all"), (21, 37, "women")])
+        self.assertIn("перформер", llm.await_args.args[1])
+
+    def test_audience_age_and_needs_women_group(self):
+        warm = {"custom_audiences": ["SENSA_IG_DM_365D"]}
+        self.assertEqual(meta_ads.audience_age(warm), (18, 40))
+        self.assertEqual(meta_ads.audience_age({}), (21, 37))
+        self.assertEqual(meta_ads.audience_age({"custom_audiences": ["Lookalike"]}), (21, 37))
+        self.assertEqual(meta_ads.audience_age({**warm, "age_min": 26, "age_max": 33}), (26, 33))
+        for invalid in ({"age_min": 42}, {"age_max": 18}, {"age_min": True}, {"age_min": 32, "age_max": 30}):
+            with self.assertRaises(meta_ads.AdsError):
+                meta_ads.audience_age(invalid)
+        man = {"performers": [{"role": "перформер", "gender": "man"}]}
+        self.assertTrue(meta_ads.needs_women_group(man, {}))
+        self.assertTrue(meta_ads.needs_women_group({}, {"has_male_performer": True}))
+        self.assertFalse(meta_ads.needs_women_group({"performers": []}, {"has_male_performer": None}))
+        self.assertFalse(meta_ads.needs_women_group({"performers": [{"role": "ведуча"}]}, {}))
 
     async def test_link_requires_booking_url_and_unknown_destination_never_calls_graph(self):
         await self.db.events.update_one({"id": self.eid}, {"$unset": {"booking_url": ""}})

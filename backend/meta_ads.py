@@ -31,8 +31,10 @@ PLACEMENTS = {"instagram_stories": ("instagram", "story"), "instagram_feed": ("i
               "facebook_reels": ("facebook", "facebook_reels")}
 CTA = {"забронювати": "BOOK_NOW", "дізнатися більше": "LEARN_MORE"}
 SENSA_ENGAGEMENT_WINDOWS = ("SENSA_IG_ENG_30D", "SENSA_IG_ENG_180D")
-DRY_CUSTOM_AUDIENCES = (*SENSA_ENGAGEMENT_WINDOWS, "SENSA_IG_DM_365D",
-                        "SENSA_IG_SAVED_365D", "VO_IG_ENG_180D")
+# Теплі спеціальні аудиторії кабінету. Група, що включає лише їх, вважається теплою;
+# у dry-run кабінет віддає саме цей перелік.
+WARM_CUSTOM_AUDIENCES = (*SENSA_ENGAGEMENT_WINDOWS, "SENSA_IG_DM_365D",
+                         "SENSA_IG_SAVED_365D", "VO_IG_ENG_180D")
 
 
 class AdsError(ValueError):
@@ -219,6 +221,8 @@ async def resolve_interests(call, account, audience, cache):
 
 MIN_CITY_RADIUS_KM = 17.0
 AGE_MIN, AGE_MAX = 18, 40
+# Межі Во: тепла група 18–40, нові люди 21–37. Звужувати можна, розширювати—ні.
+WARM_AGE, COLD_AGE = (AGE_MIN, AGE_MAX), (21, 37)
 
 
 def geo_radius(geo, city):
@@ -249,6 +253,48 @@ def custom_audience_names(audience, field):
     if not isinstance(names, list) or any(not isinstance(name, str) or not name.strip() for name in names):
         raise AdsError(f"{field} має бути списком непорожніх назв аудиторій")
     return [name.strip() for name in names]
+
+
+def is_warm_group(audience):
+    """Тепла група—та, що включає лише підтверджені теплі аудиторії кабінету."""
+    includes = custom_audience_names(audience, "custom_audiences")
+    return bool(includes) and all(name.upper() in WARM_CUSTOM_AUDIENCES for name in includes)
+
+
+def audience_age(audience):
+    """Вік групи в межах Во. Хай би що віддала модель, ширше не показуємо."""
+    low, high = WARM_AGE if is_warm_group(audience) else COLD_AGE
+    lo, hi = audience.get("age_min", low), audience.get("age_max", high)
+    if type(lo) is not int or type(hi) is not int:
+        raise AdsError("Вікові межі мають бути цілими числами")
+    lo, hi = max(lo, low), min(hi, high)
+    if lo > hi:
+        raise AdsError(f"Вік аудиторії не перетинається з межами Во {low}–{high}")
+    return lo, hi
+
+
+def needs_women_group(event, plan):
+    """У перформансі з чоловіком холодну групу показуємо жінкам.
+
+    Склад виконавців події головніший за рішення моделі: поле has_male_performer
+    лишаємо як підказку плану для подій, де виконавців ще не внесли.
+    """
+    performers = event.get("performers") or []
+    return plan.get("has_male_performer") is True or any(
+        isinstance(person, dict) and person.get("gender") == "man" for person in performers
+    )
+
+
+def apply_audience_rules(audiences, women_required):
+    """Тверді правила аудиторії поверх плану моделі: вік і жіноча холодна група."""
+    if not isinstance(audiences, list) or not audiences or not all(isinstance(a, dict) for a in audiences):
+        raise AdsError("План має містити групи аудиторій")
+    for audience in audiences:
+        audience["age_min"], audience["age_max"] = audience_age(audience)
+    if women_required and not any(a.get("genders") == "women" for a in audiences):
+        # Теплу групу не звужуємо: там уже є ті, хто нас знає.
+        group = next((a for a in audiences if not a.get("custom_audiences")), audiences[0])
+        group["genders"] = "women"
 
 
 def plan_destination(plan):
@@ -450,7 +496,7 @@ class Graph:
         if method == "GET" and path.endswith("/customaudiences"):
             return {"data": [
                 {"id": "dry_" + hashlib.sha256(f"{path}/{name}".encode()).hexdigest()[:18], "name": name}
-                for name in DRY_CUSTOM_AUDIENCES
+                for name in WARM_CUSTOM_AUDIENCES
             ]}
         if path.endswith("/media"):
             return {"data": [
@@ -891,8 +937,8 @@ class Executor:
             return await self.call(cid, "vo", method, path, args)
         audiences, creatives = plan.get("audiences"), plan.get("creatives")
         uses_reels = "creative_media" in plan
-        if not isinstance(audiences, list) or not audiences:
-            raise AdsError("План має містити аудиторії")
+        women_required = needs_women_group(event, plan)
+        apply_audience_rules(audiences, women_required)
         if not uses_reels and plan.get("creative_reel_reason"):
             raise AdsError("Потрібне посилання на Reels")
         if not uses_reels and (not isinstance(creatives, list) or not creatives):
@@ -953,13 +999,8 @@ class Executor:
             location = {"key": city_key}
             if radius:
                 location.update(radius=radius, distance_unit="kilometer")
-            lo, hi = a.get("age_min"), a.get("age_max")
-            if type(lo) is not int or type(hi) is not int or not 13 <= lo <= hi <= 65:
-                raise AdsError("Некоректний вік аудиторії")
-            # Межі Во: ширше за 18–40 не показуємо, хай би що віддала модель.
-            lo, hi = max(lo, AGE_MIN), min(hi, AGE_MAX)
-            if lo > hi:
-                raise AdsError("Вік аудиторії поза межами 18–40")
+            # Вік уже зведений до меж Во в apply_audience_rules.
+            lo, hi = a["age_min"], a["age_max"]
             # Meta вимагає явного рішення щодо Advantage audience. Вимикаємо:
             # інакше вона розширює набір поза теплі аудиторії та виключення.
             target = dict(positions, age_min=lo, age_max=hi, geo_locations={"cities": [location]},
@@ -992,6 +1033,8 @@ class Executor:
             groups.append((prepared, target, cents))
         if not groups:
             raise AdsError("У Meta не знайдено жодної теплої аудиторії з плану: " + ", ".join(unmatched_custom))
+        if women_required and not any(target.get("genders") == [2] for _, target, _ in groups):
+            raise AdsError("Серед виконавців є чоловік, а групи для жінок у кампанії не залишилось")
         if reel:
             await self.prepare_reel_video(call, reel)
         if not uses_reels and not image:
