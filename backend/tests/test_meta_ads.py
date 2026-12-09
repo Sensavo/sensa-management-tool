@@ -249,6 +249,68 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.executor.get(cid))["status"], "paused")
 
 
+    async def test_operations_without_op_are_never_queued(self):
+        response, row = await self.submit()
+        self.assertEqual(response.status_code, 200, response.text)
+        cid = row["id"]
+        await self.executor.operate(cid, {"op": "activate"}, trusted=True, by="vo")
+
+        for payload in ({}, {"op": None}, {"op": ""}, {"op": []}):
+            with self.subTest(payload=payload):
+                rejected = await self.api.post(f"/api/ads/{cid}/ops", json=payload)
+                self.assertEqual(rejected.status_code, 422, rejected.text)
+        self.assertEqual((await self.executor.get(cid))["pending_ops"], [])
+
+    async def test_delete_removes_only_the_requested_approval_and_telegram_can_dismiss(self):
+        response, row = await self.submit()
+        self.assertEqual(response.status_code, 200, response.text)
+        cid = row["id"]
+        stuck = {"id": "stuck", "operation": {"op": None}}
+        pending = {"id": "valid", "operation": {"op": "set_daily_budget", "daily_budget": 550}}
+        await self.db.ad_campaigns.update_one({"id": cid}, {"$set": {"pending_ops": [stuck, pending]}})
+        path = f"/api/ads/{cid}/ops/stuck"
+        with patch.object(self.server, "PORIADOK_ACCESS_CODE", "ad014-test"):
+            unauthorized = await self.api.delete(path)
+        self.assertEqual(unauthorized.status_code, 401)
+        missing = await self.api.delete("/api/ads/foreign/ops/stuck")
+        self.assertEqual(missing.status_code, 404)
+        removed = await self.api.delete(path)
+        self.assertEqual(removed.status_code, 204, removed.text)
+        self.assertEqual(removed.content, b"")
+        self.assertEqual((await self.api.delete(path)).status_code, 404)
+        self.assertEqual((await self.executor.get(cid))["pending_ops"], [pending])
+
+        query = SimpleNamespace(data="ad:drop:valid", answer=AsyncMock(),
+                                message=SimpleNamespace(reply_text=AsyncMock()),
+                                edit_message_reply_markup=AsyncMock())
+        with patch.object(self.server, "_telegram_is_marketer", return_value=True):
+            await self.server.telegram_ads_callback(SimpleNamespace(callback_query=query), None)
+        query.message.reply_text.assert_awaited_once_with("добре, лишаємо як є")
+        query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
+        self.assertEqual((await self.executor.get(cid))["pending_ops"], [])
+
+    async def test_pause_and_stop_clear_pending_approvals(self):
+        response, row = await self.submit()
+        self.assertEqual(response.status_code, 200, response.text)
+        cid = row["id"]
+        path = f"/api/ads/{cid}/ops"
+        operation = {"op": "set_daily_budget", "daily_budget": 550}
+        legacy = {"id": "before-pause", "operation": operation}
+        await self.db.ad_campaigns.update_one({"id": cid}, {"$set": {"pending_ops": [legacy]}})
+        for action, status in (("pause_campaign", "paused"), ("stop_campaign", "stopped")):
+            with self.subTest(action=action):
+                await self.executor.operate(cid, {"op": "activate"}, trusted=True, by="vo")
+                if action == "pause_campaign":
+                    with self.assertRaisesRegex(meta_ads.AdsError, "не знайдено"):
+                        await self.executor.operate(cid, {}, trusted=True, approval_id=legacy["id"])
+                queued = await self.api.post(path, json=operation)
+                self.assertEqual(queued.json()["status"], "pending", queued.text)
+                retired = await self.api.post(path, json={"op": action, "approve": True})
+                self.assertEqual(retired.json()["status"], status, retired.text)
+                rejected = await self.api.post(path, json=operation)
+                self.assertEqual(rejected.status_code, 409, rejected.text)
+                self.assertEqual((await self.executor.get(cid))["pending_ops"], [])
+
     async def test_extend_one_day_with_approval_and_event_deadline(self):
         response, row = await self.submit()
         self.assertEqual(response.status_code, 200, response.text)
@@ -288,6 +350,9 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             response, row = await self.submit()
             self.assertEqual(response.status_code, 200, response.text)
             cid = row["id"]
+            executor = await self.server._ads_executor()
+            await executor.operate(cid, {"op": "activate"}, trusted=True, by="vo")
+            row = await executor.get(cid)
             new_end = "2027-01-01T23:59:59+02:00"
             url = f"/api/ads/{cid}/ops"
             operation = {"op": "extend", "ends_at": new_end}
@@ -1148,6 +1213,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
     async def test_second_reels_ad_waits_for_approval_and_keeps_chosen_reel(self):
         row = await self.reels_campaign()
         cid, group = row["id"], row["meta"]["adset_ids"][1]
+        await self.executor.operate(cid, {"op": "activate"}, trusted=True, by="vo")
         operation = {"op": "new_ad", "adset_id": group, "media_id": "dry_reel_2", "why": "перевіряємо кадр"}
         pending = await self.api.post(f"/api/ads/{cid}/ops", json=operation)
         self.assertEqual(pending.status_code, 200, pending.text)
@@ -1170,6 +1236,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
     async def test_telegram_button_adds_second_reel_to_campaign_without_ad_map(self):
         row = await self.reels_campaign()
         cid, group = row["id"], row["meta"]["adset_ids"][0]
+        await self.executor.operate(cid, {"op": "activate"}, trusted=True, by="vo")
         # Кампанії до AD-011 не знають, у якій групі стоїть оголошення.
         await self.db.ad_campaigns.update_one({"id": cid}, {"$unset": {"meta.ads": ""}})
         pending = await self.api.post(f"/api/ads/{cid}/ops", json={
