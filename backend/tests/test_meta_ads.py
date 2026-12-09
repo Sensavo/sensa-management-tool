@@ -750,11 +750,13 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             _, text, markup = chat.sends[-1]
             self.assertIn(value, text)
             self.assertEqual([button.text for button in markup.inline_keyboard[0]],
-                             ["все підтвердити", "щось змінити"])
+                             ["запустити рекламу", "змінити план"])
 
         assert_plan(media["permalink"])
-        self.assertIn(media["why"], original[1])
-        await chat.click("щось змінити")
+        # У телеграм іде коротка версія плану: пояснення вибору Reels лишається в застосунку.
+        self.assertNotIn(media["why"], original[1])
+        self.assertIn(media["why"], run["output"])
+        await chat.click("змінити план")
         self.assertEqual([button.text for button in chat.sends[-1][2].inline_keyboard[0]],
                          ["денний бюджет", "скільки днів", "інший Reels"])
         await chat.click("денний бюджет")
@@ -767,20 +769,20 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             llm = await chat.say("заплатив 900 за оренду")
             finance.assert_awaited_once()
             llm.assert_not_awaited()
-        await chat.click("щось змінити")
+        await chat.click("змінити план")
         await chat.click("скільки днів")
         await chat.say("5", reply=chat.sends[-1][0], change={"kind": "days", "value": 5})
         assert_plan("5 дн")
         await chat.say("крути 6 днів", change={"kind": "days", "value": 6})
         assert_plan("6 дн")
 
-        await chat.click("щось змінити")
+        await chat.click("змінити план")
         await chat.click("інший Reels")
         self.assertIn("https://www.instagram.com/reel/dry_run_2/", chat.sends[-1][1])
         await chat.click("2")
         from_button = (await self.db.task_runs.find_one({"id": run["id"]}))["plan"]["creative_media"]
         assert_plan(from_button["permalink"])
-        await chat.click("щось змінити")
+        await chat.click("змінити план")
         await chat.click("інший Reels")
         await chat.click("1")
         await chat.say("візьми попередній рілс", change={"kind": "media", "value": "previous"})
@@ -797,7 +799,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         await chat.say("зроби 390 на день", reply=chat.sends[-1][0],
                        change={"kind": "daily_budget", "value": 390})
         assert_plan("390")
-        await chat.click("щось змінити")
+        await chat.click("змінити план")
         await chat.say("постав 400 на день", reply=chat.sends[-1][0],
                        change={"kind": "daily_budget", "value": 400})
         assert_plan("400")
@@ -819,10 +821,10 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(unchanged["plan"], before["plan"])
         self.assertEqual(unchanged["ads_revision"], before["ads_revision"])
 
-        await chat.click("все підтвердити", original)
+        await chat.click("запустити рекламу", original)
         self.assertIn("план змінився", chat.sends[-1][1])
         self.assertIsNone(await self.db.ad_campaigns.find_one({"run_id": run["id"]}))
-        await chat.click("все підтвердити", latest)
+        await chat.click("запустити рекламу", latest)
         self.assertIn("кампанія на паузі", chat.sends[-1][1])
         self.assertIn("запустити", [button.text for button in chat.sends[-1][2].inline_keyboard[0]])
         row = await self.db.ad_campaigns.find_one({"run_id": run["id"]})
@@ -853,7 +855,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             run = await self.reels_draft()
         chat = self.reels_chat()
         await self.notify_reels_draft(run, chat)
-        await chat.click("все підтвердити")
+        await chat.click("запустити рекламу")
         self.assertIn("не вдалося прочитати публікації", chat.sends[-1][1])
         self.assertIn("надішли посилання на reels", chat.sends[-1][1].lower())
         draft = await self.db.task_runs.find_one({"id": run["id"]})
@@ -902,7 +904,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
                 run = await self.reels_draft(choice=None)
                 chat = self.reels_chat()
                 await self.notify_reels_draft(run, chat)
-                await chat.click("все підтвердити")
+                await chat.click("запустити рекламу")
                 self.assertIn(reason, chat.sends[-1][1])
                 self.assertIn("надішли посилання на reels", chat.sends[-1][1].lower())
                 draft = await self.db.task_runs.find_one({"id": run["id"]})
@@ -935,7 +937,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             chat = self.reels_chat()
             run = await self.reels_draft()
             await self.notify_reels_draft(run, chat)
-            await chat.click("все підтвердити")
+            await chat.click("запустити рекламу")
             self.assertIn("захищена музика", chat.sends[-1][1])
             self.assertIn("надішли посилання на reels", chat.sends[-1][1].lower())
             await chat.say("https://instagram.com/reel/DQA_7-a", reply=chat.sends[-1][0])
@@ -967,7 +969,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         run = await self.reels_draft()
         await self.notify_reels_draft(run, chat)
         with patch.object(meta_ads.Graph, "simulate", throttle):
-            await chat.click("все підтвердити")
+            await chat.click("запустити рекламу")
         self.assertIn("обмежила частоту", chat.sends[-1][1])
         draft = await self.db.task_runs.find_one({"id": run["id"]})
         self.assertEqual(draft["plan"]["creative_media"], run["plan"]["creative_media"])
@@ -1069,6 +1071,140 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         updated = await self.executor.get(row["id"])
         self.assertEqual(len(updated["meta"]["ad_ids"]), 3)
 
+    async def reels_campaign(self):
+        """Кампанія з Reels у dry-run: по одному оголошенню в кожній із двох груп."""
+        await self.db.events.update_one({"id": self.eid}, {"$unset": {"booking_url": ""}})
+        plan = {**self.plan, "destination": "direct", "hook": "Практика у саду",
+                "creative_media": {"media_id": "dry_reel_1", "why": "У дописі практика події.",
+                                   "permalink": "https://www.instagram.com/reel/dry_run_1/"}}
+        plan.pop("creatives")
+        run = await self.draft(plan)
+        response = await self.api.post("/api/ads", json={"run_id": run["id"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        row = await self.db.ad_campaigns.find_one({"run_id": run["id"]})
+        self.assertEqual(len(row["meta"]["ad_ids"]), 2)
+        self.assertEqual([item["adset_id"] for item in row["meta"]["ads"]], row["meta"]["adset_ids"])
+        return row
+
+    async def test_second_reels_ad_joins_existing_group_and_shows_separately(self):
+        row = await self.reels_campaign()
+        cid, group = row["id"], row["meta"]["adset_ids"][0]
+        link = "https://www.instagram.com/reel/DgOther7-a/"
+
+        # Без іншого Reels операція не має сенсу: текст береться з того самого допису.
+        empty = await self.api.post(f"/api/ads/{cid}/ops",
+                                    json={"op": "new_ad", "approve": True, "adset_id": group})
+        self.assertEqual(empty.status_code, 422, empty.text)
+        self.assertIn("reel_url", empty.json()["detail"])
+        self.assertNotIn("опублікованого допису", empty.json()["detail"])
+
+        same = await self.api.post(f"/api/ads/{cid}/ops", json={
+            "op": "new_ad", "approve": True, "adset_id": group, "media_id": "dry_reel_1"})
+        self.assertEqual(same.status_code, 422, same.text)
+        self.assertIn("уже стоїть у кампанії", same.json()["detail"])
+
+        foreign = await self.api.post(f"/api/ads/{cid}/ops", json={
+            "op": "new_ad", "approve": True, "adset_id": "not_ours", "reel_url": link})
+        self.assertEqual(foreign.status_code, 422, foreign.text)
+        self.assertIn("Група не належить", foreign.json()["detail"])
+
+        added = await self.api.post(f"/api/ads/{cid}/ops", json={
+            "op": "new_ad", "approve": True, "adset_id": group, "reel_url": link})
+        self.assertEqual(added.status_code, 200, added.text)
+        self.assertEqual(added.json()["op"], "new_ad")
+
+        updated = await self.executor.get(cid)
+        self.assertEqual(len(updated["meta"]["ad_ids"]), 3)
+        inside = [item for item in updated["meta"]["ads"] if item["adset_id"] == group]
+        self.assertEqual([item["permalink"] for item in inside],
+                         ["https://www.instagram.com/reel/dry_run_1/", link])
+        self.assertEqual(len({item["name"] for item in inside}), 2)
+
+        body = next(entry["args"]["body"] for entry in reversed(updated["ops"])
+                    if entry["op"] == "graph" and entry["args"]["path"].endswith("/ads"))
+        self.assertEqual(body["adset_id"], group)
+        self.assertEqual(body["status"], "PAUSED")
+        self.assertEqual(body["creative"]["call_to_action"], {
+            "type": "INSTAGRAM_MESSAGE", "value": {"app_destination": "INSTAGRAM_DIRECT",
+                                                   "link": "https://www.instagram.com/dry_profile/"}})
+        self.assertEqual(body["creative"]["instagram_permalink_url"], link)
+        self.assertNotIn("object_story_spec", body["creative"])
+        self.assertIn("DgOther7-a", body["name"])
+
+        detail = (await self.api.get("/api/ads/" + cid)).json()
+        update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
+        with patch.object(self.server, "_telegram_is_marketer", AsyncMock(return_value=True)):
+            await self.server.telegram_ads_command(update, None)
+        card = update.message.reply_text.await_args.args[0]
+        self.assertIn("оголошення «Практика у саду»", card)
+        self.assertIn("оголошення «Практика у саду · DgOther7-a»", card)
+        first, second = detail["adset_stats"]
+        self.assertEqual([ad["ad_id"] for ad in first["ads"]], [item["id"] for item in inside])
+        self.assertEqual([ad["permalink"] for ad in first["ads"]],
+                         ["https://www.instagram.com/reel/dry_run_1/", link])
+        self.assertTrue(all(ad["spend"] == 0 for ad in first["ads"]))
+        self.assertNotIn("ads", second)
+
+    async def test_second_reels_ad_waits_for_approval_and_keeps_chosen_reel(self):
+        row = await self.reels_campaign()
+        cid, group = row["id"], row["meta"]["adset_ids"][1]
+        operation = {"op": "new_ad", "adset_id": group, "media_id": "dry_reel_2", "why": "перевіряємо кадр"}
+        pending = await self.api.post(f"/api/ads/{cid}/ops", json=operation)
+        self.assertEqual(pending.status_code, 200, pending.text)
+        self.assertEqual(pending.json()["status"], "pending")
+        waiting = await self.executor.get(cid)
+        self.assertEqual(len(waiting["meta"]["ad_ids"]), 2)
+        saved = waiting["pending_ops"][0]["operation"]["creative_media"]
+        self.assertEqual(saved["permalink"], "https://www.instagram.com/reel/dry_run_2/")
+
+        with patch.object(meta_ads.Graph, "recent_videos",
+                          side_effect=AssertionError("повторне читання профілю після погодження")):
+            await self.executor.operate(cid, {}, by="vo", trusted=True,
+                                        approval_id=pending.json()["request_id"])
+        approved = await self.executor.get(cid)
+        self.assertEqual(len(approved["meta"]["ad_ids"]), 3)
+        self.assertEqual(approved["pending_ops"], [])
+        self.assertEqual([item["media_id"] for item in approved["meta"]["ads"]
+                          if item["adset_id"] == group], ["dry_reel_1", "dry_reel_2"])
+
+    async def test_telegram_button_adds_second_reel_to_campaign_without_ad_map(self):
+        row = await self.reels_campaign()
+        cid, group = row["id"], row["meta"]["adset_ids"][0]
+        # Кампанії до AD-011 не знають, у якій групі стоїть оголошення.
+        await self.db.ad_campaigns.update_one({"id": cid}, {"$unset": {"meta.ads": ""}})
+        pending = await self.api.post(f"/api/ads/{cid}/ops", json={
+            "op": "new_ad", "adset_id": group, "reel_url": "https://www.instagram.com/reel/DgOther7-a/"})
+        self.assertEqual(pending.status_code, 200, pending.text)
+        request_id = pending.json()["request_id"]
+
+        message = SimpleNamespace(reply_text=AsyncMock())
+        query = SimpleNamespace(data=f"ad:do:{request_id}", message=message,
+                                answer=AsyncMock(), edit_message_reply_markup=AsyncMock())
+        with patch.object(self.server, "_telegram_is_marketer", AsyncMock(return_value=True)):
+            await self.server.telegram_ads_callback(
+                SimpleNamespace(callback_query=query, effective_chat=SimpleNamespace(id=42, type="private"),
+                                effective_user=SimpleNamespace(id=42)), None)
+        self.assertEqual(message.reply_text.await_args.args[0], "зроблено")
+
+        updated = await self.executor.get(cid)
+        self.assertEqual(len(updated["meta"]["ad_ids"]), 3)
+        self.assertEqual([item["adset_id"] for item in updated["meta"]["ads"]],
+                         row["meta"]["adset_ids"] + [group])
+        detail = (await self.api.get("/api/ads/" + cid)).json()
+        self.assertEqual(len(detail["adset_stats"][0]["ads"]), 2)
+
+    async def test_photo_campaign_still_takes_a_second_ad_without_a_reel(self):
+        response, row = await self.submit()
+        self.assertEqual(response.status_code, 200, response.text)
+        result = await self.executor.operate(row["id"], {
+            "op": "new_ad", "adset_id": row["meta"]["adset_ids"][0], "creative": self.plan["creatives"][0],
+        }, trusted=True)
+        self.assertEqual(result["op"], "new_ad")
+        updated = await self.executor.get(row["id"])
+        self.assertEqual(len(updated["meta"]["ad_ids"]), 3)
+        self.assertEqual(len([item for item in updated["meta"]["ads"]
+                              if item["adset_id"] == row["meta"]["adset_ids"][0]]), 2)
+
     async def test_stop_report_uses_route_insights_and_preserves_bookings(self):
         action_type = meta_ads.CONVERSATION_STARTED
         for destination, fields, insights, expected in (
@@ -1097,3 +1233,4 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
                 saved = (await self.executor.get(row["id"]))["auto_stop"]
                 self.assertIn(expected, saved["message"])
                 self.assertIn("додалося броней 2", saved["message"])
+
