@@ -11139,9 +11139,8 @@ async def telegram_ads_callback(update, context):
                 await query.edit_message_reply_markup(reply_markup=None)
                 return
             if action == "drop":
-                await db.ad_campaigns.update_one({"id": row["id"]},
-                                                 {"$pull": {"pending_ops": {"id": target}}})
-                await message.reply_text("добре, лишаємо як є")
+                removed = await executor.dismiss_operation(row["id"], target)
+                await message.reply_text("добре, лишаємо як є" if removed else "цей запит уже закрито")
                 await query.edit_message_reply_markup(reply_markup=None)
                 return
             await executor.operate(row["id"], {}, by="vo", trusted=True, approval_id=target)
@@ -11155,10 +11154,12 @@ async def telegram_ads_callback(update, context):
                 "pending_ops": {"$elemMatch": {"id": target, "operation.op": "extend"}},
             }, {"id": 1})
             if not row:
-                raise meta_ads.AdsError("Запит на продовження не знайдено", 404)
+                await message.reply_text("цей запит уже закрито")
+                await query.edit_message_reply_markup(reply_markup=None)
+                return
             result = await executor.operate(row["id"], {}, by="vo", trusted=True, approval_id=target)
             end = datetime.fromisoformat(result["ends_at"])
-            await message.reply_text(f"показ продовжено до {end:%d.%m.%Y о %H:%M} за Києвом")
+            await message.reply_text(f"показ продовжено до {end:%d.%m.%Y} о {end:%H:%M} за Києвом")
             await query.edit_message_reply_markup(reply_markup=None)
             return
         cid = target
@@ -11392,7 +11393,7 @@ async def ads_operation(campaign_id: str, payload: dict):
             title = _html_escape(event.get("title") or event["id"])
             end = datetime.fromisoformat(result["ends_at"])
             why = _html_escape(str(payload.get("why") or ""))
-            message = f"продовжити показ для «{title}» до {end:%d.%m.%Y о %H:%M} за Києвом?"
+            message = f"продовжити показ для «{title}» до {end:%d.%m.%Y} о {end:%H:%M} за Києвом?"
             if why:
                 message += "\n" + why
             await send_telegram("marketer", message, _ad_keyboard(result["request_id"], ("продовжити", "extend")))
@@ -11416,6 +11417,13 @@ async def ads_operation(campaign_id: str, payload: dict):
             await _decide_ad_task_run(row["run_id"], "ok")
         return result
     return await executor.operate(campaign_id, payload)
+
+
+@api_router.delete("/ads/{campaign_id}/ops/{request_id}", status_code=204)
+async def ads_dismiss_operation(campaign_id: str, request_id: str):
+    executor = await _ads_executor()
+    if not await executor.dismiss_operation(campaign_id, request_id):
+        raise HTTPException(404, "Запит на погодження не знайдено")
 
 
 app.include_router(api_router)

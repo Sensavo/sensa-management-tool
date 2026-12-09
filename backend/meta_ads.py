@@ -1261,6 +1261,14 @@ class Executor:
         profile = await graph.instagram_username(call) if not url else ""
         return media, reels_creative({"creative_media": media}, graph, url, profile)
 
+    async def dismiss_operation(self, cid, request_id):
+        async with self.writing():
+            result = await self.rows.update_one(
+                {"id": cid, "dry_run": self.graph.dry, "pending_ops.id": request_id},
+                {"$pull": {"pending_ops": {"id": request_id}}},
+            )
+            return bool(result.modified_count)
+
     async def operate(self, cid, operation, *, by="claude", trusted=False, approval_id=None):
         """Бот після перевірки ролі передає approval_id або trusted для керування кампанією."""
         async with self.writing():
@@ -1268,10 +1276,15 @@ class Executor:
             if approval_id:
                 if not trusted:
                     raise AdsError("Потрібне підтвердження маркетолога", 403)
-                pending = next((x for x in row["pending_ops"] if x["id"] == approval_id), None)
+                pending = next((x for x in row.get("pending_ops") or [] if x.get("id") == approval_id), None)
                 if not pending:
                     raise AdsError("Запит на погодження не знайдено", 404)
-                operation = pending["operation"]
+                if row["status"] in ("paused", "stopped"):
+                    await self.rows.update_one({"id": cid}, {"$pull": {"pending_ops": {"id": approval_id}}})
+                    raise AdsError("Кампанія більше не потребує цього погодження", 409)
+                operation = pending.get("operation")
+                if not isinstance(operation, dict):
+                    raise AdsError("Недозволена операція")
             op = operation.get("op")
             try:
                 result = await self.change(row, operation, by, trusted)
@@ -1338,9 +1351,12 @@ class Executor:
         state = self.fill_state(event)
         safe_stop = state["fill_percent"] >= 80 or state["days_left"] == 1
         if not trusted and (increasing or op in ("extend", "new_ad") or (op == "stop_campaign" and not safe_stop)):
+            if row["status"] != "active":
+                raise AdsError("Погодження можна запитати лише для активної кампанії", 409)
             if op == "extend":
                 operation = {**operation, "ends_at": ends_at}
-            pending = {"id": uuid.uuid4().hex, "operation": operation}
+            # op пройшов перевірку на початку change, зберігаємо його явно.
+            pending = {"id": uuid.uuid4().hex, "operation": {**operation, "op": op}}
             await self.rows.update_one({"id": cid}, {"$push": {"pending_ops": pending}})
             result = {"status": "pending", "request_id": pending["id"]}
             if op == "extend":
@@ -1365,7 +1381,10 @@ class Executor:
                             await call("POST", target, {"status": "ACTIVE"})
                 # Резервуємо до останнього запиту: його відповідь може загубитися.
                 await self.renew()
-                await self.rows.update_one({"id": cid}, {"$set": {"status": "active", "activation_pending": True}})
+                activation = {"status": "active", "activation_pending": True}
+                if status == "paused":
+                    activation["pending_ops"] = []
+                await self.rows.update_one({"id": cid}, {"$set": activation})
                 await call("POST", meta["campaign_id"], {"status": "ACTIVE"})
                 await self.rows.update_one({"id": cid}, {"$set": {"activated_at": self.clock().isoformat(),
                                                                   "activation_pending": False}})
@@ -1373,7 +1392,9 @@ class Executor:
         elif op in ("stop_campaign", "pause_campaign"):
             await call("POST", meta["campaign_id"], {"status": "PAUSED"})
             status = "stopped" if op == "stop_campaign" else "paused"
-            await self.rows.update_one({"id": cid}, {"$set": {"status": status, "activation_pending": False}})
+            await self.rows.update_one({"id": cid}, {
+                "$set": {"status": status, "activation_pending": False, "pending_ops": []},
+            })
         elif op in ("pause_ad", "pause_adset"):
             key = "ad_id" if op == "pause_ad" else "adset_id"
             target = operation.get(key)
