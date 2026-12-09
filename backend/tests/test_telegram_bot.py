@@ -122,8 +122,8 @@ def test_telegram_keyboard_uses_human_labels_when_dependency_is_loaded():
     labels = [button.text for row in keyboard.keyboard for button in row]
 
     assert "сьогодні" in labels
-    assert "протерміновано" in labels
-    assert "відвʼязати" in labels
+    assert "реклама" in labels
+    assert "відкрити poriadok" in labels
     assert "/today" not in labels
 
 
