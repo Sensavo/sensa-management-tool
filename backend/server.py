@@ -17,8 +17,8 @@ import hmac
 from http.client import HTTPException as HTTPClientError, HTTPSConnection
 from pathlib import Path
 import ssl
-from pydantic import BaseModel, Field, ConfigDict, StringConstraints, ValidationError
-from typing import Annotated, List, Optional, Dict, Literal
+from pydantic import BaseModel, Field, ConfigDict, StringConstraints, ValidationError, TypeAdapter
+from typing import Annotated, List, Optional, Dict, Literal, Union
 import uuid
 from datetime import datetime, timezone, timedelta, date
 import random
@@ -714,13 +714,15 @@ async def lifespan(app: FastAPI):
     asyncio.create_task(finance_sync_loop())
     asyncio.create_task(ai_executor_loop())
     ads_task = asyncio.create_task(ads_autostop_loop())
+    ads_review_task = asyncio.create_task(ads_daily_review_loop())
 
     yield
     
     recurring_task.cancel()
     ads_task.cancel()
+    ads_review_task.cancel()
     access_health_task.cancel()
-    await asyncio.gather(recurring_task, ads_task, access_health_task, return_exceptions=True)
+    await asyncio.gather(recurring_task, ads_task, ads_review_task, access_health_task, return_exceptions=True)
 
     # Shutdown: Cancel background task
     if altegio_sync_task:
@@ -4342,6 +4344,8 @@ async def _remind_task_run(run: dict, event: dict, task_def: dict) -> None:
 
 
 async def _notify_task_run(run: dict, event: dict, task_def: dict) -> None:
+    if run.get("ads_review_campaign_id"):
+        return
     if "ads_revision" in run:
         if telegram_app:
             await _send_reels_plan(run)
@@ -4362,6 +4366,7 @@ async def _notify_task_run(run: dict, event: dict, task_def: dict) -> None:
 async def _create_task_run(event: dict, column: str, task_id: str, task_def: dict, feedback: str = "") -> Optional[dict]:
     plan = None
     ads_context = {}
+    review = None
     targeting_kind = TARGETING_TASK_KINDS.get(task_id)
     if targeting_kind == "start":
         try:
@@ -4378,14 +4383,21 @@ async def _create_task_run(event: dict, column: str, task_id: str, task_def: dic
             else:
                 plan["creative_reel_reason"] = reason or "для цієї події серед останніх відео немає придатного Reels"
     elif targeting_kind:
-        plan = await _generate_campaign_plan(event, targeting_kind, feedback=feedback)
-    if targeting_kind:
+        review = await _ads_review_for_task(event["id"], targeting_kind)
+        if review:
+            ads_context["ads_review_campaign_id"] = review["campaign_id"]
+        else:
+            plan = await _generate_campaign_plan(event, targeting_kind, feedback=feedback)
+    if review:
+        output = review["output"]
+    elif targeting_kind:
         output = _render_campaign_plan(plan) if plan else None
     else:
         output = await _generate_task_draft(event, task_def, feedback=feedback)
     if not output:
         return None
-    provider = dict(_LAST_LLM_PROVIDER)
+    provider = {} if review else dict(_LAST_LLM_PROVIDER)
+    decided_at = datetime.now(timezone.utc).isoformat() if review else None
     run = {
         "id": str(uuid.uuid4()),
         "event_id": event.get("id"),
@@ -4395,7 +4407,7 @@ async def _create_task_run(event: dict, column: str, task_id: str, task_def: dic
         "task_id": task_id,
         "task_name": task_def.get("name"),
         "executor": _task_executor(task_def),
-        "status": "draft",
+        "status": "done" if review else "draft",
         "output": output,
         "plan": plan,
         "provider": provider.get("name") or "",
@@ -4403,11 +4415,17 @@ async def _create_task_run(event: dict, column: str, task_id: str, task_def: dic
         "provider_error": provider.get("error") or None,
         "feedback": feedback or None,
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "decided_at": None,
-        "decided_by": None,
+        "decided_at": decided_at,
+        "decided_by": "ai" if review else None,
         **ads_context,
     }
     await db.task_runs.insert_one(dict(run))
+    if review:
+        await db.task_runs.update_many(
+            {"event_id": event["id"], "task_id": task_id, "status": "draft"},
+            {"$set": {"status": "superseded", "decided_at": decided_at}},
+        )
+        await _complete_event_task(event["id"], column, task_id)
     return run
 
 
@@ -4440,6 +4458,13 @@ async def _run_due_ai_tasks(limit: int = 12, notify: bool = True) -> dict:
                     {"event_id": event.get("id"), "task_id": task_id, "status": {"$in": ["draft", "approved", "done"]}},
                     {"_id": 0},
                 )
+                if existing and existing.get("ads_review_campaign_id"):
+                    await _complete_event_task(event["id"], column, task_id)
+                    continue
+                kind = TARGETING_TASK_KINDS.get(task_id)
+                if (existing and existing["status"] == "draft" and kind in ("update", "stop")
+                        and await _ads_task_campaign(meta_ads.Graph().dry, event["id"])):
+                    existing = None
                 if existing:
                     # Чернетка, яку ще не підтвердили, нагадує про себе щодня.
                     # Без цього запуск реклами тихо зависає: одне повідомлення
@@ -4449,10 +4474,16 @@ async def _run_due_ai_tasks(limit: int = 12, notify: bool = True) -> dict:
                         await _remind_task_run(existing, event, task_def)
                         reminded.append(existing["id"])
                     continue
-                run = await _create_task_run(event, column, task_id, task_def)
+                try:
+                    run = await _create_task_run(event, column, task_id, task_def)
+                except meta_ads.AdsError as exc:
+                    logging.warning("Ads task %s for %s: %s", task_id, event["id"], exc)
+                    continue
                 if not run:
                     continue
-                if executor == EXECUTOR_AI:
+                if run["status"] == "done":
+                    auto_done.append(run["id"])
+                elif executor == EXECUTOR_AI:
                     await db.task_runs.update_one(
                         {"id": run["id"]},
                         {"$set": {"status": "done", "decided_at": datetime.now(timezone.utc).isoformat(), "decided_by": "ai"}},
@@ -10588,9 +10619,23 @@ def _ads_approval_keyboard(request_id: str, label: str):
     return _ad_keyboard(request_id, (label, "do"), ("не треба", "drop"))
 
 
-async def _ads_executor():
-    return meta_ads.Executor(db, await get_settings(), send_telegram, _event_fill_state,
-                             approval=_ads_approval_keyboard)
+def _ads_fill_state(event: dict) -> dict:
+    state = _event_fill_state(event)
+    # Для автоматичної зупинки 79,5% не можна округлювати до 80%.
+    state["fill_percent"] = 100 * state["booked"] / state["spots"] if state["spots"] > 0 else 0
+    return state
+
+
+async def _ads_executor(*, review=False):
+    return meta_ads.Executor(db, await get_settings(), _ads_review_notify if review else send_telegram,
+                             _ads_fill_state, approval=_ads_approval_keyboard)
+
+
+async def _ads_review_notify(recipient, text, reply_markup=None):
+    # Запити на погодження підуть одним повідомленням разом зі звітом.
+    if reply_markup is None:
+        return await send_telegram(recipient, text)
+    return False
 
 
 async def _telegram_is_marketer(update) -> bool:
@@ -11126,6 +11171,14 @@ async def telegram_ads_callback(update, context):
     _, action, target = parts
     await query.answer()
     message = query.message
+    async def clear_approval():
+        markup = getattr(message, "reply_markup", None)
+        remaining = [
+            buttons for buttons in (markup.inline_keyboard if markup else ())
+            if not any(button.callback_data in (f"ad:do:{target}", f"ad:drop:{target}") for button in buttons)
+        ]
+        await query.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(remaining) if remaining else None)
+
     try:
         executor = await _ads_executor()
         if action in ("do", "drop"):
@@ -11136,16 +11189,16 @@ async def telegram_ads_callback(update, context):
             }, {"id": 1})
             if not row:
                 await message.reply_text("цей запит уже закрито")
-                await query.edit_message_reply_markup(reply_markup=None)
+                await clear_approval()
                 return
             if action == "drop":
                 removed = await executor.dismiss_operation(row["id"], target)
                 await message.reply_text("добре, лишаємо як є" if removed else "цей запит уже закрито")
-                await query.edit_message_reply_markup(reply_markup=None)
+                await clear_approval()
                 return
             await executor.operate(row["id"], {}, by="vo", trusted=True, approval_id=target)
             await message.reply_text("зроблено")
-            await query.edit_message_reply_markup(reply_markup=None)
+            await clear_approval()
             return
         if action == "extend":
             # UUID кампанії та UUID правки разом не вміщаються в callback_data.
@@ -11318,6 +11371,366 @@ def _ads_route_metrics(destination: str, insights: dict) -> str:
     count_text = count if count is not None else ("0" if insights else "—")
     cost_text = f"{float(cost):.2f} ₴" if cost is not None else "—"
     return f"{count_label} {count_text} · {cost_label} {cost_text}"
+
+
+class _AdsReviewOp(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    why: Annotated[str, Field(min_length=1, max_length=240)]
+
+
+class _AdsReviewPauseAd(_AdsReviewOp):
+    op: Literal["pause_ad"]
+    ad_id: str
+
+
+class _AdsReviewPauseGroup(_AdsReviewOp):
+    op: Literal["pause_adset"]
+    adset_id: str
+
+
+class _AdsReviewBudget(_AdsReviewOp):
+    op: Literal["set_daily_budget"]
+    daily_budget: Annotated[float, Field(gt=0, allow_inf_nan=False)]
+
+
+class _AdsReviewCreative(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    hook: str
+    primary_text: str
+    headline: str
+    cta: Optional[Literal["забронювати", "дізнатися більше"]] = None
+
+
+class _AdsReviewNewAd(_AdsReviewOp):
+    op: Literal["new_ad"]
+    adset_id: str
+    creative: _AdsReviewCreative
+
+
+class _AdsReviewOther(_AdsReviewOp):
+    op: Literal["stop_campaign", "nothing"]
+
+
+_ADS_REVIEW_OP = TypeAdapter(Annotated[
+    Union[_AdsReviewPauseAd, _AdsReviewPauseGroup, _AdsReviewBudget, _AdsReviewNewAd, _AdsReviewOther],
+    Field(discriminator="op"),
+])
+_ADS_REVIEW_MAX_OPS = 5
+# Використовуємо ту саму схему варіантів для промпту і для перевірки кожної правки.
+_ADS_REVIEW_JSON_SCHEMA = {
+    "type": "array", "minItems": 1, "maxItems": _ADS_REVIEW_MAX_OPS,
+    "items": _ADS_REVIEW_OP.json_schema(),
+}
+_ADS_REVIEW_JSON_SCHEMA["$defs"] = _ADS_REVIEW_JSON_SCHEMA["items"].pop("$defs")
+_ADS_REVIEW_LABELS = {
+    "pause_ad": "призупинити оголошення", "pause_adset": "призупинити групу",
+    "set_daily_budget": "змінити денний бюджет", "new_ad": "додати оголошення",
+    "stop_campaign": "зупинити кампанію", "nothing": "лишити як є",
+}
+
+
+async def _ads_review_stats(executor, row: dict, yesterday: date) -> dict:
+    cid, meta = row["id"], row["meta"]
+    day = yesterday.isoformat()
+    daily_range = {"time_range": {"since": day, "until": day}}
+    route = meta_ads.campaign_destination(row)
+    route_fields = ("actions,cost_per_action_type" if route == "direct"
+                    else "inline_link_clicks,cost_per_inline_link_click")
+    fields = "spend,impressions,clicks,cpc," + route_fields
+
+    async def insights(target, period):
+        try:
+            data = await executor.call(cid, "auto", "GET", target + "/insights", {"fields": fields, **period})
+            return next(iter(data["data"]), {})
+        except meta_ads.AdsError:
+            return {"error": "статистика тимчасово недоступна"}
+
+    async def target_stats(ids):
+        return {target: {
+            "total": await insights(target, {"date_preset": "maximum"}),
+            "yesterday": await insights(target, daily_range),
+        } for target in ids}
+
+    try:
+        total = (await executor.stats(row))["maximum"]
+    except meta_ads.AdsError:
+        total = {"error": "статистика тимчасово недоступна"}
+    return {
+        "campaign": {"total": total, "yesterday": await insights(meta["campaign_id"], daily_range)},
+        "adsets": await target_stats(meta["adset_ids"]),
+        "ads": await target_stats(meta["ad_ids"]),
+    }
+
+
+async def _ads_review_proposal(executor, row, event, state, stats, yesterday_fill, task_kind):
+    settings = executor.settings
+    fill_change = None if yesterday_fill is None else state["fill_percent"] - yesterday_fill
+    context = {
+        "trigger": task_kind or "morning",
+        "event": {key: str(event.get(key) or "")[:1200] for key in ("title", "date", "description")},
+        "creatives": [
+            {key: str(item.get(key) or "")[:350] for key in ("hook", "primary_text", "headline")}
+            for item in (row["plan"].get("creatives") or [])[:4] if isinstance(item, dict)
+        ],
+        "destination": meta_ads.campaign_destination(row),
+        "daily_budget_uah": row["daily_budget"],
+        "ends_at": row["ends_at"],
+        "fill": {key: state[key] for key in ("spots", "booked", "days_left", "fill_percent")},
+        "fill_change_pp": fill_change,
+        "paused_targets": row.get("paused_targets", []),
+        "can_reuse_image": bool(row["meta"].get("image_hash")) and "creative_media" not in row["plan"],
+        "limits": {
+            "daily_uah": settings.targeting_daily_budget_max,
+            "event_uah": min(settings.targeting_event_cap,
+                             state["revenue_left"] / (settings.targeting_revenue_divisor or 5)),
+            "monthly_uah": settings.targeting_monthly_cap,
+            "end": "до 21:00 за Києвом напередодні події",
+            "city": settings.targeting_city,
+            "radius_km_max": 30,
+        },
+        "statistics": stats,
+    }
+    prompt = (
+        "Оціни одну кампанію в Meta. Відповідай лише JSON-масивом за схемою. "
+        "Кожна правка має одне коротке речення why українською. Обирай лише ID зі статистики. "
+        "Для Direct оцінюй розпочаті розмови і їхню ціну, для link — кліки за посиланням і їхню ціну. "
+        "Порожня статистика не дає підстав змінювати рекламу. Не пропонуй повторно призупинити "
+        "paused_targets. За раз пропонуй лише одну зміну бюджету, у гривнях за добу. "
+        "new_ad можливе лише за can_reuse_image=true, на тому ж зображенні. "
+        "Спирайся на факти про подію і чинні оголошення, не вигадуй деталей. "
+        "Самостійно застосовуються паузи та зниження бюджету. Збільшення й нове оголошення "
+        "потребують погодження. Зупинка без погодження — коли подія завтра або зайнято від 80% місць. "
+        "Якщо нема підстав для дії, поверни одну операцію nothing. Схема: "
+        + json.dumps(_ADS_REVIEW_JSON_SCHEMA, ensure_ascii=False)
+    )
+    raw = await _llm_text(prompt, json.dumps(context, ensure_ascii=False), claude_only=True)
+    if not raw:
+        return [], ["claude не повернув рекомендацію"]
+    try:
+        operations = json.loads(raw)
+    except (ValueError, RecursionError):
+        operations = None
+    if not isinstance(operations, list) or not 1 <= len(operations) <= _ADS_REVIEW_MAX_OPS:
+        return [], ["відхилено відповідь claude: потрібен список від 1 до 5 правок"]
+
+    accepted, rejected = [], []
+    for index, item in enumerate(operations, 1):
+        try:
+            operation = _ADS_REVIEW_OP.validate_python(item).model_dump(exclude_none=True)
+            if operation["op"] == "new_ad" and not context["can_reuse_image"]:
+                raise meta_ads.AdsError("немає зображення для повторного використання")
+            if operation["op"] == "set_daily_budget":
+                meta_ads.money(operation["daily_budget"])
+                if any(op["op"] == "set_daily_budget" for op in accepted):
+                    raise meta_ads.AdsError("друга зміна бюджету в одному звіті")
+        except (ValidationError, meta_ads.AdsError) as exc:
+            reason = "операція поза схемою" if isinstance(exc, ValidationError) else str(exc)
+            rejected.append(f"правку {index} відхилено: {reason}")
+        else:
+            accepted.append(operation)
+    return accepted, rejected
+
+
+def _ads_review_summary(event, state, row, stats, yesterday_fill):
+    lines = [f"реклама для «{_html_escape(event.get('title') or event['id'])}»"]
+    for label, period in (("вчора", "yesterday"), ("загалом", "total")):
+        insights = stats["campaign"][period]
+        if "error" in insights:
+            lines.append(f"{label}: статистика тимчасово недоступна")
+            continue
+        spent = float(insights.get("spend", 0))
+        metrics = _ads_route_metrics(meta_ads.campaign_destination(row), insights)
+        lines.append(f"{label}: витрачено {spent:g} ₴ · {metrics}")
+    fill = state["fill_percent"]
+    change = ("немає даних за вчора" if yesterday_fill is None
+              else f"{fill - yesterday_fill:+g} в. п. від учора")
+    lines.append(f"заповненість {fill:g}% · {change}")
+    return "\n".join(lines)
+
+
+async def _ads_review_budget(executor, cid, operation, *, retry=False):
+    # Читаємо поточну суму й змінюємо її під одним блокуванням виконавця.
+    async with executor.writing():
+        row = await executor.get(cid)
+        daily = meta_ads.money(operation["daily_budget"])
+        current = meta_ads.money(row["daily_budget"])
+        if retry and not (row.get("budget_pending") == operation["daily_budget"] and daily < current):
+            return None
+        try:
+            if daily == current and row.get("budget_pending") is None:
+                result = {"status": row["status"], "op": "nothing"}
+            else:
+                if daily < current:
+                    await executor.limits(row, await executor.event(row["event_id"]), daily, "auto")
+                result = await executor.change(row, operation, "auto", trusted=retry)
+        except meta_ads.AdsError as exc:
+            await executor.record(cid, "auto", operation["op"], operation, error=str(exc))
+            raise
+        await executor.record(cid, "auto", operation["op"], operation, result)
+        return result
+
+
+async def _ads_apply_review_budget(executor, cid, operation, prior_error):
+    if not prior_error:
+        try:
+            return await _ads_review_budget(executor, cid, operation)
+        except meta_ads.AdsError as exc:
+            prior_error = exc
+    # Повторюємо лише ту саму вже зарезервовану нижчу суму, без шансу підвищити бюджет.
+    result = await _ads_review_budget(executor, cid, operation, retry=True)
+    if result is None:
+        raise prior_error
+    return result
+
+
+async def _ads_apply_review(executor, cid, review, row):
+    lines, approvals = [], []
+    for index, operation in enumerate(review["operations"]):
+        key = f"{review['day']}:{index}"
+        op = operation["op"]
+        details = _ADS_REVIEW_LABELS[op]
+        if op == "set_daily_budget":
+            details += f" до {operation['daily_budget']:g} ₴"
+        elif op in ("pause_ad", "pause_adset", "new_ad"):
+            target = operation["ad_id"] if op == "pause_ad" else operation["adset_id"]
+            details += f" ({target})"
+        by = "claude" if op in ("new_ad", "nothing") else "auto"
+        # Після збою використовуємо журнал або збережений запит на погодження.
+        # Зокрема, повтор звіту не створить другий запит на нове оголошення.
+        entry = next((item for item in reversed(row["ops"]) if item["args"].get("review_id") == key), None)
+        pending = next((item for item in row.get("pending_ops", [])
+                        if item["operation"].get("review_id") == key), None)
+        try:
+            prior_error = meta_ads.AdsError(entry["error"]) if entry and entry["error"] else None
+            operation = {**operation, "review_id": key}
+            if pending:
+                result = {"status": "pending", "request_id": pending["id"]}
+            elif entry and not prior_error:
+                result = entry["result"]
+            elif op == "set_daily_budget":
+                result = await _ads_apply_review_budget(executor, cid, operation, prior_error)
+            elif prior_error:
+                raise prior_error
+            else:
+                result = await executor.operate(cid, operation, by=by)
+            if result["status"] == "pending":
+                approvals.append({"id": result["request_id"], "label": details})
+            outcome = ("чекає погодження" if result["status"] == "pending"
+                       else "без змін" if result.get("op") == "nothing" or op == "nothing" else "застосовано")
+        except meta_ads.AdsError as exc:
+            if exc.status == 409 and str(exc) == "Інша зміна кампанії ще не завершена":
+                raise
+            outcome = f"відхилено: {exc}"
+            if op == "set_daily_budget" and (await executor.get(cid)).get("budget_pending") == operation["daily_budget"]:
+                outcome = (f"зміну бюджету не завершено: {exc}. "
+                           f"повтори ту саму суму {operation['daily_budget']:g} ₴ через API кампанії")
+        lines.append(_html_escape(f"{details} · {operation['why']} · {outcome}"))
+    lines.extend(_html_escape(reason) for reason in review["rejected"])
+    return {"message": review["summary"] + "\n\n" + "\n".join(lines), "approvals": approvals}
+
+
+async def _ads_review_campaign(executor, cid: str, today: date, *, task_kind="", send_report=True):
+    day = today.isoformat()
+    yesterday = today - timedelta(days=1)
+    name = f"ads_review:{cid}"
+    owner = await _acquire_job_lock(name, 120)
+    if not owner:
+        return None
+    heartbeat = asyncio.create_task(_heartbeat_job_lock(name, owner, 120, 30))
+    try:
+        row = await executor.get(cid)
+        review = row.get("daily_review") or {}
+        if review.get("day") != day:
+            if row["status"] != "active":
+                return {"message": "кампанія зараз не активна"}
+            event = await executor.event(row["event_id"])
+            state = _ads_fill_state(event)
+            yesterday_fill = review.get("fill") if review.get("day") == yesterday.isoformat() else None
+            stats = await _ads_review_stats(executor, row, yesterday)
+            proposed, rejected = await _ads_review_proposal(
+                executor, row, event, state, stats, yesterday_fill, task_kind,
+            )
+            review = {
+                "day": day, "fill": state["fill_percent"], "operations": proposed, "rejected": rejected,
+                "summary": _ads_review_summary(event, state, row, stats, yesterday_fill),
+            }
+            await db.ad_campaigns.update_one({"id": cid}, {"$set": {"daily_review": review}})
+        if not review.get("message"):
+            review.update(await _ads_apply_review(executor, cid, review, row))
+            await db.ad_campaigns.update_one({"id": cid}, {"$set": {"daily_review": review}})
+        if send_report and not review.get("reported"):
+            if executor.graph.dry:
+                logging.info("Ads dry-run report %s: %s", cid, review["message"])
+                delivered = True
+            else:
+                current = await executor.get(cid)
+                pending_ids = {item["id"] for item in current.get("pending_ops", [])}
+                buttons = [
+                    _ad_keyboard(approval["id"], (approval["label"], "do"), ("ні", "drop")).inline_keyboard[0]
+                    for approval in review["approvals"]
+                    if current["status"] == "active" and approval["id"] in pending_ids
+                ]
+                markup = InlineKeyboardMarkup(buttons) if buttons else None
+                delivered = await send_telegram("marketer", review["message"], reply_markup=markup)
+            if delivered:
+                await db.ad_campaigns.update_one({"id": cid}, {"$set": {"daily_review.reported": True}})
+        return review
+    finally:
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
+        await _release_job_lock(name, owner)
+
+
+async def _ads_daily_reviews(now: datetime):
+    now = now.astimezone(meta_ads.KYIV)
+    if now.hour < 10:
+        return
+    executor = await _ads_executor(review=True)
+    if not telegram_app and not executor.graph.dry:
+        return
+    today = now.date()
+    day = today.isoformat()
+    query = {"dry_run": executor.graph.dry, "$or": [
+        {"status": "active", "daily_review.day": {"$ne": day}},
+        {"daily_review.day": day, "daily_review.reported": {"$ne": True}},
+    ]}
+    async for row in db.ad_campaigns.find(query, {"id": 1}):
+        try:
+            await _ads_review_campaign(executor, row["id"], today)
+        except Exception:
+            logging.exception("Ads review failed for %s", row["id"])
+
+
+async def ads_daily_review_loop():
+    while True:
+        try:
+            await _ads_daily_reviews(meta_ads.now())
+        except Exception:
+            logging.exception("Ads daily review loop failed")
+        await asyncio.sleep(60)
+
+
+async def _ads_task_campaign(dry_run: bool, event_id: str):
+    base = {"event_id": event_id, "dry_run": dry_run}
+    row = await db.ad_campaigns.find_one({**base, "status": "active"}, {"id": 1}, sort=[("created_at", -1)])
+    if not row:
+        row = await db.ad_campaigns.find_one({**base, "status": {"$in": ["paused", "stopped"]}},
+                                             {"id": 1}, sort=[("created_at", -1)])
+    return row
+
+
+async def _ads_review_for_task(event_id: str, kind: str):
+    executor = await _ads_executor(review=True)
+    row = await _ads_task_campaign(executor.graph.dry, event_id)
+    if not row:
+        return None
+    now = executor.clock().astimezone(meta_ads.KYIV)
+    review = await _ads_review_campaign(executor, row["id"], now.date(), task_kind=kind, send_report=now.hour >= 10)
+    if review is None:
+        raise meta_ads.AdsError("Перевірка реклами ще триває", 409)
+    return {"campaign_id": row["id"], "output": html.unescape(review["message"])}
 
 
 async def ads_autostop_loop():
