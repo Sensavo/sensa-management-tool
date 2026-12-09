@@ -14,7 +14,9 @@ import asyncio
 import base64
 import hashlib
 import hmac
+from http.client import HTTPException as HTTPClientError, HTTPSConnection
 from pathlib import Path
+import ssl
 from pydantic import BaseModel, Field, ConfigDict, StringConstraints, ValidationError
 from typing import Annotated, List, Optional, Dict, Literal
 import uuid
@@ -26,6 +28,7 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from contextlib import asynccontextmanager
 from zoneinfo import ZoneInfo
+from urllib.parse import quote
 import html
 
 if __package__:
@@ -263,8 +266,209 @@ async def altegio_auto_sync():
             logging.error(f"Altegio auto-sync error: {e}")
 
 
+ACCESS_CHECK_ID = "external_access"
+ACCESS_CHECK_INTERVAL = timedelta(days=1)
+ACCESS_ALERT_INTERVAL = timedelta(days=7)
+ACCESS_ALERT_RETRY_SECONDS = 15 * 60
+ACCESS_LABELS = {
+    "altegio": ("синхронізація з Altegio", "Перевір доступ до записів і за потреби онови ключі Altegio."),
+    "altegio_push": ("окремий доступ для запису в Altegio", "Перевір права цього облікового запису в Altegio й онови його ключ."),
+    "meta": ("рекламний кабінет Meta", "Відкрий Ads Manager і перевір доступ та стан рекламного кабінету."),
+    "telegram": ("основний бот «Порядку» в Telegram", "Відкрий BotFather та онови ключ основного бота в «Порядку»."),
+    "anthropic": ("доступ до Claude", "Перевір ключ і доступ до моделі в кабінеті Anthropic."),
+    "openai": ("доступ до OpenAI", "Перевір ключ і доступ до моделі в кабінеті OpenAI."),
+    "llm": ("доступ до мовної моделі", "Додай ключ сервісу, через який «Порядок» використовує мовну модель."),
+}
+
+
+def _access_result(http_status=None, *, ok=False, reason=None):
+    if not ok and reason is None:
+        reason = "access_denied" if http_status in (401, 403) else "unavailable"
+    return {"status": "ok" if ok else "error", "reason": reason, "http_status": http_status}
+
+
+async def _check_http_access(client, url, validate, **kwargs):
+    try:
+        response = await client.get(url, **kwargs)
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return _access_result()
+    if not response.is_success:
+        return _access_result(response.status_code)
+    try:
+        data = response.json()
+    except ValueError:
+        return _access_result(response.status_code)
+    return _access_result(response.status_code, ok=isinstance(data, dict) and validate(data))
+
+
+def _telegram_access_request(token, method, payload=None):
+    # Telegram includes the bot token in the URL. Use a connection that does not log requests.
+    if not token:
+        return _access_result(reason="missing_config")
+    if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
+        return _access_result(reason="access_denied")
+    connection = HTTPSConnection(
+        "api.telegram.org", timeout=10, context=ssl.create_default_context(cafile=certifi.where()),
+    )
+    try:
+        if payload is None:
+            connection.request("GET", f"/bot{token}/{method}")
+        else:
+            connection.request(
+                "POST", f"/bot{token}/{method}", body=json.dumps(payload),
+                headers={"Content-Type": "application/json"},
+            )
+        response = connection.getresponse()
+        if response.status != 200:
+            return _access_result(response.status)
+        data = json.loads(response.read())
+        return _access_result(200, ok=isinstance(data, dict) and data.get("ok") is True)
+    except (OSError, HTTPClientError, ValueError):
+        return _access_result()
+    finally:
+        connection.close()
+
+
+async def _check_altegio_access(client, user_token):
+    if not ALTEGIO_PARTNER_TOKEN or not user_token:
+        return _access_result(reason="missing_config")
+    return await _check_http_access(
+        client, f"{ALTEGIO_BASE_URL}/records/{ALTEGIO_COMPANY_ID}",
+        lambda data: data.get("success") is not False and isinstance(data.get("data"), list),
+        headers=altegio_client.get_v2_headers(user_token), params={"count": 1, "page": 1},
+    )
+
+
+async def _check_meta_access(client):
+    try:
+        graph = meta_ads.Graph()
+    except meta_ads.AdsError:
+        return _access_result(reason="missing_config")
+    return await graph.check_access(client)
+
+
+async def _collect_access_checks():
+    async with httpx.AsyncClient(timeout=10) as client:
+        checks = {
+            "altegio": _check_altegio_access(client, ALTEGIO_USER_TOKEN),
+            "meta": _check_meta_access(client),
+            "telegram": asyncio.to_thread(_telegram_access_request, TELEGRAM_BOT_TOKEN, "getMe"),
+        }
+        if ALTEGIO_PUSH_USER_TOKEN and ALTEGIO_PUSH_USER_TOKEN != ALTEGIO_USER_TOKEN:
+            checks["altegio_push"] = _check_altegio_access(client, ALTEGIO_PUSH_USER_TOKEN)
+
+        anthropic_key = os.getenv("ANTHROPIC_API_KEY")
+        openai_key = os.getenv("EMERGENT_LLM_KEY") or os.getenv("OPENAI_API_KEY")
+        if anthropic_key:
+            model_id = quote(os.getenv("ANTHROPIC_MODEL", "claude-opus-5-5"), safe="")
+            checks["anthropic"] = _check_http_access(
+                client, f"https://api.anthropic.com/v1/models/{model_id}",
+                lambda data: bool(data.get("id")),
+                headers={"x-api-key": anthropic_key, "anthropic-version": "2023-06-01"},
+            )
+        if openai_key:
+            base = (os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
+            checks["openai"] = _check_http_access(
+                client, f"{base}/models/gpt-4o", lambda data: bool(data.get("id")),
+                headers={"Authorization": f"Bearer {openai_key}"},
+            )
+        results = dict(zip(checks, await asyncio.gather(*checks.values())))
+    if not anthropic_key and not openai_key:
+        results["llm"] = _access_result(reason="missing_config")
+    return results
+
+
+def _access_alert_line(name, check):
+    label, action = ACCESS_LABELS[name]
+    seen = datetime.fromisoformat(check["failed_since"]).astimezone(ZoneInfo("Europe/Kyiv"))
+    if name == "meta" and check["reason"] == "billing":
+        label = "Meta обмежила рекламний кабінет через проблему з оплатою"
+        action = "Перевір рахунок у розділі оплат Ads Manager і погаси заборгованість, якщо вона є."
+    elif check["reason"] == "unavailable" and (check["http_status"] is None or check["http_status"] >= 500):
+        action = "Перевір, чи сервіс зараз працює, і повтори дію в ньому."
+    return f"{label} · збій помітно з {seen:%d.%m.%Y о %H:%M} (Київ). {action}"
+
+
+async def _send_access_alert(text, primary_ok):
+    setting = await _telegram_send_setting("marketer")
+    if not setting or not setting.get("telegram_chat_id"):
+        return False
+    payload = {"chat_id": setting["telegram_chat_id"], "text": text}
+    if primary_ok:
+        result = await asyncio.to_thread(_telegram_access_request, TELEGRAM_BOT_TOKEN, "sendMessage", payload)
+        if result["status"] == "ok":
+            return True
+    fallback = os.getenv("TELEGRAM_ACCESS_ALERT_BOT_TOKEN")
+    if fallback and fallback != TELEGRAM_BOT_TOKEN:
+        result = await asyncio.to_thread(_telegram_access_request, fallback, "sendMessage", payload)
+        return result["status"] == "ok"
+    return False
+
+
+async def _read_access_health():
+    return await db.access_health.find_one({"_id": ACCESS_CHECK_ID}, {"_id": 0}) or {}
+
+
+async def _run_access_check():
+    snapshot = await _read_access_health()
+    now = datetime.now(timezone.utc)
+    last_check = datetime.fromisoformat(snapshot["checked_at"]) if snapshot else None
+    if last_check is None or now - last_check >= ACCESS_CHECK_INTERVAL:
+        checks = await _collect_access_checks()
+        for name, check in checks.items():
+            if check["status"] == "ok":
+                continue
+            old = snapshot.get("checks", {}).get(name, {})
+            same_failure = old.get("status") == "error" and old.get("reason") == check["reason"]
+            check["failed_since"] = old["failed_since"] if same_failure else now.isoformat()
+            check["alerted_at"] = old.get("alerted_at") if same_failure else None
+        snapshot = {
+            "status": "error" if any(check["status"] == "error" for check in checks.values()) else "ok",
+            "checked_at": now.isoformat(),
+            "checks": checks,
+        }
+        # Keep the health result even when Telegram cannot deliver the alert.
+        await db.access_health.update_one({"_id": ACCESS_CHECK_ID}, {"$set": snapshot}, upsert=True)
+        last_check = now
+
+    checks = snapshot["checks"]
+    delay = (last_check + ACCESS_CHECK_INTERVAL - now).total_seconds()
+    alerts = [
+        name for name, check in checks.items()
+        if check["status"] == "error" and (
+            not check["alerted_at"]
+            or last_check - datetime.fromisoformat(check["alerted_at"]) >= ACCESS_ALERT_INTERVAL
+        )
+    ]
+    if not alerts:
+        return delay
+    lines = [_access_alert_line(name, checks[name]) for name in alerts]
+    text = "Во, «Порядок» виявив проблеми з доступом.\n\n" + "\n\n".join(lines)
+    if not await _send_access_alert(text, primary_ok=checks["telegram"]["status"] == "ok"):
+        return min(delay, ACCESS_ALERT_RETRY_SECONDS)
+    await db.access_health.update_one(
+        {"_id": ACCESS_CHECK_ID},
+        {"$set": {f"checks.{name}.alerted_at": now.isoformat() for name in alerts}},
+    )
+    return delay
+
+
+async def access_health_loop():
+    while True:
+        try:
+            delay = await _run_with_job_lock(ACCESS_CHECK_ID, 5 * 60, _run_access_check)
+        except PyMongoError:
+            logging.warning("Не вдалося зберегти стан зовнішніх доступів")
+            delay = None
+        await asyncio.sleep(delay if delay is not None else 60)
+
+
 def _telegram_enabled() -> bool:
     return bool(TELEGRAM_BOT_TOKEN and Application and CommandHandler and MessageHandler and filters)
+
+
+def _redact_telegram_error(error: Exception) -> str:
+    return str(error).replace(TELEGRAM_BOT_TOKEN, "[приховано]") if TELEGRAM_BOT_TOKEN else str(error)
 
 
 async def start_telegram_bot():
@@ -328,8 +532,8 @@ async def start_telegram_bot():
         logging.info("Telegram bot polling started")
     except Exception as e:
         telegram_bot_status = "startup_failed"
-        telegram_bot_last_error = str(e)[:1000]
-        logging.error(f"Telegram bot startup failed; continuing without polling: {e}")
+        telegram_bot_last_error = _redact_telegram_error(e)[:1000]
+        logging.error("Telegram bot startup failed; continuing without polling: %s", telegram_bot_last_error)
         await stop_telegram_bot(preserve_status=True)
     except asyncio.CancelledError:
         await stop_telegram_bot()
@@ -347,7 +551,7 @@ async def stop_telegram_bot(preserve_status: bool = False):
             await telegram_app.shutdown()
             logging.info("Telegram bot stopped")
     except Exception as e:
-        logging.error(f"Telegram bot shutdown error: {e}")
+        logging.error("Telegram bot shutdown error: %s", _redact_telegram_error(e))
     finally:
         telegram_app = None
         if telegram_bot_lock_heartbeat_task:
@@ -386,6 +590,7 @@ async def lifespan(app: FastAPI):
         logging.error(f"Failed to clear prepaid_off warnings: {e}")
     # Startup: Start background sync task
     altegio_sync_task = asyncio.create_task(altegio_auto_sync())
+    access_health_task = asyncio.create_task(access_health_loop())
     logging.info("Altegio auto-sync started (every 60 minutes)")
     
     # Run initial sync after 5 seconds
@@ -514,7 +719,8 @@ async def lifespan(app: FastAPI):
     
     recurring_task.cancel()
     ads_task.cancel()
-    await asyncio.gather(recurring_task, ads_task, return_exceptions=True)
+    access_health_task.cancel()
+    await asyncio.gather(recurring_task, ads_task, access_health_task, return_exceptions=True)
 
     # Shutdown: Cancel background task
     if altegio_sync_task:
@@ -549,6 +755,11 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 api_router = APIRouter(prefix="/api")
+
+
+@api_router.get("/health/access")
+async def get_access_health():
+    return await _read_access_health() or {"status": "pending", "checked_at": None, "checks": {}}
 
 
 def _access_token_signature(payload: str) -> str:
@@ -1640,7 +1851,7 @@ async def _send_telegram_message(user_id: str, text: str, reply_markup=None):
             kwargs["reply_markup"] = reply_markup
         return await telegram_app.bot.send_message(**kwargs)
     except Exception as e:
-        logging.error(f"Telegram send error for {user_id}: {e}")
+        logging.error("Telegram send error for %s: %s", user_id, _redact_telegram_error(e))
         return None
 
 
@@ -2242,7 +2453,7 @@ async def _telegram_set_bot_commands():
             BotCommand("help", "решта команд"),
         ])
     except Exception as e:
-        logging.error(f"Telegram bot command menu setup failed: {e}")
+        logging.error("Telegram bot command menu setup failed: %s", _redact_telegram_error(e))
 
 
 async def telegram_start_command(update, context):
@@ -11217,6 +11428,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+class _TelegramHTTPLogFilter(logging.Filter):
+    def filter(self, record):
+        if "api.telegram.org/bot" in record.getMessage():
+            record.msg = _redact_telegram_error(record.getMessage())
+            record.args = ()
+        return True
+
+
+logging.getLogger("httpx").addFilter(_TelegramHTTPLogFilter())
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'

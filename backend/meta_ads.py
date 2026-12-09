@@ -457,6 +457,54 @@ class Graph:
             raise AdsError("Некоректна версія Meta API")
         self.base = f"https://graph.facebook.com/{version}/"
 
+    async def check_access(self, client: httpx.AsyncClient) -> dict:
+        """Read the real account even when ad mutations are in dry-run mode."""
+        if not self.token or not re.fullmatch(r"(?:act_)?[0-9]+", self.account):
+            return {"status": "error", "reason": "missing_config", "http_status": None}
+        account = "act_" + self.account.removeprefix("act_")
+        try:
+            response = await client.get(
+                self.base + account,
+                params={"fields": "account_status,disable_reason"},
+                headers={"Authorization": "Bearer " + self.token},
+            )
+        except (httpx.HTTPError, ValueError):
+            return {"status": "error", "reason": "unavailable", "http_status": None}
+
+        result = {"status": "error", "reason": "unavailable", "http_status": response.status_code}
+        try:
+            data = response.json()
+        except ValueError:
+            data = {}
+        if response.status_code in (401, 403):
+            result["reason"] = "access_denied"
+        if not isinstance(data, dict):
+            return result
+        error = data.get("error")
+        if isinstance(error, dict):
+            code = error.get("code")
+            if type(code) is int:
+                result["provider_code"] = code
+                if code in (10, 190, 200):
+                    result["reason"] = "access_denied"
+            return result
+        if not response.is_success or "error" in data:
+            return result
+        status, reason = data.get("account_status"), data.get("disable_reason")
+        if type(status) is int:
+            result["account_status"] = status
+        if type(reason) is int:
+            result["disable_reason"] = reason
+        if status == 3 or reason == 3:  # UNSETTLED or RISK_PAYMENT
+            result["reason"] = "billing"
+        elif type(status) is int and status != 1:
+            result["reason"] = "account_restricted"
+        elif status == 1 and type(reason) is int and reason == 0:
+            result.update(status="ok", reason=None)
+        elif type(reason) is int and reason != 0:
+            result["reason"] = "account_restricted"
+        return result
+
     async def request(self, method, path, args):
         if self.dry:
             return self.simulate(method, path, args)
