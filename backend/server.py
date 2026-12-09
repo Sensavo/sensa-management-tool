@@ -10870,16 +10870,23 @@ async def telegram_ads_command(update, context):
             report = await executor.card_stats(row)
             if report["adset_stats"]:
                 parts.append(f"Групи за {date.fromisoformat(report['adset_stats_date']):%d.%m.%Y}")
+            def numbers(entry):
+                cost = entry["cost_per_conversation"]
+                cost_text = f"{cost:.2f} ₴".replace(".", ",") if cost is not None else "—"
+                spend = f"{entry['spend']:.2f} ₴".replace(".", ",")
+                return (f"Витрати {spend} · покази {entry['impressions']} · "
+                        f"охоплення {entry['reach']} · кліки {entry['clicks']}\n"
+                        f"Розпочаті розмови {entry['conversations']} · ціна розмови {cost_text}")
+
             for group in report["adset_stats"]:
                 if group.get("error"):
                     parts.append(f"{group['name']}\n{group['error']}")
                     continue
-                cost = group["cost_per_conversation"]
-                cost_text = f"{cost:.2f} ₴".replace(".", ",") if cost is not None else "—"
-                spend = f"{group['spend']:.2f} ₴".replace(".", ",")
-                parts.append(f"{group['name']}\nВитрати {spend} · покази {group['impressions']} · "
-                             f"охоплення {group['reach']} · кліки {group['clicks']}\n"
-                             f"Розпочаті розмови {group['conversations']} · ціна розмови {cost_text}")
+                parts.append(f"{group['name']}\n{numbers(group)}")
+                # Два оголошення в групі порівнюються лише окремо по кожному.
+                for ad in group.get("ads") or []:
+                    body = ad["error"] if ad.get("error") else numbers(ad)
+                    parts.append(f"оголошення «{ad['name']}»\n{body}")
         except meta_ads.AdsError:
             parts.append("Статистика груп тимчасово недоступна.")
         card = "\n\n".join(parts)
@@ -11179,6 +11186,10 @@ async def ads_operation(campaign_id: str, payload: dict):
                 message += "\n" + why
             await send_telegram("marketer", message, _ad_keyboard(result["request_id"], ("продовжити", "extend")))
         return result
+    if payload.get("approve") is True and payload.get("op") == "new_ad":
+        # Друге оголошення Во погоджує або кнопкою в телеграмі, або прямо тут.
+        operation = {key: value for key, value in payload.items() if key != "approve"}
+        return await executor.operate(campaign_id, operation, by="vo", trusted=True)
     if payload.get("approve") is True and payload.get("op") == "activate":
         row = await executor.get(campaign_id)
         state = _event_fill_state(await executor.event(row["event_id"]))

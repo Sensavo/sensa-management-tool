@@ -375,6 +375,16 @@ def reel_from_url(value):
     }
 
 
+def reel_shortcode(permalink):
+    return str(permalink or "").rstrip("/").rsplit("/", 1)[-1]
+
+
+def reel_ad_name(base, permalink):
+    """Два оголошення з різних Reels мусять різнитися назвою в кабінеті."""
+    suffix = " · " + reel_shortcode(permalink)
+    return ad_name(ad_name(base)[:max(AD_NAME_LIMIT - len(suffix), 1)].rstrip() + suffix)
+
+
 def reels_creative(plan, graph, url, profile=""):
     media = plan["creative_media"]
     if (not isinstance(media, dict) or not instagram_permalink(media.get("permalink"))
@@ -783,7 +793,8 @@ class Executor:
         names = [(audiences[i].get("name") if i < len(audiences) else None) or aid
                  for i, aid in enumerate(ids)]
         key = {"_id": row["id"], "campaign": meta["campaign_id"], "dry_run": self.graph.dry,
-               "ids": ids, "names": names, "today": today.isoformat(), "day": day}
+               "ids": ids, "names": names, "today": today.isoformat(), "day": day,
+               "ads": [item.get("id") for item in meta.get("ads") or []]}
         cache = self.db.ad_card_stats
         cached = await cache.find_one({**key, "expires_at": {"$gt": stamp}}, {"result": 1})
         if cached:
@@ -792,18 +803,34 @@ class Executor:
         stats = await self.stats(row)
         groups = []
         ttl = STATS_TTL
-        for aid, name in zip(ids, names):
+
+        async def insights(target, missing):
+            nonlocal ttl
             try:
-                response = await self.call(row["id"], "auto", "GET", aid + "/insights", {
+                response = await self.call(row["id"], "auto", "GET", target + "/insights", {
                     "fields": "spend,impressions,reach,clicks,actions,cost_per_action_type",
                     "time_range": {"since": day, "until": day},
                 })
-                metrics = adset_metrics(next(iter(response["data"]), {}))
+                return adset_metrics(next(iter(response["data"]), {}))
             except AdsError:
                 metrics = dict.fromkeys(("spend", "impressions", "reach", "clicks", "conversations", "cost_per_conversation"))
-                metrics["error"] = "Статистика групи тимчасово недоступна."
+                metrics["error"] = missing
                 ttl = timedelta(seconds=30)
-            groups.append({"adset_id": aid, "name": name, **metrics})
+                return metrics
+
+        for aid, name in zip(ids, names):
+            group = {"adset_id": aid, "name": name,
+                     **await insights(aid, "Статистика групи тимчасово недоступна.")}
+            # Два оголошення в одній групі порівнюються лише окремо по кожному.
+            inside = [item for item in (meta.get("ads") or []) if item.get("adset_id") == aid]
+            if len(inside) > 1:
+                group["ads"] = [
+                    {"ad_id": item["id"], "name": item.get("name") or item["id"],
+                     "permalink": item.get("permalink") or "",
+                     **await insights(item["id"], "Статистика оголошення тимчасово недоступна.")}
+                    for item in inside
+                ]
+            groups.append(group)
         result = {"stats": stats, "adset_stats_date": day, "adset_stats": groups}
         await cache.replace_one({"_id": row["id"]}, {**key, "expires_at": stamp + ttl, "result": result},
                                 upsert=True)
@@ -871,7 +898,7 @@ class Executor:
             cid = uuid.uuid4().hex
             row = {"id": cid, "event_id": event["id"], "run_id": run_id, "kind": "start", "status": "failed",
                    "dry_run": self.graph.dry, "daily_budget": 0, "ends_at": None, "spent_total": 0,
-                   "spent_by_month": {}, "meta": {"campaign_id": None, "adset_ids": [], "ad_ids": [],
+                   "spent_by_month": {}, "meta": {"campaign_id": None, "adset_ids": [], "ad_ids": [], "ads": [],
                                                   "image_hash": None},
                    "plan": plan, "destination": destination, "ops": [], "pending_ops": [], "unmatched_interests": [],
                    "unmatched_custom_audiences": [],
@@ -1075,9 +1102,10 @@ class Executor:
                 ) from exc
             await self.rows.update_one({"id": cid}, {"$push": {"meta.adset_ids": adset}})
             if uses_reels:
+                ad_title = ad_name(viewer_hook(plan.get("hook"), plan.get("operator_note")) or title)
                 try:
                     result = await call("POST", graph.account + "/ads", {
-                        "name": ad_name(viewer_hook(plan.get("hook"), plan.get("operator_note")) or title), "adset_id": adset, "status": "PAUSED",
+                        "name": ad_title, "adset_id": adset, "status": "PAUSED",
                         "creative": reel,
                     })
                 except GraphRejected as exc:
@@ -1094,7 +1122,12 @@ class Executor:
                     raise ReelsRejected(
                         f"Meta відхилила публікацію. {exc.reason or str(exc)}", exc.status,
                     ) from exc
-                await self.rows.update_one({"id": cid}, {"$push": {"meta.ad_ids": result["id"]}})
+                await self.rows.update_one({"id": cid}, {"$push": {
+                    "meta.ad_ids": result["id"],
+                    "meta.ads": {"id": result["id"], "adset_id": adset, "name": ad_title,
+                                 "media_id": plan["creative_media"].get("media_id"),
+                                 "permalink": plan["creative_media"].get("permalink")},
+                }})
             else:
                 for creative in creatives:
                     await self.add_ad(row, adset, creative, url, image, "vo", "PAUSED")
@@ -1102,10 +1135,83 @@ class Executor:
     async def add_ad(self, row, group, creative, url, image, by, status):
         data = creative_data(creative, url, image)
         story = {"page_id": self.graph.page, "instagram_user_id": self.graph.instagram, "link_data": data}
+        name = ad_name(creative["headline"])
         result = await self.call(row["id"], by, "POST", self.graph.account + "/ads",
-                                 {"name": ad_name(creative["headline"]), "adset_id": group, "status": status,
+                                 {"name": name, "adset_id": group, "status": status,
                                   "creative": {"object_story_spec": story}})
-        await self.rows.update_one({"id": row["id"]}, {"$push": {"meta.ad_ids": result["id"]}})
+        await self.rows.update_one({"id": row["id"]}, {"$push": {
+            "meta.ad_ids": result["id"],
+            "meta.ads": {"id": result["id"], "adset_id": group, "name": name},
+        }})
+
+    async def add_reel_ad(self, row, group, media, creative, by, status, title):
+        """Оголошення з Reels: текст Meta бере з опублікованого допису."""
+        cid = row["id"]
+        async def call(method, path, args):
+            return await self.call(cid, by, method, path, args)
+        await self.prepare_reel_video(call, creative)
+        name = reel_ad_name(viewer_hook(row["plan"].get("hook"), row["plan"].get("operator_note")) or title,
+                            media["permalink"])
+        try:
+            result = await call("POST", self.graph.account + "/ads",
+                                {"name": name, "adset_id": group, "status": status, "creative": creative})
+        except GraphRejected as exc:
+            if exc.is_access_or_temporary():
+                raise
+            raise ReelsRejected(f"Meta відхилила публікацію. {exc.reason or str(exc)}", exc.status) from exc
+        await self.rows.update_one({"id": cid}, {"$push": {
+            "meta.ad_ids": result["id"],
+            "meta.ads": {"id": result["id"], "adset_id": group, "name": name,
+                         "media_id": media.get("media_id"), "permalink": media.get("permalink")},
+        }})
+
+    async def backfill_ads(self, row):
+        """Кампанії до AD-011 не знають, у якій групі стоїть оголошення.
+
+        При створенні з Reels у кожну групу йде рівно одне оголошення й у тому
+        самому порядку, тому перелік відновлюється однозначно.
+        """
+        meta = row["meta"]
+        if meta.get("ads") or len(meta.get("ad_ids") or []) != len(meta.get("adset_ids") or []):
+            return
+        plan, media = row["plan"], row["plan"].get("creative_media") or {}
+        name = ad_name(viewer_hook(plan.get("hook"), plan.get("operator_note")) or "оголошення")
+        restored = [{"id": aid, "adset_id": adset, "name": name,
+                     "media_id": media.get("media_id"), "permalink": media.get("permalink")}
+                    for adset, aid in zip(meta["adset_ids"], meta["ad_ids"])]
+        await self.rows.update_one({"id": row["id"], "meta.ads": {"$in": [None, []]}},
+                                   {"$set": {"meta.ads": restored}})
+
+    async def second_reel(self, row, operation, url, by):
+        """Другий Reels для нового оголошення: посиланням або media_id, як в AD-007."""
+        cid, graph, plan = row["id"], self.graph, row["plan"]
+        async def call(method, path, args):
+            return await self.call(cid, by, method, path, args)
+        media = operation.get("creative_media")
+        if not isinstance(media, dict):
+            link, media_id = operation.get("reel_url"), operation.get("media_id")
+            if isinstance(link, str) and link.strip():
+                media = reel_from_url(link.strip())
+                if not media:
+                    raise AdsError("Некоректне посилання на Reels")
+                media = {**media, "why": "цей Reels обрано для другого оголошення."}
+            elif isinstance(media_id, str) and media_id.strip():
+                media_id = media_id.strip()
+                candidate = next((item for item in await graph.recent_videos()
+                                  if item["media_id"] == media_id), None)
+                if not candidate:
+                    raise AdsError("Такого Reels немає серед останніх відео профілю")
+                media = {"media_id": media_id, "permalink": candidate["permalink"],
+                         "why": "цей Reels обрано для другого оголошення."}
+            else:
+                raise AdsError("Для другого оголошення потрібен інший Reels: reel_url або media_id")
+        used = [plan.get("creative_media") or {}] + list(row["meta"].get("ads") or [])
+        if any(item.get("media_id") == media["media_id"] or item.get("permalink") == media["permalink"]
+               for item in used):
+            raise AdsError("Цей Reels уже стоїть у кампанії: для порівняння потрібен інший кадр")
+        await graph.identity(call)
+        profile = await graph.instagram_username(call) if not url else ""
+        return media, reels_creative({"creative_media": media}, graph, url, profile)
 
     async def operate(self, cid, operation, *, by="claude", trusted=False, approval_id=None):
         """Бот після перевірки ролі передає approval_id або trusted для керування кампанією."""
@@ -1170,13 +1276,17 @@ class Executor:
             if not meta["adset_ids"]:
                 raise AdsError("У кампанії немає груп оголошень для продовження", 409)
             await self.limits({**row, "ends_at": ends_at}, event, row["daily_budget"], by)
+        reel = None
         if op == "new_ad":
-            if "creative_media" in row["plan"]:
-                raise AdsError("Текст оголошення з Reels береться з опублікованого допису")
             if operation.get("adset_id") not in meta["adset_ids"]:
                 raise AdsError("Група не належить кампанії")
             url = landing_url(event) if campaign_destination(row) == "link" else None
-            creative_data(operation.get("creative"), url, meta["image_hash"])
+            if "creative_media" in row["plan"]:
+                # Текст лишається з допису, тому для другого оголошення потрібен інший Reels.
+                media, reel = await self.second_reel(row, operation, url, by)
+                operation = {**operation, "creative_media": media}
+            else:
+                creative_data(operation.get("creative"), url, meta["image_hash"])
         state = self.fill_state(event)
         safe_stop = state["fill_percent"] >= 80 or state["days_left"] == 1
         if not trusted and (increasing or op in ("extend", "new_ad") or (op == "stop_campaign" and not safe_stop)):
@@ -1248,8 +1358,14 @@ class Executor:
             return {"status": status, "op": op, "ends_at": ends_at}
         elif op == "new_ad":
             await self.graph.identity(call)
-            await self.add_ad(row, operation["adset_id"], operation["creative"], url,
-                              meta["image_hash"], by, "ACTIVE" if row.get("activated_at") else "PAUSED")
+            ad_status = "ACTIVE" if row.get("activated_at") else "PAUSED"
+            if reel is not None:
+                await self.backfill_ads(row)
+                await self.add_reel_ad(row, operation["adset_id"], operation["creative_media"], reel,
+                                       by, ad_status, event.get("title") or event["id"])
+            else:
+                await self.add_ad(row, operation["adset_id"], operation["creative"], url,
+                                  meta["image_hash"], by, ad_status)
         if op in ("pause_ad", "pause_adset") and not trusted:
             message = f"реклама для «{html.escape(event.get('title') or event['id'])}»: {op}. " + html.escape(str(operation.get("why", "")))
             delivered = False if self.graph.dry else await self.notify("marketer", message)
