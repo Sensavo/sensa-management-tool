@@ -3,7 +3,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -26,7 +26,7 @@ def server(monkeypatch):
     monkeypatch.setenv("META_API_VERSION", "v25.0")
     monkeypatch.setenv("ADS_DRY_RUN", "1")
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "OPENAI_API_KEY", "OPENAI_BASE_URL",
-                 "EMERGENT_LLM_KEY", "TELEGRAM_ACCESS_ALERT_BOT_TOKEN"):
+                 "EMERGENT_LLM_KEY", "TELEGRAM_ACCESS_ALERT_BOT_TOKEN", "TELEGRAM_ACCESS_ALERT_CHAT_ID"):
         monkeypatch.delenv(name, raising=False)
 
     async def reject_network(*args, **kwargs):
@@ -95,16 +95,29 @@ def test_access_check_and_endpoint(server, monkeypatch, caplog, failed, key, rea
         assert request.headers["Authorization"] == f"Bearer {expected_key}"
         return httpx.Response(401) if failed in ("emergent", "openai") else httpx.Response(200, json={"id": "gpt-4o"})
 
-    def telegram(token, method, payload=None):
-        telegram_methods.append((token, method, payload))
-        rejected = failed == "telegram" and token == server.TELEGRAM_BOT_TOKEN
-        return server._access_result(401 if rejected else 200, ok=not rejected)
+    class TelegramConnection:
+        def __init__(self, host, **kwargs):
+            assert host == "api.telegram.org"
+
+        def request(self, verb, path, body=None, headers=None):
+            bot, method = path.removeprefix("/bot").split("/")
+            assert (verb, method) in {("GET", "getMe"), ("POST", "sendMessage")}
+            telegram_methods.append((bot, method, json.loads(body) if body else None))
+            self.status = 401 if failed == "telegram" and bot == server.TELEGRAM_BOT_TOKEN else 200
+
+        def getresponse(self):
+            return SimpleNamespace(status=self.status, read=lambda: b'{"ok": true}')
+
+        def close(self):
+            pass
 
     real_client = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(api), **kw))
-    monkeypatch.setattr(server, "_telegram_access_request", telegram)
+    monkeypatch.setattr(server, "HTTPSConnection", TelegramConnection)
     monkeypatch.setenv("TELEGRAM_ACCESS_ALERT_BOT_TOKEN", "234:backup-test-secret")
-    monkeypatch.setattr(server, "_telegram_send_setting", AsyncMock(return_value={"telegram_chat_id": 15}))
+    monkeypatch.setenv("TELEGRAM_ACCESS_ALERT_CHAT_ID", "42")
+    setting = AsyncMock(return_value=None if failed == "telegram" else {"telegram_chat_id": 15})
+    monkeypatch.setattr(server, "_telegram_send_setting", setting)
     health = MemoryHealth()
     monkeypatch.setattr(server, "db", SimpleNamespace(access_health=health))
 
@@ -131,7 +144,9 @@ def test_access_check_and_endpoint(server, monkeypatch, caplog, failed, key, rea
     assert snapshot["checks"][key]["alerted_at"] == snapshot["checked_at"]
     token, _, payload = telegram_methods[1]
     assert token == ("234:backup-test-secret" if failed == "telegram" else server.TELEGRAM_BOT_TOKEN)
-    assert payload["chat_id"] == 15
+    assert payload["chat_id"] == ("42" if failed == "telegram" else 15)
+    if failed == "telegram":
+        setting.assert_not_awaited()
     assert "збій помітно з" in payload["text"]
     assert message in payload["text"]
     for secret in ("test-secret", "OPS-001", "_TOKEN", "_API_KEY"):
@@ -139,6 +154,37 @@ def test_access_check_and_endpoint(server, monkeypatch, caplog, failed, key, rea
     if failed == "meta_billing":
         assert snapshot["checks"]["meta"]["http_status"] == 200
         assert snapshot["checks"]["meta"]["account_status"] == 3
+
+
+@pytest.mark.parametrize("primary_chat_id", [None, 15])
+def test_uses_dedicated_backup_when_primary_cannot_send(server, monkeypatch, primary_chat_id):
+    backup_token = "234:backup-test-secret"
+    monkeypatch.setenv("TELEGRAM_ACCESS_ALERT_BOT_TOKEN", backup_token)
+    monkeypatch.setenv("TELEGRAM_ACCESS_ALERT_CHAT_ID", "42")
+    monkeypatch.setattr(
+        server, "_telegram_send_setting", AsyncMock(return_value={"telegram_chat_id": primary_chat_id}),
+    )
+    calls = []
+
+    def send(token, method, payload):
+        calls.append((token, method, payload))
+        return server._access_result(403) if token == server.TELEGRAM_BOT_TOKEN else server._access_result(200, ok=True)
+
+    monkeypatch.setattr(server, "_telegram_access_request", send)
+    assert asyncio.run(server._send_access_alert("Сповіщення", primary_ok=True))
+    expected = [(backup_token, "sendMessage", {"chat_id": "42", "text": "Сповіщення"})]
+    if primary_chat_id:
+        expected.insert(0, (server.TELEGRAM_BOT_TOKEN, "sendMessage", {"chat_id": primary_chat_id, "text": "Сповіщення"}))
+    assert calls == expected
+
+
+def test_does_not_reuse_failed_primary_token_as_backup(server, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_ACCESS_ALERT_BOT_TOKEN", server.TELEGRAM_BOT_TOKEN)
+    monkeypatch.setenv("TELEGRAM_ACCESS_ALERT_CHAT_ID", "42")
+    send = Mock()
+    monkeypatch.setattr(server, "_telegram_access_request", send)
+    assert not asyncio.run(server._send_access_alert("Сповіщення", primary_ok=False))
+    send.assert_not_called()
 
 
 class MemoryHealth:

@@ -390,17 +390,25 @@ def _access_alert_line(name, check):
 
 
 async def _send_access_alert(text, primary_ok):
-    setting = await _telegram_send_setting("marketer")
-    if not setting or not setting.get("telegram_chat_id"):
-        return False
-    payload = {"chat_id": setting["telegram_chat_id"], "text": text}
-    if primary_ok:
+    fallback_token = os.getenv("TELEGRAM_ACCESS_ALERT_BOT_TOKEN")
+    fallback_enabled = bool(fallback_token and fallback_token != TELEGRAM_BOT_TOKEN)
+    fallback_chat_id = os.getenv("TELEGRAM_ACCESS_ALERT_CHAT_ID", "").strip()
+
+    primary_chat_id = None
+    if primary_ok or (fallback_enabled and not fallback_chat_id):
+        setting = await _telegram_send_setting("marketer")
+        primary_chat_id = setting.get("telegram_chat_id") if setting else None
+    if primary_ok and primary_chat_id:
+        payload = {"chat_id": primary_chat_id, "text": text}
         result = await asyncio.to_thread(_telegram_access_request, TELEGRAM_BOT_TOKEN, "sendMessage", payload)
         if result["status"] == "ok":
             return True
-    fallback = os.getenv("TELEGRAM_ACCESS_ALERT_BOT_TOKEN")
-    if fallback and fallback != TELEGRAM_BOT_TOKEN:
-        result = await asyncio.to_thread(_telegram_access_request, fallback, "sendMessage", payload)
+
+    # Keep existing backup bots working when only a separate token was configured.
+    fallback_chat_id = fallback_chat_id or primary_chat_id
+    if fallback_enabled and fallback_chat_id:
+        payload = {"chat_id": fallback_chat_id, "text": text}
+        result = await asyncio.to_thread(_telegram_access_request, fallback_token, "sendMessage", payload)
         return result["status"] == "ok"
     return False
 
