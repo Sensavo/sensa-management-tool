@@ -4759,136 +4759,64 @@ const StatsPage = () => {
 };
 
 // Altegio Sync Section Component
-const AltegioSyncSection = ({ mui = false, children = null }) => {
+const AltegioSyncSection = () => {
   const { refreshEvents } = useApp();
-  const [altegioStatus, setAltegioStatus] = useState({ connected: false });
-  const [altegioEvents, setAltegioEvents] = useState([]);
-  const [syncing, setSyncing] = useState(false);
+  const [events, setEvents] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
 
-  useEffect(() => {
-    const fetchStatus = async () => {
-      try {
-        const [statusRes, eventsRes] = await Promise.all([
-          api.getAltegioStatus(),
-          api.getAltegioEvents()
-        ]);
-        setAltegioStatus(statusRes.data);
-        setAltegioEvents(eventsRes.data.events || []);
-      } catch (e) {
-        console.error("Altegio fetch error:", e);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchStatus();
-  }, []);
+  const loadEvents = async () => {
+    setLoading(true);
+    try {
+      const { data } = await api.getAltegioEvents();
+      setEvents(data.events);
+    } catch {
+      setEvents(null);
+    } finally {
+      setLoading(false);
+    }
+  };
 
-  const handleSync = async () => {
+  useEffect(() => { loadEvents(); }, []);
+
+  const sync = async () => {
     setSyncing(true);
     try {
-      const res = await api.syncFromAltegio();
-      toast.success(res.data.message || "Синхронізовано!");
+      const { data } = await api.syncFromAltegio();
+      toast.success(data.message || "синхронізовано");
       refreshEvents();
-      // Refresh Altegio events
-      const eventsRes = await api.getAltegioEvents();
-      setAltegioEvents(eventsRes.data.events || []);
-    } catch (e) {
-      toast.error("Помилка синхронізації");
+      await loadEvents();
+    } catch {
+      toast.error("не вдалося синхронізувати події");
     } finally {
       setSyncing(false);
     }
   };
 
-  if (mui) {
-    const shown = altegioStatus.connected ? altegioEvents.slice(0, 5) : [];
-    return (
-      <section className="m-set-section">
-        <h2 className="m-sec">altegio</h2>
-        <div className="m-list m-set-list">
-          <div className="m-row">
-            <span className={`m-dot${!loading && altegioStatus.connected ? "" : " m-dot--idle"}`} aria-hidden="true" />
-            <span className="m-set-main">
-              <span className="m-b">{loading ? "завантажую…" : altegioStatus.connected ? `підключено · ${altegioEvents.length} подій` : "не підключено"}</span>
-            </span>
-            {!loading && altegioStatus.connected && (
-              <button type="button" className="m-txt m-set-edge" onClick={handleSync} disabled={syncing}>{syncing ? "оновлюю…" : "оновити"}</button>
-            )}
-          </div>
-          {shown.map(event => (
-            <div key={event.id} className="m-row">
-              <span className="m-set-main">
-                <span className="m-b m-ellipsis">{event.comment || event.title || event.service?.title}</span>
-                <span className="m-c">{formatDateUkrainian(event.date)} · {event.capacity} місць</span>
-              </span>
-              <span className="m-n m-set-num"><span className={event.records_count > 0 ? "" : "m-red"}>{event.records_count}</span><span className="m-faint">/{event.capacity}</span></span>
-            </div>
-          ))}
-          {children}
-        </div>
-      </section>
-    );
-  }
-
-  if (loading) {
-    return (
-      <div className="section-card">
-        <p className="text-xs text-secondary">завантажую Altegio...</p>
-      </div>
-    );
-  }
-
   return (
-    <div className="section-card mt-4">
-      <p className="text-xs text-secondary mb-4">синхронізація з Altegio</p>
-      <div className="reminder-item">
-        <div className="flex items-center gap-3">
-          <div className="task-icon" style={{ background: altegioStatus.connected ? '#059669' : '#9CA3AF', color: 'var(--garden-coal)' }}>
-            <RefreshCw className="w-4 h-4" />
-          </div>
-          <div>
-            <p className="text-sm font-medium">Altegio</p>
-            <p className="text-xs text-secondary">
-              {altegioStatus.connected ? `підключено • ${altegioEvents.length} подій` : "не підключено"}
-            </p>
-          </div>
-        </div>
-        {altegioStatus.connected && (
-          <button
-            className="btn-dark text-sm px-3 py-1"
-            onClick={handleSync}
-            disabled={syncing}
-          >
-            {syncing ? "..." : "оновити"}
-          </button>
-        )}
+    <div className="settings-detail">
+      <div className="settings-row">
+        <h3>події в Altegio</h3>
+        <button type="button" className="btn-subtle" onClick={sync} disabled={syncing || loading}>
+          {syncing ? "оновлюю…" : "оновити події"}
+        </button>
       </div>
-
-      {altegioStatus.connected && altegioEvents.length > 0 && (
-        <div className="mt-4 space-y-2">
-          <p className="text-xs text-secondary">події в Altegio:</p>
-          {altegioEvents.slice(0, 5).map(event => (
-            <div key={event.id} className="flex items-center justify-between py-2 border-b border-[#E8E5DC] last:border-0">
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-medium truncate">{event.comment || event.title || event.service?.title}</p>
-                <p className="text-xs text-secondary">
-                  {new Date(event.date).toLocaleDateString('uk-UA')} • {event.capacity} місць
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className={`text-sm font-semibold ${event.records_count > 0 ? 'text-emerald-600' : 'text-secondary'}`}>
-                  {event.records_count}/{event.capacity}
-                </span>
-              </div>
+      {loading ? <p role="status">завантажую події…</p> : events === null
+        ? <p role="status">не вдалося отримати події з Altegio</p>
+        : events.length === 0 ? <p>немає подій</p> : events.slice(0, 5).map(event => (
+          <div key={event.id} className="settings-row">
+            <div>
+              <h4>{event.comment || event.title || event.service?.title}</h4>
+              <p>{formatDateUkrainian(event.date)} · {event.capacity} місць</p>
             </div>
-          ))}
-        </div>
-      )}
+            <span>{event.records_count}/{event.capacity}</span>
+          </div>
+        ))}
     </div>
   );
 };
 
-const TelegramSettingsSection = ({ compact = false, mui = false }) => {
+const TelegramSettingsSection = ({ mui = false }) => {
   const [currentUser, setCurrentUser] = useState(getActorUser());
   const [status, setStatus] = useState(null);
   const [linkData, setLinkData] = useState(null);
@@ -5031,8 +4959,8 @@ const TelegramSettingsSection = ({ compact = false, mui = false }) => {
     const timerText = secondsLeft > 0 ? `діє ще ${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, "0")}` : "код протерміновано";
     const STYLE_LABELS = { balanced: "balanced", serious: "serious", haha: "хі-ханьки" };
     return (
-      <section className="m-set-section">
-        <h2 className="m-sec">telegram</h2>
+      <section className="m-set-section settings-telegram">
+        <h3 className="m-sec">сповіщення в Telegram</h3>
         <div className="m-list m-set-list">
           <div className="m-row">
             <span className={`m-dot${linked && !status?.muted ? "" : " m-dot--idle"}`} aria-hidden="true" />
@@ -5129,8 +5057,7 @@ const TelegramSettingsSection = ({ compact = false, mui = false }) => {
   }
 
   return (
-    <div className={compact ? "space-y-2" : "section-card mt-4"}>
-      {!compact && <p className="text-xs text-secondary mb-4">сповіщення в Telegram</p>}
+    <div className="space-y-2">
       <div className="reminder-item !py-2">
         <div className="flex items-center gap-3 min-w-0">
           <div className="task-icon"><MessageCircle className="w-4 h-4" /></div>
@@ -5140,6 +5067,7 @@ const TelegramSettingsSection = ({ compact = false, mui = false }) => {
           </div>
         </div>
         <select
+          aria-label="хто я"
           value={currentUser}
           onChange={(e) => handleUserChange(e.target.value)}
           className="h-8 rounded-full bg-[#F1EEE7] border border-black/10 px-2 text-xs"
@@ -5161,8 +5089,8 @@ const TelegramSettingsSection = ({ compact = false, mui = false }) => {
         </button>
       </div>
 
-      {!compact && currentUser && status && (
-        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-black/5 p-3">
+      {currentUser && status && (
+        <div className="grid grid-cols-2 gap-1.5 settings-telegram-row">
           <label className="text-[11px] text-secondary space-y-1">
             <span>ранковий пінг</span>
             <select
@@ -5194,7 +5122,7 @@ const TelegramSettingsSection = ({ compact = false, mui = false }) => {
       )}
 
       {linkData?.code && (
-        <div className="rounded-xl bg-black/5 p-3 flex gap-3 items-center">
+        <div className="settings-telegram-row flex gap-3 items-center">
           {botUrl && (
             <img
               className="w-20 h-20 rounded-lg bg-[#F1EEE7] p-1"
@@ -5211,50 +5139,49 @@ const TelegramSettingsSection = ({ compact = false, mui = false }) => {
         </div>
       )}
 
-      {!compact && (
-        <div className="rounded-xl bg-black/5 p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-medium">перегляд без відправки</p>
-            <button
-              className="btn-subtle h-7 !px-2 text-[11px]"
-              onClick={() => handleLoadPreview(previewKind)}
-              disabled={!currentUser || previewLoading}
-              title="оновити перегляд"
-              aria-label="оновити перегляд"
-            >
-              <RefreshCw className={`w-3 h-3 ${previewLoading ? "animate-spin" : ""}`} />
-            </button>
-          </div>
-          <div className="grid grid-cols-3 gap-1.5">
-            {[
-              ["today", "сьогодні"],
-              ["morning", "ранок"],
-              ["second-ping", "другий"],
-            ].map(([kind, label]) => (
-              <button
-                key={kind}
-                className={`${previewKind === kind ? "btn-dark" : "btn-subtle"} h-8 !px-2 text-[11px] whitespace-nowrap`}
-                onClick={() => handleLoadPreview(kind)}
-                disabled={!currentUser || previewLoading}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          {preview && (
-            <div className="space-y-2">
-              <p className="text-xs text-secondary">
-                {preview.would_send ? "надішле" : "не надішле"}
-                {preview.muted ? " · mute" : ""}
-                {!preview.linked ? " · не привʼязано" : ""}
-              </p>
-              <div className="max-h-44 overflow-auto rounded-lg bg-[#F7F5EF] border border-black/10 p-2 text-[11px] leading-relaxed whitespace-pre-wrap">
-                {previewMessage || "повідомлення немає"}
-              </div>
-            </div>
-          )}
+      <div className="settings-telegram-row space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-xs font-medium">перегляд без відправки</p>
+          <button
+            className="btn-subtle h-7 !px-2 text-[11px]"
+            onClick={() => handleLoadPreview(previewKind)}
+            disabled={!currentUser || previewLoading}
+            title="оновити перегляд"
+            aria-label="оновити перегляд"
+          >
+            <RefreshCw className={`w-3 h-3 ${previewLoading ? "animate-spin" : ""}`} />
+          </button>
         </div>
-      )}
+        <div className="grid grid-cols-3 gap-1.5">
+          {[
+            ["today", "сьогодні"],
+            ["morning", "ранок"],
+            ["second-ping", "другий"],
+          ].map(([kind, label]) => (
+            <button
+              key={kind}
+              className={`${previewKind === kind ? "btn-dark" : "btn-subtle"} h-8 !px-2 text-[11px] whitespace-nowrap`}
+              onClick={() => handleLoadPreview(kind)}
+              disabled={!currentUser || previewLoading}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {preview && (
+          <div className="space-y-2">
+            <p className="text-xs text-secondary">
+              {preview.would_send ? "надішле" : "не надішле"}
+              {preview.muted ? " · mute" : ""}
+              {!preview.linked ? " · не привʼязано" : ""}
+            </p>
+            <div className="max-h-44 overflow-auto settings-telegram-row leading-relaxed whitespace-pre-wrap">
+              {previewMessage || "повідомлення немає"}
+            </div>
+          </div>
+        )}
+      </div>
+
     </div>
   );
 };
@@ -6421,28 +6348,17 @@ const TaskDefEditor = ({ draft, setDraft, mui = false }) => {
 };
 
 const SettingsPage = () => {
-  const { settings, refreshSettings, refreshSMMTasksDefinition, refreshEvents, smmTasksDefinition, allTaskDefs, googleCalendarStatus, refreshGoogleStatus } = useApp();
-  const [reminderTypes, setReminderTypes] = useState([]);
+  const { refreshSMMTasksDefinition, refreshEvents, allTaskDefs } = useApp();
   const [activeTab, setActiveTab] = useState("management");
+  const [section, setSection] = useState("connections");
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [showEditDialog, setShowEditDialog] = useState(false);
   const [editingReminder, setEditingReminder] = useState(null);
   const [newReminder, setNewReminder] = useState({ name: "", days_before: 7, icon: "bell" });
-  // SMM editing state
   const [editingSMM, setEditingSMM] = useState(null);
   const [showEditSMMDialog, setShowEditSMMDialog] = useState(false);
-  // Google Calendar state
-  const [exportingAll, setExportingAll] = useState(false);
   const isMobile = useIsMobileLayout();
 
-  useEffect(() => { if (settings?.reminder_types) setReminderTypes([...settings.reminder_types].sort((a, b) => b.days_before - a.days_before)); }, [settings]);
-
-  const groupedSMMTasks = useMemo(() => {
-    const groups = {}; smmTasksDefinition.forEach(t => { if (!groups[t.days_before]) groups[t.days_before] = []; groups[t.days_before].push(t); });
-    return Object.entries(groups).sort(([a], [b]) => parseInt(b) - parseInt(a));
-  }, [smmTasksDefinition]);
-
-  const handleAddReminder = async () => { if (!newReminder.name.trim()) return; try { await api.createTaskDef({ ...newReminder, column: "management", days_before: newReminder.days_before || 7 }); toast.success("додано!"); refreshSMMTasksDefinition(); refreshEvents(); setShowAddDialog(false); setNewReminder({ name: "", days_before: 7, icon: "bell" }); } catch { toast.error("помилка"); } };
   const handleSaveTaskDef = async () => {
     if (!editingReminder?.name?.trim()) return;
     const freq = editingReminder.frequency || "event";
@@ -6463,421 +6379,123 @@ const SettingsPage = () => {
   };
   const afterTaskDefChange = () => { refreshSMMTasksDefinition(); refreshEvents(); };
 
-  const iconOptions = TASK_ICONS;
-
-  const handleGoogleConnect = async () => {
-    try {
-      const response = await axios.get(`${API}/oauth/calendar/login`);
-      window.location.href = response.data.authorization_url;
-    } catch {
-      toast.error("помилка підключення");
-    }
-  };
-
-  const handleGoogleDisconnect = async () => {
-    try {
-      await axios.post(`${API}/oauth/calendar/disconnect`);
-      refreshGoogleStatus();
-      toast.success("Google Calendar відключено");
-    } catch {
-      toast.error("помилка");
-    }
-  };
-
-  const handleExportAllEvents = async () => {
-    setExportingAll(true);
-    try {
-      const response = await axios.post(`${API}/calendar/export-all`);
-      if (response.data.exported_count > 0) {
-        toast.success(`Експортовано ${response.data.exported_count} подій`);
-      } else {
-        toast.info("Немає нових подій для експорту");
-      }
-    } catch (e) {
-      toast.error("Помилка експорту");
-    } finally {
-      setExportingAll(false);
-    }
-  };
-
-  if (isMobile) {
-    const M_TABS = [
-      { v: "management", l: "менеджмент" },
-      { v: "smm",        l: "smm" },
-      { v: "marketing",  l: "маркетинг" },
-      { v: "sync",       l: "інше" },
-    ];
-    const LEADS = {
-      management: "завдання менеджменту для кожної події",
-      smm: "автоматичні завдання для smm команди",
-      marketing: "завдання маркетингу для кожної події",
-    };
-    const freqLabel = (task) => {
-      const f = task.frequency || "event";
-      if (f === "daily") return "щоденно";
-      if (f === "monthly") return `щомісяця · за ${task.days_before} ${pluralUa(Number(task.days_before) || 0, "день", "дні", "днів")}`;
-      return `за ${task.days_before} ${pluralUa(Number(task.days_before) || 0, "день", "дні", "днів")}`;
-    };
-    const openEdit = (task) => {
-      if (activeTab === "management") { setEditingReminder({ ...task, column: task.column || "management" }); setShowEditDialog(true); }
-      else if (activeTab === "smm") { setEditingSMM({ ...task, column: task.column || "smm", icon: task.icon || SMM_ICONS[task.id] || "instagram" }); setShowEditSMMDialog(true); }
-      else { setEditingSMM({ ...task, column: task.column || "marketing", icon: task.icon || "circle" }); setShowEditSMMDialog(true); }
-    };
-    const openAdd = () => { setNewReminder({ name: "", days_before: 7, column: activeTab, frequency: "event", is_announcement: false, is_teamwork: false, series_master_only: false, condition: null }); setShowAddDialog(true); };
-    const buildPayload = (d) => {
-      const freq = d.frequency || "event";
-      const payload = { name: d.name, days_before: parseInt(d.days_before) || 0, column: d.column || activeTab, frequency: freq, is_teamwork: !!d.is_teamwork };
-      if (freq === "event") {
-        payload.is_announcement = !!d.is_announcement;
-        payload.series_master_only = !!d.series_master_only;
-        payload.condition = d.condition || null;
-      }
-      return payload;
-    };
-    const handleCreateMobile = async () => {
-      if (!newReminder.name?.trim()) return;
-      try {
-        await api.createTaskDef(buildPayload(newReminder));
-        toast.success("додано!");
-        refreshSMMTasksDefinition();
-        refreshEvents();
-        setShowAddDialog(false);
-        setNewReminder({ name: "", days_before: 7, column: activeTab, frequency: "event", is_announcement: false, is_teamwork: false, series_master_only: false, condition: null });
-      } catch { toast.error("помилка"); }
-    };
-    const handleSaveSMMMobile = async () => {
-      if (!editingSMM) return;
-      try { await api.editTaskDef(editingSMM.id, buildPayload(editingSMM)); toast.success("збережено!"); refreshSMMTasksDefinition(); refreshEvents(); setShowEditSMMDialog(false); }
-      catch { toast.error("помилка"); }
-    };
-    const tasks = activeTab === "sync" ? [] : [...(allTaskDefs[activeTab] || [])].sort((a, b) => b.days_before - a.days_before);
-    const gConnected = googleCalendarStatus.connected;
-    const renderSheet = ({ open, onOpenChange, title, desc, draft, setDraft, submitLabel, onSubmit, deleteTask }) => (
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent hideClose className="m-sheet m-set-sheet sm:max-w-md" onOpenAutoFocus={(e) => e.preventDefault()}>
-          <div className="m-sheet-head">
-            <DialogTitle className="m-sec">{title}</DialogTitle>
-            <button type="button" className="m-ico" style={{ marginRight: -12 }} onClick={() => onOpenChange(false)} aria-label="закрити"><X strokeWidth={1.5} /></button>
-          </div>
-          <DialogDescription className="m-c">{desc}</DialogDescription>
-          {draft && <TaskDefEditor mui draft={draft} setDraft={setDraft} />}
-          <div className="m-set-footer">
-            <button type="button" className="m-btn" onClick={onSubmit} disabled={!draft?.name?.trim()}>{submitLabel}</button>
-            {deleteTask && <DeleteTaskDefButton mui task={deleteTask} afterChange={afterTaskDefChange} onDeleted={() => onOpenChange(false)} />}
-          </div>
-        </DialogContent>
-      </Dialog>
-    );
-
+  if (!isMobile) {
     return (
-      <div className="m-ui" data-testid="settings-mobile">
-        <div className="m-page">
-          <h1 className="m-d">налаштування</h1>
-          <div role="tablist" aria-label="розділи налаштувань" className="m-tabs m-set-tabs">
-            {M_TABS.map(t => (
-              <button key={t.v} type="button" role="tab" className="m-tab" aria-selected={activeTab === t.v} onClick={() => setActiveTab(t.v)}>{t.l}</button>
-            ))}
-          </div>
-
-          {activeTab !== "sync" && (
-            <>
-              <p className="m-c m-set-lead">{LEADS[activeTab]}</p>
-              <div className="m-list m-set-list">
-                {tasks.map(task => (
-                  <button key={task.id} type="button" className="m-row m-set-row" onClick={() => openEdit(task)}>
-                    <span className="m-set-main">
-                      <span className="m-b">{task.name}</span>
-                      <span className="m-c">
-                        {freqLabel(task)}
-                        {task.is_announcement ? " · анонс" : ""}
-                        {task.is_teamwork ? " · тімворк" : ""}
-                      </span>
-                    </span>
-                    <ChevronRight className="m-more-chev" strokeWidth={1.5} aria-hidden="true" />
-                  </button>
-                ))}
-              </div>
-              {tasks.length === 0 && <p className="m-c m-set-empty">немає завдань</p>}
-              <button type="button" className="m-txt m-set-add" onClick={openAdd}>
-                <Plus strokeWidth={1.5} aria-hidden="true" />новий таск
-              </button>
-            </>
-          )}
-
-          {activeTab === "sync" && (
-            <>
-              <section className="m-set-section">
-                <h2 className="m-sec">google calendar</h2>
-                <div className="m-list m-set-list">
-                  <div className="m-row">
-                    <span className={`m-dot${gConnected ? "" : " m-dot--idle"}`} aria-hidden="true" />
-                    <span className="m-set-main">
-                      <span className="m-b m-ellipsis">{gConnected ? (googleCalendarStatus.email || "підключено") : "не підключено"}</span>
-                    </span>
-                    {gConnected
-                      ? <button type="button" className="m-txt m-txt--danger m-set-edge" onClick={handleGoogleDisconnect}>відключити</button>
-                      : <button type="button" className="m-txt m-set-edge" onClick={handleGoogleConnect}>підключити</button>}
-                  </div>
-                  {gConnected && (
-                    <button type="button" className="m-row m-set-row" onClick={handleExportAllEvents} disabled={exportingAll}>
-                      <span className="m-b m-set-main">{exportingAll ? "експортую…" : "експортувати всі події"}</span>
-                      <ExternalLink className="m-more-chev" strokeWidth={1.5} aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-                <p className="m-c m-set-note">{gConnected ? "нові події синхронізуються автоматично" : "після підключення події автоматично додаватимуться до твого календаря"}</p>
-              </section>
-
-              <AltegioSyncSection mui>
-                <AltegioHealthSection mui />
-                <UnpaidBookingsSection mui />
-              </AltegioSyncSection>
-
-              <TelegramSettingsSection mui />
-            </>
-          )}
-        </div>
-
-        {renderSheet({ open: showAddDialog, onOpenChange: setShowAddDialog, title: "новий таск", desc: "система створюватиме його автоматично для кожної події", draft: newReminder, setDraft: setNewReminder, submitLabel: "створити", onSubmit: handleCreateMobile })}
-        {renderSheet({ open: showEditDialog, onOpenChange: setShowEditDialog, title: "редагувати таск", desc: "зміни записуються в історію—можна відкотити", draft: editingReminder, setDraft: setEditingReminder, submitLabel: "зберегти", onSubmit: handleSaveTaskDef, deleteTask: editingReminder })}
-        {renderSheet({ open: showEditSMMDialog, onOpenChange: setShowEditSMMDialog, title: "редагувати таск", desc: "зміни записуються в історію—можна відкотити", draft: editingSMM, setDraft: setEditingSMM, submitLabel: "зберегти", onSubmit: handleSaveSMMMobile, deleteTask: editingSMM })}
-
-        <BottomNav />
+      <div className="desktop-dashboard">
+        <DesktopScreenHeader title="налаштування" />
+        <SettingsContent />
       </div>
     );
   }
 
-  return (
-    <div className="animate-fade-in">
-      <DesktopScreenHeader title="налаштування" />
-
-      <div className="page-content pt-4 space-y-4">
-        <div className="settings-tabs">
-          <button className={`settings-tab ${activeTab === "management" ? "active" : ""}`} onClick={() => setActiveTab("management")}>менеджмент</button>
-          <button className={`settings-tab ${activeTab === "smm" ? "active" : ""}`} onClick={() => setActiveTab("smm")}>smm</button>
-          <button className={`settings-tab ${activeTab === "marketing" ? "active" : ""}`} onClick={() => setActiveTab("marketing")}>маркетинг</button>
-          <button className={`settings-tab ${activeTab === "sync" ? "active" : ""}`} onClick={() => setActiveTab("sync")}>інше</button>
+  const M_TABS = [
+    { v: "management", l: "менеджмент" },
+    { v: "smm",        l: "smm" },
+    { v: "marketing",  l: "маркетинг" },
+  ];
+  const LEADS = {
+    management: "завдання менеджменту для кожної події",
+    smm: "автоматичні завдання для smm команди",
+    marketing: "завдання маркетингу для кожної події",
+  };
+  const freqLabel = (task) => {
+    const f = task.frequency || "event";
+    if (f === "daily") return "щоденно";
+    if (f === "monthly") return `щомісяця · за ${task.days_before} ${pluralUa(Number(task.days_before) || 0, "день", "дні", "днів")}`;
+    return `за ${task.days_before} ${pluralUa(Number(task.days_before) || 0, "день", "дні", "днів")}`;
+  };
+  const openEdit = (task) => {
+    if (activeTab === "management") { setEditingReminder({ ...task, column: task.column || "management" }); setShowEditDialog(true); }
+    else if (activeTab === "smm") { setEditingSMM({ ...task, column: task.column || "smm", icon: task.icon || SMM_ICONS[task.id] || "instagram" }); setShowEditSMMDialog(true); }
+    else { setEditingSMM({ ...task, column: task.column || "marketing", icon: task.icon || "circle" }); setShowEditSMMDialog(true); }
+  };
+  const openAdd = () => { setNewReminder({ name: "", days_before: 7, column: activeTab, frequency: "event", is_announcement: false, is_teamwork: false, series_master_only: false, condition: null }); setShowAddDialog(true); };
+  const buildPayload = (d) => {
+    const freq = d.frequency || "event";
+    const payload = { name: d.name, days_before: parseInt(d.days_before) || 0, column: d.column || activeTab, frequency: freq, is_teamwork: !!d.is_teamwork };
+    if (freq === "event") {
+      payload.is_announcement = !!d.is_announcement;
+      payload.series_master_only = !!d.series_master_only;
+      payload.condition = d.condition || null;
+    }
+    return payload;
+  };
+  const handleCreateMobile = async () => {
+    if (!newReminder.name?.trim()) return;
+    try {
+      await api.createTaskDef(buildPayload(newReminder));
+      toast.success("додано!");
+      refreshSMMTasksDefinition();
+      refreshEvents();
+      setShowAddDialog(false);
+      setNewReminder({ name: "", days_before: 7, column: activeTab, frequency: "event", is_announcement: false, is_teamwork: false, series_master_only: false, condition: null });
+    } catch { toast.error("помилка"); }
+  };
+  const handleSaveSMMMobile = async () => {
+    if (!editingSMM) return;
+    try { await api.editTaskDef(editingSMM.id, buildPayload(editingSMM)); toast.success("збережено!"); refreshSMMTasksDefinition(); refreshEvents(); setShowEditSMMDialog(false); }
+    catch { toast.error("помилка"); }
+  };
+  const tasks = [...(allTaskDefs[activeTab] || [])].sort((a, b) => b.days_before - a.days_before);
+  const renderSheet = ({ open, onOpenChange, title, desc, draft, setDraft, submitLabel, onSubmit, deleteTask }) => (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent hideClose className="m-sheet m-set-sheet sm:max-w-md" onOpenAutoFocus={(e) => e.preventDefault()}>
+        <div className="m-sheet-head">
+          <DialogTitle className="m-sec">{title}</DialogTitle>
+          <button type="button" className="m-ico" style={{ marginRight: -12 }} onClick={() => onOpenChange(false)} aria-label="закрити"><X strokeWidth={1.5} /></button>
         </div>
+        <DialogDescription className="m-c">{desc}</DialogDescription>
+        {draft && <TaskDefEditor mui draft={draft} setDraft={setDraft} />}
+        <div className="m-set-footer">
+          <button type="button" className="m-btn" onClick={onSubmit} disabled={!draft?.name?.trim()}>{submitLabel}</button>
+          {deleteTask && <DeleteTaskDefButton mui task={deleteTask} afterChange={afterTaskDefChange} onDeleted={() => onOpenChange(false)} />}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
 
-        {activeTab === "sync" && (
-          <div className="section-card">
-            <p className="text-xs text-secondary mb-4">синхронізація з Google Calendar</p>
-            <div className="reminder-item">
-              <div className="flex items-center gap-3">
-                <div className="task-icon"><CalendarIcon /></div>
-                <div>
-                  <p className="text-sm font-medium">Google Calendar</p>
-                  <p className="text-xs text-secondary">{googleCalendarStatus.connected ? (googleCalendarStatus.email || "підключено ✓") : "не підключено"}</p>
-                </div>
-              </div>
-              {!googleCalendarStatus.connected ? (
-                <button className="btn-dark text-sm px-3 py-1" onClick={handleGoogleConnect}>підключити</button>
-              ) : (
-                <button className="text-red-500 text-sm" onClick={handleGoogleDisconnect}>відключити</button>
-              )}
+  return (
+    <div className="m-ui" data-testid="settings-mobile">
+      <div className="m-page">
+        <h1 className="m-d">налаштування</h1>
+        <SettingsSections value={section} onChange={setSection} mobile />
+        {section === "connections" && <SettingsConnections mobile />}
+        {section === "unpaid" && <UnpaidBookingsSection />}
+        {section === "tasks" && (
+          <>
+            <div className="m-tabs m-set-tabs" role="group" aria-label="команди">
+              {M_TABS.map(t => (
+                <button key={t.v} type="button" className={`m-tab${activeTab === t.v ? " is-active" : ""}`} aria-pressed={activeTab === t.v} onClick={() => setActiveTab(t.v)}>{t.l}</button>
+              ))}
             </div>
-            {googleCalendarStatus.connected && (
-              <>
-                <p className="text-xs text-green-600 mt-2">✓ Нові події автоматично синхронізуються</p>
-                <button
-                  className="btn-subtle w-full mt-4"
-                  onClick={handleExportAllEvents}
-                  disabled={exportingAll}
-                >
-                  <ExternalLink className="w-4 h-4" />
-                  <span>{exportingAll ? "експортую..." : "експортувати всі події"}</span>
+            <p className="m-c m-set-lead">{LEADS[activeTab]}</p>
+            <div className="m-list m-set-list">
+              {tasks.map(task => (
+                <button key={task.id} type="button" className="m-row m-set-row" onClick={() => openEdit(task)}>
+                  <span className="m-set-main">
+                    <span className="m-b">{task.name}</span>
+                    <span className="m-c">
+                      {freqLabel(task)}
+                      {task.is_announcement ? " · анонс" : ""}
+                      {task.is_teamwork ? " · тімворк" : ""}
+                    </span>
+                  </span>
+                  <ChevronRight className="m-more-chev" strokeWidth={1.5} aria-hidden="true" />
                 </button>
-              </>
-            )}
-            {!googleCalendarStatus.connected && (
-              <p className="text-xs text-secondary mt-4">після підключення події будуть автоматично додаватися до твого календаря</p>
-            )}
-          </div>
-        )}
-
-        {activeTab === "sync" && (
-          <AltegioSyncSection />
-        )}
-
-        {activeTab === "sync" && (
-          <div className="section-card">
-            <AltegioHealthSection mobile />
-            <UnpaidBookingsSection mobile />
-          </div>
-        )}
-
-        {activeTab === "sync" && (
-          <TelegramSettingsSection />
-        )}
-
-        {activeTab === "management" && (
-          <div className="section-card">
-            <p className="text-xs text-secondary mb-4">завдання менеджменту для кожної події</p>
-            {(allTaskDefs.management || []).sort((a, b) => b.days_before - a.days_before).map((task) => {
-              const IconComponent = getIconComponent(task.icon || "circle");
-              return (
-                <div key={task.id} className="reminder-item" onClick={() => { setEditingReminder({ ...task, column: task.column || "management" }); setShowEditDialog(true); }}>
-                  <div className="flex items-center gap-3">
-                    <div className="task-icon"><IconComponent /></div>
-                    <div><p className="text-sm font-medium">{task.name}</p><p className="text-xs text-secondary">за {task.days_before} {pluralUa(Number(task.days_before) || 0, "день", "дні", "днів")}</p></div>
-                  </div>
-                  <Edit className="w-4 h-4 text-secondary" />
-                </div>
-              );
-            })}
-            <button className="mt-3 w-full h-11 rounded-full bg-[#F1EEE7] ring-1 ring-transparent hover:bg-black/5 transition-colors text-sm font-medium inline-flex items-center justify-center gap-1.5"
-              onClick={() => { setNewReminder({ name: "", days_before: 7, column: "management", frequency: "event", is_announcement: false, is_teamwork: false, series_master_only: false, condition: null }); setShowAddDialog(true); }}>
-              <Plus className="w-4 h-4" />новий таск
+              ))}
+            </div>
+            {tasks.length === 0 && <p className="m-c m-set-empty">немає завдань</p>}
+            <button type="button" className="m-txt m-set-add" onClick={openAdd}>
+              <Plus strokeWidth={1.5} aria-hidden="true" />новий таск
             </button>
-          </div>
+          </>
         )}
 
-        {activeTab === "smm" && (
-          <div className="section-card">
-            <p className="text-xs text-secondary mb-4">автоматичні завдання для SMM команди</p>
-            {(allTaskDefs.smm || []).sort((a, b) => b.days_before - a.days_before).map(task => {
-              const IconComponent = getIconComponent(task.icon || SMM_ICONS[task.id] || "instagram");
-              return (
-                <div key={task.id} className="reminder-item" onClick={() => { setEditingSMM({ ...task, column: task.column || "smm", icon: task.icon || SMM_ICONS[task.id] || "instagram" }); setShowEditSMMDialog(true); }}>
-                  <div className="flex items-center gap-3">
-                    <div className="task-icon"><IconComponent /></div>
-                    <div><p className="text-sm font-medium">{task.name}</p><p className="text-xs text-secondary">за {task.days_before} {pluralUa(Number(task.days_before) || 0, "день", "дні", "днів")}</p></div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {task.is_announcement && <span className="text-xs text-secondary">анонс</span>}
-                    {task.is_teamwork && <span className="text-xs text-secondary">тімворк</span>}
-                    <Edit className="w-4 h-4 text-secondary" />
-                  </div>
-                </div>
-              );
-            })}
-            <button className="mt-3 w-full h-11 rounded-full bg-[#F1EEE7] ring-1 ring-transparent hover:bg-black/5 transition-colors text-sm font-medium inline-flex items-center justify-center gap-1.5"
-              onClick={() => { setNewReminder({ name: "", days_before: 7, column: "smm", frequency: "event", is_announcement: false, is_teamwork: false, series_master_only: false, condition: null }); setShowAddDialog(true); }}>
-              <Plus className="w-4 h-4" />новий таск
-            </button>
-          </div>
-        )}
-
-        {activeTab === "marketing" && (
-          <div className="section-card">
-            <p className="text-xs text-secondary mb-4">завдання маркетингу для кожної події</p>
-            {(allTaskDefs.marketing || []).sort((a, b) => b.days_before - a.days_before).map(task => {
-              const IconComponent = getIconComponent(task.icon || "circle");
-              return (
-                <div key={task.id} className="reminder-item" onClick={() => { setEditingSMM({ ...task, column: task.column || "marketing", icon: task.icon || "circle" }); setShowEditSMMDialog(true); }}>
-                  <div className="flex items-center gap-3">
-                    <div className="task-icon"><IconComponent /></div>
-                    <div><p className="text-sm font-medium">{task.name}</p><p className="text-xs text-secondary">за {task.days_before} {pluralUa(Number(task.days_before) || 0, "день", "дні", "днів")}</p></div>
-                  </div>
-                  <Edit className="w-4 h-4 text-secondary" />
-                </div>
-              );
-            })}
-            {(allTaskDefs.marketing || []).length === 0 && <p className="text-center text-secondary text-sm py-4">немає завдань</p>}
-            <button className="mt-3 w-full h-11 rounded-full bg-[#F1EEE7] ring-1 ring-transparent hover:bg-black/5 transition-colors text-sm font-medium inline-flex items-center justify-center gap-1.5"
-              onClick={() => { setNewReminder({ name: "", days_before: 7, column: "marketing", frequency: "event", is_announcement: false, is_teamwork: false, series_master_only: false, condition: null }); setShowAddDialog(true); }}>
-              <Plus className="w-4 h-4" />новий таск
-            </button>
-          </div>
-        )}
       </div>
 
-      {/* Add Dialog */}
-      <Dialog open={showAddDialog} onOpenChange={setShowAddDialog}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>новий таск</DialogTitle>
-            <DialogDescription>система буде створювати його автоматично для кожної події</DialogDescription>
-          </DialogHeader>
-          <TaskDefEditor
-            draft={newReminder}
-            setDraft={setNewReminder}
-          />
-          <DialogFooter className="mt-6">
-            <button className="btn-dark w-full h-11" onClick={async () => {
-              if (!newReminder.name?.trim()) return;
-              try {
-                const freq = newReminder.frequency || "event";
-                const payload = {
-                  name: newReminder.name,
-                  days_before: parseInt(newReminder.days_before) || 0,
-                  column: newReminder.column || activeTab,
-                  frequency: freq,
-                  is_teamwork: !!newReminder.is_teamwork,
-                };
-                if (freq === "event") {
-                  payload.is_announcement = !!newReminder.is_announcement;
-                  payload.series_master_only = !!newReminder.series_master_only;
-                  payload.condition = newReminder.condition || null;
-                }
-                await api.createTaskDef(payload);
-                toast.success("додано!");
-                refreshSMMTasksDefinition();
-                refreshEvents();
-                setShowAddDialog(false);
-                setNewReminder({ name: "", days_before: 7, column: activeTab, frequency: "event", is_announcement: false, is_teamwork: false, series_master_only: false, condition: null });
-              } catch { toast.error("помилка"); }
-            }}>створити</button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Edit Dialog (management) — full editor with column / flags / delete */}
-      <Dialog open={showEditDialog} onOpenChange={setShowEditDialog}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>редагувати таск</DialogTitle>
-            <DialogDescription>зміни записуються в історію — можна відкотити</DialogDescription>
-          </DialogHeader>
-          {editingReminder && (
-            <TaskDefEditor
-              draft={editingReminder}
-              setDraft={setEditingReminder}
-            />
-          )}
-          <DialogFooter className="mt-6 flex gap-2">
-            <DeleteTaskDefButton task={editingReminder} afterChange={afterTaskDefChange} onDeleted={() => setShowEditDialog(false)} />
-            <button className="btn-dark flex-1 h-11" onClick={handleSaveTaskDef}>зберегти</button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* SMM/Marketing Edit Dialog — full editor */}
-      <Dialog open={showEditSMMDialog} onOpenChange={setShowEditSMMDialog}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>редагувати таск</DialogTitle>
-            <DialogDescription>зміни записуються в історію — можна відкотити</DialogDescription>
-          </DialogHeader>
-          {editingSMM && (
-            <TaskDefEditor
-              draft={editingSMM}
-              setDraft={setEditingSMM}
-            />
-          )}
-          <DialogFooter className="mt-6 flex gap-2">
-            <DeleteTaskDefButton task={editingSMM} afterChange={afterTaskDefChange} onDeleted={() => setShowEditSMMDialog(false)} />
-            <button className="btn-dark flex-1 h-11" onClick={async () => {
-              if (!editingSMM) return;
-              const freq = editingSMM.frequency || "event";
-              const payload = {
-                name: editingSMM.name,
-                days_before: parseInt(editingSMM.days_before) || 0,
-                column: editingSMM.column,
-                frequency: freq,
-                is_teamwork: !!editingSMM.is_teamwork,
-              };
-              if (freq === "event") {
-                payload.is_announcement = !!editingSMM.is_announcement;
-                payload.series_master_only = !!editingSMM.series_master_only;
-                payload.condition = editingSMM.condition || null;
-              }
-              try { await api.editTaskDef(editingSMM.id, payload); toast.success("збережено!"); refreshSMMTasksDefinition(); refreshEvents(); setShowEditSMMDialog(false); }
-              catch { toast.error("помилка"); }
-            }}>зберегти</button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {renderSheet({ open: showAddDialog, onOpenChange: setShowAddDialog, title: "новий таск", desc: "система створюватиме його автоматично для кожної події", draft: newReminder, setDraft: setNewReminder, submitLabel: "створити", onSubmit: handleCreateMobile })}
+      {renderSheet({ open: showEditDialog, onOpenChange: setShowEditDialog, title: "редагувати таск", desc: "зміни записуються в історію—можна відкотити", draft: editingReminder, setDraft: setEditingReminder, submitLabel: "зберегти", onSubmit: handleSaveTaskDef, deleteTask: editingReminder })}
+      {renderSheet({ open: showEditSMMDialog, onOpenChange: setShowEditSMMDialog, title: "редагувати таск", desc: "зміни записуються в історію—можна відкотити", draft: editingSMM, setDraft: setEditingSMM, submitLabel: "зберегти", onSubmit: handleSaveSMMMobile, deleteTask: editingSMM })}
 
       <BottomNav />
     </div>
@@ -9587,86 +9205,225 @@ const DesktopDashboard = () => {
 };
 
 // Settings Content for modals - with 4 columns layout
-const AltegioHealthSection = ({ mobile = false, mui = false }) => {
-  const [open, setOpen] = useState(false);
+const SETTINGS_SECTIONS = [
+  ["connections", "підключення"],
+  ["unpaid", "записи без оплати"],
+  ["tasks", "автоматичні завдання"],
+];
+
+const SettingsSections = ({ value, onChange, mobile = false }) => (
+  <nav className={mobile ? "m-tabs m-set-tabs settings-sections" : "settings-tabs settings-sections"} aria-label="розділи налаштувань">
+    {SETTINGS_SECTIONS.map(([key, label]) => (
+      <button key={key} type="button" className={mobile ? `m-tab${value === key ? " is-active" : ""}` : `settings-tab${value === key ? " active" : ""}`}
+        aria-pressed={value === key} onClick={() => onChange(key)}>{label}</button>
+    ))}
+  </nav>
+);
+
+const accessState = (check) => {
+  if (check?.status === "ok") return "ok";
+  if (check?.reason === "missing_config") return "offline";
+  return "error";
+};
+
+const ACCESS_STATUS_LABELS = {
+  ok: "підключено",
+  offline: "не підключено",
+  error: "не вдалося перевірити",
+  pending: "ще не перевірено",
+};
+
+const ACCESS_CHECK_TIME = new Intl.DateTimeFormat("uk-UA", {
+  dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Kyiv",
+});
+
+const AccessRow = ({ name, state, checkedAt, note }) => (
+  <div className="settings-access-row" data-service={name}>
+    <div className="settings-access-title">
+      <h3>{name}</h3>
+      <span className="settings-state" data-state={state}>{ACCESS_STATUS_LABELS[state]}</span>
+    </div>
+    <p>остання перевірка{checkedAt && Number.isFinite(Date.parse(checkedAt))
+      ? <> · <time dateTime={checkedAt}>{ACCESS_CHECK_TIME.format(new Date(checkedAt))} (Київ)</time></>
+      : " · час недоступний"}</p>
+    {note && <p className="settings-action-note">{note}</p>}
+  </div>
+);
+
+const SettingsConnections = ({ mobile = false }) => {
+  const { googleCalendarStatus: calendar, refreshGoogleStatus } = useApp();
+  const [snapshot, setSnapshot] = useState(undefined);
+  const [altegio, setAltegio] = useState(null);
+  const [calendarAction, setCalendarAction] = useState(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const config = { signal: controller.signal };
+    axios.get(`${API}/health/access`, config)
+      .then(({ data }) => setSnapshot(data))
+      .catch(() => { if (!controller.signal.aborted) setSnapshot(null); });
+    axios.get(`${API}/altegio/status`, config)
+      .then(({ data }) => setAltegio(data))
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+
+  const updateCalendar = async (action) => {
+    setCalendarAction(action);
+    try {
+      if (action === "connect") {
+        const { data } = await axios.get(`${API}/oauth/calendar/login`);
+        window.location.href = data.authorization_url;
+      } else if (action === "disconnect") {
+        await axios.post(`${API}/oauth/calendar/disconnect`);
+        await refreshGoogleStatus();
+        toast.success("google календар відключено");
+      } else {
+        const { data } = await axios.post(`${API}/calendar/export-all`);
+        if (data.exported_count > 0) toast.success(`експортовано подій: ${data.exported_count}`);
+        else toast.info("немає нових подій для експорту");
+      }
+    } catch {
+      toast.error({
+        connect: "не вдалося підключити календар",
+        disconnect: "не вдалося відключити календар",
+        export: "не вдалося експортувати події",
+      }[action]);
+    } finally {
+      setCalendarAction(null);
+    }
+  };
+
+  const checks = snapshot?.checks || {};
+  const defaultState = snapshot === undefined || snapshot?.status === "pending" ? "pending" : "error";
+  const stateFor = (key) => checks[key] ? accessState(checks[key]) : defaultState;
+  const checkedAt = (key) => checks[key] ? snapshot?.checked_at : null;
+  const calendarState = calendar === null ? "pending" : calendar.error ? "error" : calendar.connected ? "ok" : "offline";
+  const altegioUnconfigured = altegio?.connected === false || altegio?.push_enabled === false;
+  const altegioState = altegioUnconfigured ? "offline" : stateFor("altegio");
+  const models = [
+    ["anthropic", "Claude", "перевір ключ і доступ до моделі в кабінеті Anthropic."],
+    ["openai", "OpenAI", "перевір ключ і доступ до моделі в кабінеті OpenAI."],
+  ].filter(([key]) => checks[key]);
+
+  return (
+    <section className="settings-workspace" aria-label="підключення">
+      <div className="settings-panel">
+        <AccessRow name="google календар" state={calendarState} note={{
+          ok: [calendar?.email, "нові події синхронізуються автоматично."].filter(Boolean).join(" · "),
+          offline: "підключи обліковий запис Google, щоб синхронізувати події.",
+          error: calendar?.error === "token_expired"
+            ? "підключи обліковий запис Google повторно."
+            : "перевір доступ до облікового запису Google й повтори підключення.",
+        }[calendarState]} />
+        {calendarState !== "pending" && (
+          <div className="settings-buttons">
+            {calendar?.connected ? (
+              <>
+                <button type="button" className="btn-subtle" disabled={!!calendarAction} onClick={() => updateCalendar("export")}>
+                  {calendarAction === "export" ? "експортую…" : "експортувати всі події"}
+                </button>
+                <button type="button" className="btn-subtle" disabled={!!calendarAction} onClick={() => updateCalendar("disconnect")}>відключити</button>
+              </>
+            ) : (
+              <button type="button" className="btn-subtle" disabled={!!calendarAction} onClick={() => updateCalendar("connect")}>
+                {calendarState === "error" ? "підключити повторно" : "підключити"}
+              </button>
+            )}
+          </div>
+        )}
+
+        <AccessRow name="Altegio" state={altegioState} checkedAt={checkedAt("altegio")}
+          note={altegioState === "offline" ? "попроси адміністратора налаштувати ключі Altegio."
+            : altegioState === "error" ? "перевір доступ до записів у Altegio та повідом адміністратора, якщо потрібен новий ключ." : null} />
+        {checks.altegio_push && (
+          <AccessRow name="Altegio · доступ для запису" state={stateFor("altegio_push")} checkedAt={checkedAt("altegio_push")}
+            note={stateFor("altegio_push") !== "ok" ? "перевір права цього облікового запису та його ключ у Altegio." : null} />
+        )}
+        {altegio?.connected === true && (
+          <details className="settings-detail">
+            <summary>синхронізація та послуги Altegio</summary>
+            <AltegioSyncSection />
+            <AltegioHealthSection />
+          </details>
+        )}
+
+        <AccessRow name="Telegram" state={stateFor("telegram")} checkedAt={checkedAt("telegram")}
+          note={stateFor("telegram") === "offline" ? "попроси адміністратора додати ключ бота з BotFather."
+            : stateFor("telegram") === "error" ? "перевір ключ основного бота в BotFather." : null} />
+        <details className="settings-detail settings-telegram">
+          <summary>налаштувати сповіщення в Telegram</summary>
+          <TelegramSettingsSection mui={mobile} />
+        </details>
+
+        <AccessRow name="Meta" state={stateFor("meta")} checkedAt={checkedAt("meta")}
+          note={stateFor("meta") === "offline" ? "попроси адміністратора налаштувати доступ до рекламного кабінету."
+            : stateFor("meta") === "error" ? (checks.meta?.reason === "billing"
+              ? "перевір стан оплати в Ads Manager."
+              : "перевір доступ і стан рекламного кабінету в Ads Manager.") : null} />
+
+        {models.length ? models.map(([key, name, note]) => (
+          <AccessRow key={key} name={`моделі · ${name}`} state={stateFor(key)} checkedAt={checkedAt(key)}
+            note={stateFor(key) === "ok" ? null : note} />
+        )) : (
+          <AccessRow name="моделі" state={stateFor("llm")} checkedAt={checkedAt("llm")}
+            note={stateFor("llm") === "offline" ? "попроси адміністратора додати ключ сервісу мовної моделі."
+              : stateFor("llm") === "error" ? "перевір ключ і доступ до моделі в кабінеті сервісу." : null} />
+        )}
+      </div>
+    </section>
+  );
+};
+
+const AltegioHealthSection = () => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   const load = async () => {
     setLoading(true);
+    setFailed(false);
     try {
-      const r = await axios.get(`${API}/altegio/services-health`);
-      setData(r.data);
-    } catch { toast.error("не вдалося перевірити сервіси"); }
-    finally { setLoading(false); }
+      const response = await axios.get(`${API}/altegio/services-health`);
+      setData(response.data);
+    } catch {
+      setData(null);
+      setFailed(true);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const ISSUE_LABELS = {
+  const issueLabels = {
     online_off: "онлайн-запис вимкнено",
     no_staff: "не призначена учаснику команди",
-    not_group: "не групова / 0 місць",
+    not_group: "немає групового запису або місць",
     prepaid_off: "без передоплати",
   };
 
-  if (mui) {
-    const toggle = () => { const next = !open; setOpen(next); if (next && !data) load(); };
-    return (
-      <>
-        <button type="button" className="m-row m-task-row" aria-expanded={open} onClick={toggle} disabled={loading}>
-          <span className="m-b m-task-row-label">здоровʼя сервісів</span>
-          <span className="m-c m-task-row-value">{loading ? "перевіряю…" : ""}</span>
-          <ChevronDown className="m-task-chev" strokeWidth={1.6} style={{ transform: open ? "rotate(180deg)" : "none" }} />
-        </button>
-        {open && data && (
-          <>
-            {data.services.map(s => (
-              <div key={s.id} className="m-row">
-                <span className={`m-dot${s.ok ? "" : " m-dot--warn"}`} aria-label={s.ok ? "ок" : "є проблеми"} />
-                <span className="m-set-main">
-                  <span className="m-b m-ellipsis">{s.title}</span>
-                  {!s.ok && <span className="m-c m-red">{s.issues.map(i => ISSUE_LABELS[i] || i).join(" · ")}</span>}
-                </span>
-                <span className="m-c">{s.price > 0 ? `${s.price} ₴` : "free"}</span>
-              </div>
-            ))}
-            <div className="m-set-actions m-set-actions--row">
-              <button type="button" className="m-txt m-set-flush" onClick={load} disabled={loading}>оновити</button>
-              <a href={data.altegio_services_url} target="_blank" rel="noopener noreferrer" className="m-txt m-set-link">
-                <ExternalLink className="w-4 h-4" strokeWidth={1.5} />відкрити Altegio
-              </a>
-            </div>
-          </>
-        )}
-      </>
-    );
-  }
-
   return (
-    <div className={mobile ? "" : "pt-2 border-t border-[#E8E5DC]"}>
-      <button className={mobile ? "btn-subtle w-full !h-11" : "btn-subtle w-full text-xs !h-7"} onClick={() => { const next = !open; setOpen(next); if (next && !data) load(); }} disabled={loading}>
-        <Heart className={mobile ? "w-4 h-4" : "w-3.5 h-3.5"} /><span>{loading ? "перевіряю..." : open ? "сховати здоровʼя сервісів" : "здоровʼя сервісів Altegio"}</span>
-      </button>
-      {open && data && (
-        <div className="mt-2 space-y-0.5">
-          {data.services.map(s => (
-            <div key={s.id} className={mobile ? "reminder-item !py-2.5" : "reminder-item !py-1.5"}>
-              <div className="flex items-center gap-2 min-w-0">
-                <span className={s.ok ? "text-green-600" : "text-amber-600"}>{s.ok ? "✓" : "!"}</span>
-                <div className="min-w-0">
-                  <p className={`font-medium ${mobile ? "text-sm" : "text-xs truncate"}`}>{s.title}</p>
-                  {!s.ok && <p className={mobile ? "text-xs text-amber-700" : "text-[10px] text-amber-700"}>{s.issues.map(i => ISSUE_LABELS[i] || i).join(" · ")}</p>}
-                </div>
+    <div className="settings-detail">
+      <div className="settings-row">
+        <h3>стан послуг</h3>
+        <button type="button" className="btn-subtle" onClick={load} disabled={loading}>
+          {loading ? "перевіряю…" : data ? "оновити стан послуг" : "перевірити послуги"}
+        </button>
+      </div>
+      {failed && <p role="status">не вдалося перевірити послуги. перевір доступ в Altegio й повтори.</p>}
+      {data && (
+        <>
+          {data.services.length === 0 && <p>Altegio не повернуло активних послуг.</p>}
+          {data.services.map(service => (
+            <div key={service.id} className="settings-row">
+              <div>
+                <h4>{service.title}</h4>
+                <p>{service.ok ? "працює" : service.issues.map(issue => issueLabels[issue] || issue).join(" · ")}</p>
               </div>
-              <span className={`${mobile ? "text-xs" : "text-[10px]"} text-secondary whitespace-nowrap`}>{s.price > 0 ? `${s.price} ₴` : "free"}</span>
+              <span>{service.price > 0 ? `${service.price} ₴` : "безкоштовно"}</span>
             </div>
           ))}
-          <div className="flex items-center justify-between pt-1">
-            <button className={mobile ? "text-sm text-secondary panel-action min-h-[44px]" : "text-[10px] text-secondary panel-action"} onClick={load}>оновити</button>
-            <a href={data.altegio_services_url} target="_blank" rel="noopener noreferrer" className={`${mobile ? "text-sm min-h-[44px]" : "text-[10px]"} text-secondary underline inline-flex items-center gap-1`}>
-              <ExternalLink className="w-3 h-3" /> відкрити Altegio
-            </a>
-          </div>
-        </div>
+          <a className="btn-subtle" href={data.altegio_services_url} target="_blank" rel="noopener noreferrer">відкрити Altegio <ExternalLink size={16} /></a>
+        </>
       )}
     </div>
   );
@@ -9720,122 +9477,81 @@ const TaskDraftsSection = ({ eventId }) => {
   );
 };
 
-const UnpaidBookingsSection = ({ mobile = false, mui = false }) => {
-  const [open, setOpen] = useState(false);
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(false);
+const UnpaidBookingsSection = () => {
+  const [result, setResult] = useState({ state: "loading" });
   const [busy, setBusy] = useState(null);
 
-  const load = async () => {
-    setLoading(true);
+  const load = async (signal) => {
+    setResult({ state: "loading" });
     try {
-      const r = await axios.get(`${API}/altegio/unpaid`);
-      setData(r.data);
-    } catch { toast.error("не вдалося отримати записи з Altegio"); }
-    finally { setLoading(false); }
+      const { data: config } = await axios.get(`${API}/altegio/status`, { signal });
+      if (config.connected === false || config.push_enabled === false) {
+        setResult({ state: "offline" });
+        return;
+      }
+      const { data } = await axios.get(`${API}/altegio/unpaid`, { signal });
+      setResult({ state: "ready", data });
+    } catch {
+      if (!signal?.aborted) setResult({ state: "error" });
+    }
   };
 
-  const release = async (rec) => {
-    setBusy(rec.record_id);
+  useEffect(() => {
+    const controller = new AbortController();
+    load(controller.signal);
+    return () => controller.abort();
+  }, []);
+
+  const release = async (record) => {
+    setBusy(record.record_id);
     try {
-      await axios.post(`${API}/altegio/records/${rec.record_id}/release`);
-      toast.success(`бронь знято: ${rec.client || "без імені"}`);
+      await axios.post(`${API}/altegio/records/${record.record_id}/release`);
+      toast.success(`бронь знято: ${record.client || "без імені"}`);
       await load();
-    } catch { toast.error("Altegio не дав зняти бронь"); }
-    finally { setBusy(null); }
+    } catch {
+      toast.error("Altegio не дав зняти бронь");
+    } finally {
+      setBusy(null);
+    }
   };
 
-  const label = (rec) => {
-    const hours = Math.floor((rec.age_minutes || 0) / 60);
-    const held = hours >= 1 ? `${hours} год` : `${rec.age_minutes || 0} хв`;
-    return `${rec.seats} місць · ${Math.round(rec.amount)} ₴ · тримає ${held}`;
+  const { state, data } = result;
+  const messages = {
+    loading: "перевіряю записи…",
+    offline: "Altegio не підключено. звернися до адміністратора, щоб налаштувати доступ.",
+    error: "не вдалося перевірити записи. перевір доступ до Altegio й онови список.",
+    ready: data?.records.length === 0 ? "немає записів без оплати за цей період." : null,
   };
-
-  const rows = data?.records || [];
-  const title = loading ? "перевіряю…" : rows.length ? `${rows.length} без оплати` : data ? "усі оплачені" : "";
-
-  if (mui) {
-    const toggle = () => { const next = !open; setOpen(next); if (next && !data) load(); };
-    return (
-      <>
-        <button type="button" className="m-row m-task-row" aria-expanded={open} onClick={toggle} disabled={loading}>
-          <span className="m-b m-task-row-label">записи без оплати</span>
-          <span className="m-c m-task-row-value">{title}</span>
-          <ChevronDown className="m-task-chev" strokeWidth={1.6} style={{ transform: open ? "rotate(180deg)" : "none" }} />
-        </button>
-        {open && data && (
-          <>
-            {rows.map(rec => (
-              <div key={rec.record_id} className="m-row">
-                <span className="m-dot m-dot--warn" aria-label="без оплати" />
-                <span className="m-set-main">
-                  <span className="m-b m-ellipsis">{rec.client || "без імені"} · {rec.title}</span>
-                  <span className="m-c m-red">{label(rec)}</span>
-                </span>
-                <button type="button" className="m-txt" disabled={busy === rec.record_id} onClick={() => release(rec)}>зняти</button>
-              </div>
-            ))}
-            <div className="m-set-actions m-set-actions--row">
-              <button type="button" className="m-txt m-set-flush" onClick={load} disabled={loading}>оновити</button>
-              <span className="m-c">автозняття через {data.hold_minutes || 0} хв</span>
-            </div>
-          </>
-        )}
-      </>
-    );
-  }
 
   return (
-    <div className={mobile ? "" : "pt-2 border-t border-[#E8E5DC]"}>
-      <button className={mobile ? "btn-subtle w-full !h-11" : "btn-subtle w-full text-xs !h-7"} onClick={() => { const next = !open; setOpen(next); if (next && !data) load(); }} disabled={loading}>
-        <AlertTriangle className={mobile ? "w-4 h-4" : "w-3.5 h-3.5"} /><span>{loading ? "перевіряю..." : open ? "сховати записи без оплати" : "записи без оплати"}</span>
-      </button>
-      {open && data && (
-        <div className="mt-2 space-y-0.5">
-          {rows.length === 0 && <p className={mobile ? "text-sm text-secondary" : "text-xs text-secondary"}>усі записи оплачені</p>}
-          {rows.map(rec => (
-            <div key={rec.record_id} className={mobile ? "reminder-item !py-2.5" : "reminder-item !py-1.5"}>
-              <div className="min-w-0">
-                <p className={`font-medium ${mobile ? "text-sm" : "text-xs truncate"}`}>{rec.client || "без імені"} · {rec.title}</p>
-                <p className={mobile ? "text-xs text-amber-700" : "text-[10px] text-amber-700"}>{label(rec)}</p>
-              </div>
-              <button className={`${mobile ? "text-sm min-h-[44px]" : "text-[10px]"} text-secondary panel-action whitespace-nowrap`} disabled={busy === rec.record_id} onClick={() => release(rec)}>зняти бронь</button>
+    <section className="settings-workspace" aria-label="записи без оплати">
+      <div className="settings-panel settings-unpaid">
+        <h2>записи без оплати</h2>
+        <p>тут онлайн-бронювання на платні події від сьогодні до дати через 120 днів, якщо оплата у візиті не відображена. Ручні й видалені записи сюди не потрапляють.</p>
+        <p>перед зняттям броні перевір в Altegio статус оплати у візиті й депозит клієнта: гроші могли надійти на депозит.</p>
+        {messages[state] && <p className="settings-action-note" role="status">{messages[state]}</p>}
+        {data?.records.map(record => (
+          <div key={record.record_id} className="settings-row">
+            <div>
+              <h3>{record.client || "без імені"} · {record.title}</h3>
+              <p>{record.seats} місць · {Math.round(record.amount)} ₴{record.age_minutes != null && ` · бронь ${record.age_minutes} хв`}</p>
+              {record.covered_by_deposit && <p className="settings-action-note">депозит покриває суму · перевір оплату перед зняттям</p>}
             </div>
-          ))}
-          <div className="flex items-center justify-between pt-1">
-            <button className={mobile ? "text-sm text-secondary panel-action min-h-[44px]" : "text-[10px] text-secondary panel-action"} onClick={load}>оновити</button>
-            <span className={`${mobile ? "text-sm" : "text-[10px]"} text-secondary`}>автозняття через {data.hold_minutes || 0} хв</span>
+            <button type="button" className="btn-subtle" disabled={busy !== null} onClick={() => release(record)}>зняти бронь</button>
           </div>
+        ))}
+        <div className="settings-row">
+          <button type="button" className="btn-subtle" disabled={state === "loading" || busy !== null} onClick={() => load()}>оновити список</button>
+          {data && <p>{data.hold_minutes > 0 ? `автозняття через ${data.hold_minutes} хв` : "автозняття вимкнено"}</p>}
         </div>
-      )}
-    </div>
+      </div>
+    </section>
   );
 };
 
 const SettingsContent = () => {
-  const { settings, refreshSettings, refreshSMMTasksDefinition, refreshEvents, allTaskDefs, googleCalendarStatus, refreshGoogleStatus } = useApp();
-  const [exportingAll, setExportingAll] = useState(false);
-  const [altegioConnected, setAltegioConnected] = useState(false);
-
-  useEffect(() => {
-    axios.get(`${API}/altegio/status`).then(r => setAltegioConnected(r.data?.connected || false)).catch(() => {});
-  }, []);
-
-  const handleGoogleConnect = async () => {
-    try { const response = await axios.get(`${API}/oauth/calendar/login`); window.location.href = response.data.authorization_url; }
-    catch { toast.error("помилка підключення"); }
-  };
-  const handleGoogleDisconnect = async () => {
-    try { await axios.post(`${API}/oauth/calendar/disconnect`); refreshGoogleStatus(); toast.success("Google Calendar відключено"); }
-    catch { toast.error("помилка"); }
-  };
-  const handleExportAllEvents = async () => {
-    setExportingAll(true);
-    try { const response = await axios.post(`${API}/calendar/export-all`); response.data.exported_count > 0 ? toast.success(`Експортовано ${response.data.exported_count} подій`) : toast.info("Немає нових подій для експорту"); }
-    catch { toast.error("Помилка експорту"); }
-    finally { setExportingAll(false); }
-  };
-
+  const { refreshSMMTasksDefinition, refreshEvents, allTaskDefs } = useApp();
+  const [section, setSection] = useState("connections");
   const [editTask, setEditTask] = useState(null); // full draft of task being edited
   const [showAddTaskDialog, setShowAddTaskDialog] = useState(false);
   const [newTaskDraft, setNewTaskDraft] = useState({ name: "", days_before: 7, column: "management", is_announcement: false, is_teamwork: false, series_master_only: false });
@@ -9936,50 +9652,12 @@ const SettingsContent = () => {
   };
 
   return (
-    <>
-    <div className="desktop-columns-4" data-testid="settings-list">
-      {/* Column 1: Automation */}
-      <div className="desktop-column work-panel panel-sand">
-        <div className="px-4 py-3">
-          <span className="text-sm font-semibold tracking-wide">ІНШЕ</span>
-        </div>
-        <div className="column-content space-y-4">
-          <div>
-            <p className="text-xs text-secondary font-medium mb-2 uppercase tracking-wider">автоматизація</p>
-            <div className="space-y-1">
-              <div className="reminder-item !py-2">
-                <div className="flex items-center gap-3">
-                  <div className="task-icon"><CalendarIcon /></div>
-                  <div><p className="font-medium text-sm">Google Calendar</p><p className="text-xs text-secondary">{googleCalendarStatus.connected ? (googleCalendarStatus.email || "підключено") : "не підключено"}</p></div>
-                </div>
-                {!googleCalendarStatus.connected ? (
-                  <button className="btn-dark text-xs px-2 py-1" onClick={handleGoogleConnect}>підключити</button>
-                ) : (
-                  <button className="text-red-500 text-xs" onClick={handleGoogleDisconnect}>відключити</button>
-                )}
-              </div>
-              {googleCalendarStatus.connected && (
-                <button className="btn-subtle w-full text-xs !h-7" onClick={handleExportAllEvents} disabled={exportingAll}>
-                  <ExternalLink className="w-3.5 h-3.5" /><span>{exportingAll ? "експортую..." : "експортувати всі"}</span>
-                </button>
-              )}
-              <div className="reminder-item !py-2 border-t border-[#E8E5DC]">
-                <div className="flex items-center gap-3">
-                  <div className="task-icon"><ExternalLink /></div>
-                  <div><p className="font-medium text-sm">Altegio</p><p className="text-xs text-secondary">{altegioConnected ? "підключено" : "не підключено"}</p></div>
-                </div>
-                <span className={`text-xs ${altegioConnected ? 'text-green-600' : 'text-secondary'}`}>{altegioConnected ? "активний" : "—"}</span>
-              </div>
-              <AltegioHealthSection />
-              <UnpaidBookingsSection />
-              <div className="pt-2 border-t border-[#E8E5DC]">
-                <TelegramSettingsSection compact />
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
+    <div className="settings-desktop">
+      <SettingsSections value={section} onChange={setSection} />
+      {section === "connections" && <SettingsConnections />}
+      {section === "unpaid" && <UnpaidBookingsSection />}
+      {section === "tasks" && (
+    <div className="desktop-columns-4 settings-task-columns" data-testid="settings-list">
       {/* Column 2: MANAGER + daily + monthly */}
       <div className="desktop-column work-panel panel-sand">
         <div className="px-4 py-3 flex items-center justify-between">
@@ -10074,6 +9752,7 @@ const SettingsContent = () => {
         </div>
       </div>
     </div>
+      )}
     {editTask && (
       <Dialog open={!!editTask} onOpenChange={() => setEditTask(null)}>
         <DialogContent className="sm:max-w-md">
@@ -10102,7 +9781,7 @@ const SettingsContent = () => {
         </DialogFooter>
       </DialogContent>
     </Dialog>
-    </>
+    </div>
   );
 };
 // ==================== ГРОШІ ====================
@@ -12717,7 +12396,7 @@ function App() {
   const [standaloneTasks, setStandaloneTasks] = useState([]);
   const [smmTasksDefinition, setSmmTasksDefinition] = useState([]);
   const [allTaskDefs, setAllTaskDefs] = useState({ management: [], smm: [], marketing: [], monthly: [], daily: [] });
-  const [googleCalendarStatus, setGoogleCalendarStatus] = useState({ connected: false, email: null });
+  const [googleCalendarStatus, setGoogleCalendarStatus] = useState(null);
   const [moneyEntryOnly] = useState(isMoneyEntryPage);
   const [loading, setLoading] = useState(!moneyEntryOnly);
   const [accessGranted, setAccessGranted] = useState(() => Boolean(getStoredAccessToken()));
@@ -12774,7 +12453,9 @@ function App() {
     try {
       const r = await axios.get(`${API}/oauth/calendar/status`);
       setGoogleCalendarStatus(r.data);
-    } catch (e) { console.error(e); }
+    } catch {
+      setGoogleCalendarStatus({ error: "unavailable" });
+    }
   };
 
   // Check for Google OAuth callback on mount
