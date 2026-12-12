@@ -1104,7 +1104,7 @@ FINANCE_DIRECTIONS = ("in", "out")
 FINANCE_STATUSES = ("confirmed", "pending")
 FINANCE_SOURCES = ("altegio", "voice", "manual", "recurring")
 
-# Фіксований список, щоб парсер голосу не вигадував нових категорій.
+# Початкові категорії для нової бази.
 FINANCE_CATEGORIES_IN = ("квитки", "інше")
 FINANCE_CATEGORIES_OUT = (
     "майстер", "зарплата", "оренда", "реклама",
@@ -9596,8 +9596,8 @@ def _finance_tx_date(raw: str) -> str:
 def _finance_tx_category(row: dict, direction: str) -> str:
     """Категорія для імпортованої транзакції.
 
-    Список категорій фіксований, тож назви статей Altegio зводимо до нього,
-    а повний текст статті лишаємо в комментарі запису.
+    Назву статті зіставляємо з початковою категорією, а її чинну назву
+    беремо за стабільним ідентифікатором під час імпорту.
     """
     title = ((row.get("expense") or {}).get("title") or "").strip().lower()
     if direction == "in":
@@ -9731,6 +9731,7 @@ async def _finance_sync_altegio(date_from: str, date_to: str) -> dict:
         return {"ok": False, "error": "Altegio не відповів", "created": 0, "updated": 0, "skipped": 0}
 
     event_by_record = await _finance_event_by_record(date_from, date_to)
+    await _finance_categories()
     created = updated = skipped = linked = 0
     now = datetime.now(timezone.utc).isoformat()
 
@@ -9755,7 +9756,6 @@ async def _finance_sync_altegio(date_from: str, date_to: str) -> dict:
             "date": _finance_tx_date(row.get("date")),
             "direction": direction,
             "amount": abs(amount),
-            "category": _finance_tx_category(row, direction),
             "counterparty": _finance_tx_counterparty(row),
             "event_id": event_by_record.get(int(record_id)) if record_id else None,
             "account": (row.get("account") or {}).get("title"),
@@ -9769,22 +9769,29 @@ async def _finance_sync_altegio(date_from: str, date_to: str) -> dict:
         if fields["event_id"]:
             linked += 1
         try:
-            result = await db.cash_entries.update_one(
-                {"altegio_transaction_id": transaction_id},
-                {
-                    "$set": fields,
-                    "$setOnInsert": {
-                        "id": str(uuid.uuid4()),
-                        "altegio_transaction_id": transaction_id,
-                        "created_at": now,
-                        "created_by": "altegio",
-                        "synced_at": now,
-                        "raw_text": None,
-                        "confidence": None,
-                    },
-                },
-                upsert=True,
-            )
+            selector = {"altegio_transaction_id": transaction_id}
+            result = await db.cash_entries.update_one(selector, {"$set": fields})
+            if not result.matched_count:
+                async with _finance_category_write():
+                    initial_name = _finance_tx_category(row, direction)
+                    current = await db.finance_categories.find_one(
+                        {"_id": f"default:{direction}:{initial_name}", "deleted": False},
+                        {"name": 1},
+                    )
+                    result = await db.cash_entries.update_one(
+                        selector,
+                        {"$set": fields, "$setOnInsert": {
+                            "category": current["name"] if current else "інше",
+                            "id": str(uuid.uuid4()),
+                            "altegio_transaction_id": transaction_id,
+                            "created_at": now,
+                            "created_by": "altegio",
+                            "synced_at": now,
+                            "raw_text": None,
+                            "confidence": None,
+                        }},
+                        upsert=True,
+                    )
         except DuplicateKeyError:
             skipped += 1
             continue
@@ -9910,11 +9917,169 @@ async def get_finance_summary(month: Optional[str] = None):
     }
 
 
-def _finance_validate(direction: str, category: str, status: str, source: str):
+from functools import wraps
+
+
+class FinanceCategoryCreate(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, min_length=1, max_length=64)]
+    direction: Literal["in", "out"]
+    starred: bool = False
+    order: Optional[int] = Field(default=None, ge=0)
+
+
+class FinanceCategoryUpdate(BaseModel):
+    name: Optional[Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, min_length=1, max_length=64)]] = None
+    starred: Optional[bool] = None
+    order: Optional[int] = Field(default=None, ge=0)
+
+
+async def _finance_categories() -> list[dict]:
+    collection = db.finance_categories
+    # The last default doubles as the seed marker. Deleted defaults stay in the collection.
+    if not await collection.find_one({"_id": "default:out:інше"}, {"_id": 1}):
+        await collection.create_index(
+            [("direction", 1), ("name", 1)], unique=True,
+            partialFilterExpression={"deleted": False}, name="active_finance_category",
+        )
+        defaults = []
+        for direction, names in (("in", FINANCE_CATEGORIES_IN), ("out", FINANCE_CATEGORIES_OUT)):
+            for order, name in enumerate(names):
+                category_id = f"default:{direction}:{name}"
+                defaults.append(UpdateOne(
+                    {"_id": category_id},
+                    {"$setOnInsert": {
+                        "id": category_id, "name": name, "direction": direction,
+                        "starred": False, "order": order, "deleted": False,
+                    }},
+                    upsert=True,
+                ))
+        await collection.bulk_write(defaults)
+    return await collection.find(
+        {"deleted": False}, {"_id": 0, "deleted": 0, "previous_name": 0},
+    ).sort([("order", 1), ("name", 1)]).to_list(None)
+
+
+async def _finish_finance_category_renames():
+    async for row in db.finance_categories.find({"previous_name": {"$exists": True}}):
+        direction, previous, name = row["direction"], row["previous_name"], row["name"]
+        if direction == "out":
+            await db.recurring_expenses.update_many({"category": previous}, {"$set": {"category": name}})
+        matches = {"direction": direction, "category": previous}
+        await db.cash_entries.update_many(
+            {**matches, "_id": {"$regex": "^entry-request:"}, "request_category": {"$exists": False}},
+            {"$set": {"request_category": previous}},
+        )
+        await db.cash_entries.update_many(matches, {"$set": {"category": name}})
+        await db.finance_categories.update_one({"_id": row["_id"]}, {"$unset": {"previous_name": ""}})
+
+
+@asynccontextmanager
+async def _finance_category_write():
+    lock = "finance_categories"
+    for _ in range(20):
+        owner = await _acquire_job_lock(lock, 120)
+        if owner:
+            try:
+                await _finish_finance_category_renames()
+                yield
+                return
+            finally:
+                await _release_job_lock(lock, owner)
+        await asyncio.sleep(0.05)
+    raise HTTPException(status_code=409, detail="категорії зараз оновлюються, повтори запит")
+
+
+def _with_finance_category_write(function):
+    @wraps(function)
+    async def write(*args, **kwargs):
+        async with _finance_category_write():
+            return await function(*args, **kwargs)
+
+    return write
+
+
+@api_router.get("/finance/categories")
+async def list_finance_categories():
+    if await db.finance_categories.find_one({"previous_name": {"$exists": True}}, {"_id": 1}):
+        async with _finance_category_write():
+            pass
+    return {"categories": await _finance_categories()}
+
+
+@api_router.post("/finance/categories", status_code=201)
+@_with_finance_category_write
+async def create_finance_category(payload: FinanceCategoryCreate):
+    categories = await _finance_categories()
+    row = payload.model_dump()
+    row["id"] = str(uuid.uuid4())
+    if row["order"] is None:
+        row["order"] = 1 + max(
+            (item["order"] for item in categories if item["direction"] == payload.direction and item["name"] != "інше"),
+            default=-1,
+        )
+    try:
+        restored = await db.finance_categories.find_one_and_update(
+            {"direction": payload.direction, "name": payload.name, "deleted": True},
+            {"$set": {"starred": row["starred"], "order": row["order"], "deleted": False}},
+            return_document=ReturnDocument.AFTER,
+        )
+        if restored:
+            row["id"] = restored["id"]
+        else:
+            await db.finance_categories.insert_one({**row, "_id": row["id"], "deleted": False})
+    except DuplicateKeyError as error:
+        raise HTTPException(status_code=409, detail="категорія з такою назвою вже є") from error
+    return row
+
+
+async def _get_finance_category(category_id: str) -> dict:
+    row = await db.finance_categories.find_one(
+        {"_id": category_id, "deleted": False}, {"_id": 0, "deleted": 0},
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="категорію не знайдено")
+    return row
+
+
+@api_router.patch("/finance/categories/{category_id}")
+@_with_finance_category_write
+async def update_finance_category(category_id: str, payload: FinanceCategoryUpdate):
+    row = await _get_finance_category(category_id)
+    changes = payload.model_dump(exclude_none=True)
+    if changes.get("name", row["name"]) != row["name"]:
+        if row["name"] == "інше":
+            raise HTTPException(status_code=400, detail="категорію «інше» не можна перейменувати")
+        archived = await db.finance_categories.find_one(
+            {"direction": row["direction"], "name": changes["name"], "deleted": True},
+            {"_id": 1},
+        )
+        if archived:
+            raise HTTPException(status_code=409, detail="цю категорію видалено. її можна відновити додаванням")
+        changes["previous_name"] = row["name"]
+    if changes:
+        try:
+            await db.finance_categories.update_one({"_id": category_id}, {"$set": changes})
+        except DuplicateKeyError as error:
+            raise HTTPException(status_code=409, detail="категорія з такою назвою вже є") from error
+        await _finish_finance_category_renames()
+    return await _get_finance_category(category_id)
+
+
+@api_router.delete("/finance/categories/{category_id}")
+@_with_finance_category_write
+async def delete_finance_category(category_id: str):
+    row = await _get_finance_category(category_id)
+    if row["name"] == "інше":
+        raise HTTPException(status_code=400, detail="категорію «інше» не можна видалити")
+    await db.finance_categories.update_one({"_id": category_id}, {"$set": {"deleted": True}})
+    return {"deleted": category_id}
+
+
+async def _finance_validate(direction: str, category: str, status: str, source: str, *, historical=False):
     if direction not in FINANCE_DIRECTIONS:
         raise HTTPException(status_code=400, detail="direction має бути \"in\" або \"out\"")
-    allowed = FINANCE_CATEGORIES_IN if direction == "in" else FINANCE_CATEGORIES_OUT
-    if category not in allowed:
+    allowed = [row["name"] for row in await _finance_categories() if row["direction"] == direction]
+    if category not in allowed and not historical:
         raise HTTPException(
             status_code=400,
             detail=f"категорія «{category}» не зі списку: {', '.join(allowed)}",
@@ -9990,7 +10155,8 @@ async def _post_saved_recurring_expense(rule):
 async def _post_due_recurring_expenses(today: date):
     cursor = db.recurring_expenses.find({"active": True, "day_of_month": {"$lte": today.day}})
     async for rule in cursor:
-        await _post_latest_recurring_expense(rule["id"], today)
+        async with _finance_category_write():
+            await _post_latest_recurring_expense(rule["id"], today)
 
 
 async def recurring_expenses_loop():
@@ -10018,21 +10184,24 @@ async def list_recurring_expenses():
 
 
 @api_router.post("/finance/recurring")
+@_with_finance_category_write
 async def create_recurring_expense(payload: RecurringExpenseCreate):
-    _finance_validate("out", payload.category, "confirmed", "recurring")
+    category = payload.category.strip().lower()
+    await _finance_validate("out", category, "confirmed", "recurring")
     rule_id = str(uuid.uuid4())
-    rule = dict(payload.model_dump(), id=rule_id, created_at=datetime.now(timezone.utc).isoformat())
+    rule = dict(payload.model_dump(), category=category, id=rule_id, created_at=datetime.now(timezone.utc).isoformat())
     await db.recurring_expenses.insert_one(dict(rule, _id=rule_id))
     return await _post_saved_recurring_expense(rule)
 
 
 @api_router.patch("/finance/recurring/{rule_id}")
+@_with_finance_category_write
 async def update_recurring_expense(rule_id: str, payload: RecurringExpenseUpdate):
     changes = payload.model_dump(exclude_unset=True)
     if any(value is None for key, value in changes.items() if key != "counterparty"):
         raise HTTPException(status_code=422, detail="лише контрагента можна очистити")
     if "category" in changes:
-        _finance_validate("out", changes["category"], "confirmed", "recurring")
+        changes["category"] = changes["category"].strip().lower()
     lock_name = f"recurring_expense:{rule_id}"
     for _ in range(20):
         owner = await _acquire_job_lock(lock_name, 120)
@@ -10049,6 +10218,12 @@ async def _patch_recurring_expense(rule_id: str, changes: dict):
     rule = await db.recurring_expenses.find_one({"_id": rule_id}, {"_id": 0})
     if rule is None:
         raise HTTPException(status_code=404, detail="постійну витрату не знайдено")
+
+    if "category" in changes:
+        await _finance_validate(
+            "out", changes["category"], "confirmed", "recurring",
+            historical=changes["category"] == rule["category"],
+        )
 
     today = date.fromisoformat(_today_kyiv())
     month = today.isoformat()[:7]
@@ -10116,8 +10291,13 @@ _RECURRING_HELP = (
     "Після категорії можна додати контрагента. Наприклад:\n"
     "/recurring Оренда зали | 2400 | 5 | оренда\n"
     "/recurring Зарплата Олі | 15000 | 10 | зарплата | Оля\n"
-    "Категорії: " + ", ".join(FINANCE_CATEGORIES_OUT)
 )
+
+
+async def _recurring_help():
+    return _RECURRING_HELP + "Категорії: " + ", ".join(
+        row["name"] for row in await _finance_categories() if row["direction"] == "out"
+    )
 
 
 async def _reply_recurring_list(message):
@@ -10145,7 +10325,7 @@ async def telegram_recurring_command(update, context):
         return
     parts = [part.strip() for part in " ".join(context.args).split("|")]
     if len(parts) not in (4, 5):
-        await update.message.reply_text(_RECURRING_HELP)
+        await update.message.reply_text(await _recurring_help())
         return
     title, amount, day, category = parts[:4]
     try:
@@ -10155,7 +10335,7 @@ async def telegram_recurring_command(update, context):
         )
         await create_recurring_expense(rule)
     except (ValidationError, HTTPException):
-        await update.message.reply_text("Перевір назву, додатну суму, число від 1 до 28 і категорію.\n" + _RECURRING_HELP)
+        await update.message.reply_text("Перевір назву, додатну суму, число від 1 до 28 і категорію.\n" + await _recurring_help())
         return
     await _reply_recurring_list(update.message)
 
@@ -10167,7 +10347,7 @@ async def telegram_recurring_callback(update, context):
         return
     if query.data == "rec:add":
         await query.answer()
-        await query.message.reply_text(_RECURRING_HELP)
+        await query.message.reply_text(await _recurring_help())
         return
     parts = query.data.split(":")
     if len(parts) != 3 or parts[1] not in ("on", "off"):
@@ -10183,28 +10363,40 @@ async def telegram_recurring_callback(update, context):
 
 
 @api_router.post("/finance/entries", response_model=CashEntry)
+@_with_finance_category_write
 async def create_cash_entry(payload: CashEntryCreate):
     if payload.source == "altegio":
         raise HTTPException(status_code=400, detail="записи Altegio створює тільки синк")
-    _finance_validate(payload.direction, payload.category, payload.status, payload.source)
     if payload.amount < 0:
         raise HTTPException(status_code=400, detail="сума не може бути відʼємною")
     data = payload.model_dump(exclude={"request_id"})
     data["date"] = payload.date or _today_kyiv()
+    data["category"] = payload.category.strip().lower()
+    if payload.request_id:
+        previous = await db.cash_entries.find_one({"_id": f"entry-request:{payload.request_id}"})
+        if previous:
+            return _replay_cash_request(previous, data)
+    await _finance_validate(payload.direction, data["category"], payload.status, payload.source)
     entry = CashEntry(**data)
     document = entry.model_dump()
     if payload.request_id:
         document["_id"] = f"entry-request:{payload.request_id}"
+        document["request_category"] = data["category"]
     try:
         await db.cash_entries.insert_one(document)
     except DuplicateKeyError:
         if not payload.request_id:
             raise
         previous = await db.cash_entries.find_one({"_id": document["_id"]})
-        if not previous or any(previous.get(k) != v for k, v in data.items()):
-            raise HTTPException(status_code=409, detail="Початковий запис уже збережено. Перевір його в грошах.")
-        return CashEntry(**previous)
+        return _replay_cash_request(previous, data)
     return entry
+
+
+def _replay_cash_request(previous, data):
+    original = {**previous, "category": previous.get("request_category", previous.get("category"))} if previous else {}
+    if not previous or any(original.get(k) != v for k, v in data.items()):
+        raise HTTPException(status_code=409, detail="Початковий запис уже збережено. Перевір його в грошах.")
+    return CashEntry(**previous)
 
 
 @api_router.get("/finance/requests/{request_id}", response_model=CashEntry)
@@ -10221,6 +10413,7 @@ async def save_cash_request(request_id: uuid.UUID, payload: CashEntryCreate):
 
 
 @api_router.patch("/finance/entries/{entry_id}")
+@_with_finance_category_write
 async def update_cash_entry(entry_id: str, payload: CashEntryUpdate):
     existing = await db.cash_entries.find_one({"id": entry_id}, {"_id": 0})
     if not existing:
@@ -10233,8 +10426,13 @@ async def update_cash_entry(entry_id: str, payload: CashEntryUpdate):
         return existing
     direction = updates.get("direction", existing.get("direction"))
     category = updates.get("category", existing.get("category"))
+    if "category" in updates:
+        category = updates["category"] = category.strip().lower()
     status = updates.get("status", existing.get("status"))
-    _finance_validate(direction, category, status, existing.get("source") or "manual")
+    await _finance_validate(
+        direction, category, status, existing.get("source") or "manual",
+        historical=(direction, category) == (existing["direction"], existing["category"]),
+    )
     if "amount" in updates and updates["amount"] < 0:
         raise HTTPException(status_code=400, detail="сума не може бути відʼємною")
 
@@ -10296,8 +10494,8 @@ FINANCE_PARSER_SYSTEM = """ти розбираєш репліки власник
   (за назвою або за днем). сумнів—event_id: null
 - якщо подію названо й день тижня вказано без точної дати—бери дату тієї
   події, а не найближчу таку суботу чи пʼятницю
-- гонорар майстра—це категорія «майстер», контрагент—імʼя майстра
-- зарплата своїй команді—категорія «зарплата»
+- гонорар майстра чи зарплату команди віднеси до відповідної категорії зі списку, якщо вона є
+- для гонорару контрагент—імʼя майстра
 
 відповідай самим JSON, без пояснень і без ```."""
 
@@ -10332,6 +10530,212 @@ async def _transcribe_audio(audio: bytes, filename: str = "voice.ogg") -> Option
         except Exception as e:
             logging.error(f"finance voice: {model} не впорався: {e}")
     return None
+
+
+_FINANCE_AUDIO_LIMIT = 10 * 1024 * 1024
+_FINANCE_AUDIO_SECONDS = 60
+
+
+def _webm_audio_duration(data: memoryview) -> float:
+    # MediaRecorder streams can omit Segment/Cluster sizes and the Duration element.
+    def vint(offset, *, identifier=False):
+        lead = data[offset]
+        width = 9 - lead.bit_length()
+        if not lead or offset + width > len(data):
+            raise ValueError("invalid EBML integer")
+        value = int.from_bytes(data[offset:offset + width], "big")
+        return (value if identifier else value & ((1 << (7 * width)) - 1)), width
+
+    def elements(start, end, *, cluster=False):
+        while start < end:
+            element, width = vint(start, identifier=True)
+            if cluster and element == 0x1F43B675:
+                return start
+            size, size_width = vint(start + width)
+            start += width + size_width
+            unknown = size == (1 << (7 * size_width)) - 1
+            if unknown and element not in (0x18538067, 0x1F43B675):
+                raise ValueError("invalid WebM size")
+            stop = end if unknown else start + size
+            if stop > end:
+                raise ValueError("truncated WebM")
+            next_element = yield element, start, stop, unknown
+            start = stop if next_element is None else next_element
+        return end
+
+    def block_end(start, stop, timestamp):
+        _, width = vint(start)
+        if start + width + 4 > stop or data[start + width + 2] & 0x06:
+            raise ValueError("unsupported WebM audio lacing")
+        offset = int.from_bytes(data[start + width:start + width + 2], "big", signed=True)
+        # Browser WebM uses Opus. The TOC gives the number and length of its frames.
+        toc = data[start + width + 3]
+        config, packing = toc >> 3, toc & 0x03
+        if config < 12:
+            milliseconds = (10, 20, 40, 60)[config % 4]
+        elif config < 16:
+            milliseconds = (10, 20)[config % 2]
+        else:
+            milliseconds = (2.5, 5, 10, 20)[config % 4]
+        if packing == 3 and start + width + 5 > stop:
+            raise ValueError("truncated Opus packet")
+        frames = (data[start + width + 4] & 0x3F) if packing == 3 else (1 if packing == 0 else 2)
+        return (timestamp + offset) * scale / 1_000_000_000 + frames * milliseconds / 1000
+
+    if bytes(data[:4]) != b"\x1a\x45\xdf\xa3":
+        raise ValueError("not WebM")
+    scale = 1_000_000
+    duration = 0.0
+    for element, start, stop, _ in elements(0, len(data)):
+        if element != 0x18538067:
+            continue
+        segment = elements(start, stop)
+        next_element = None
+        while True:
+            try:
+                child, lo, hi, unknown = segment.send(next_element)
+            except StopIteration:
+                break
+            next_element = None
+            if child == 0x1549A966:
+                for info, a, b, _ in elements(lo, hi):
+                    if info == 0x2AD7B1:
+                        scale = int.from_bytes(data[a:b], "big")
+                        if not scale:
+                            raise ValueError("invalid WebM time scale")
+            elif child == 0x1F43B675:
+                timestamp = 0
+                cluster = elements(lo, hi, cluster=unknown)
+                try:
+                    while True:
+                        item, a, b, _ = next(cluster)
+                        if item == 0xE7:
+                            timestamp = int.from_bytes(data[a:b], "big")
+                        elif item == 0xA3:
+                            duration = max(duration, block_end(a, b, timestamp))
+                        elif item == 0xA0:
+                            for block, x, y, _ in elements(a, b):
+                                if block == 0xA1:
+                                    duration = max(duration, block_end(x, y, timestamp))
+                except StopIteration as end:
+                    next_element = end.value
+    return duration
+
+
+def _mp4_audio_duration(data: memoryview) -> float:
+    # Safari can write fragmented MP4 with no duration in the initial movie header.
+    def number(start, end, size=4):
+        if start + size > end:
+            raise ValueError("truncated MP4 field")
+        return int.from_bytes(data[start:start + size], "big")
+
+    def boxes(start, end):
+        while start < end:
+            size = number(start, end)
+            kind = bytes(data[start + 4:start + 8])
+            header = 8
+            if size == 1:
+                size = number(start + 8, end, 8)
+                header = 16
+            elif size == 0:
+                size = end - start
+            if size < header or start + size > end:
+                raise ValueError("invalid MP4 box")
+            yield kind, start + header, start + size
+            start += size
+
+    def children(box, kind):
+        return [(lo, hi) for tag, lo, hi in boxes(*box) if tag == kind]
+
+    def header_time(box):
+        start, end = box
+        wide = number(start, end, 1) == 1
+        offset = start + (20 if wide else 12)
+        units = number(offset, end)
+        return units, number(offset + 4, end, 8 if wide else 4)
+
+    top = (0, len(data))
+    if not children(top, b"ftyp") or not children(top, b"mdat"):
+        raise ValueError("not MP4 audio")
+    movie, = children(top, b"moov")
+    timebases = {}
+    durations = {}
+    defaults = {}
+    for track in children(movie, b"trak"):
+        track_header, = children(track, b"tkhd")
+        start, end = track_header
+        track_id = number(start + (20 if number(start, end, 1) == 1 else 12), end)
+        media, = children(track, b"mdia")
+        media_header, = children(media, b"mdhd")
+        timebases[track_id], durations[track_id] = header_time(media_header)
+    for extensions in children(movie, b"mvex"):
+        for start, end in children(extensions, b"trex"):
+            defaults[number(start + 4, end)] = number(start + 12, end)
+
+    for fragment in children(top, b"moof"):
+        for track in children(fragment, b"traf"):
+            (start, end), = children(track, b"tfhd")
+            flags = number(start + 1, end, 3)
+            track_id = number(start + 4, end)
+            offset = start + 8 + (8 if flags & 1 else 0) + (4 if flags & 2 else 0)
+            default = number(offset, end) if flags & 8 else defaults.get(track_id, 0)
+            cursor = durations[track_id]
+            for start, end in children(track, b"tfdt"):
+                cursor = number(start + 4, end, 8 if number(start, end, 1) == 1 else 4)
+            for start, end in children(track, b"trun"):
+                flags = number(start + 1, end, 3)
+                count = number(start + 4, end)
+                offset = start + 8 + (4 if flags & 1 else 0) + (4 if flags & 4 else 0)
+                stride = 4 * sum(bool(flags & flag) for flag in (0x100, 0x200, 0x400, 0x800))
+                if offset + count * stride > end or (not flags & 0x100 and not default):
+                    raise ValueError("invalid MP4 sample durations")
+                cursor += sum(number(offset + index * stride, end) for index in range(count)) if flags & 0x100 else count * default
+            durations[track_id] = max(durations[track_id], cursor)
+    return max(duration / timebases[track] for track, duration in durations.items())
+
+
+@api_router.post("/finance/transcribe")
+async def transcribe_finance_audio(request: Request):
+    # Bound the multipart body before passing it to the form parser.
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > _FINANCE_AUDIO_LIMIT + 64 * 1024:
+            raise HTTPException(status_code=413, detail="запис має бути до 10 МБ")
+        body.extend(chunk)
+
+    async def receive():
+        return {"type": "http.request", "body": bytes(body)}
+
+    try:
+        async with Request(request.scope, receive=receive).form(max_files=1, max_fields=0) as form:
+            upload = form.get("audio")
+            if not getattr(upload, "read", None):
+                raise HTTPException(status_code=400, detail="додай запис із мікрофона")
+            audio = await upload.read(_FINANCE_AUDIO_LIMIT + 1)
+    except HTTPException as error:
+        raise HTTPException(status_code=400, detail="потрібен один запис із мікрофона") from error
+    if not audio:
+        raise HTTPException(status_code=400, detail="запис порожній. спробуй ще раз")
+    if len(audio) > _FINANCE_AUDIO_LIMIT:
+        raise HTTPException(status_code=413, detail="запис має бути до 10 МБ")
+    extension = "webm" if audio.startswith(b"\x1a\x45\xdf\xa3") else "mp4"
+    try:
+        probe = _webm_audio_duration if extension == "webm" else _mp4_audio_duration
+        duration = await asyncio.to_thread(probe, memoryview(audio))
+    except (ValueError, IndexError, KeyError, ZeroDivisionError):
+        duration = 0
+    if duration <= 0:
+        raise HTTPException(status_code=400, detail="не вдалося прочитати аудіо. запиши ще раз")
+    if duration > _FINANCE_AUDIO_SECONDS:
+        raise HTTPException(status_code=413, detail="запис має тривати до 60 секунд")
+    try:
+        text = await _transcribe_audio(audio, f"voice.{extension}")
+    except Exception:
+        logging.exception("finance voice: помилка транскрипції")
+        text = None
+    if not text:
+        raise HTTPException(status_code=502, detail="не вдалося розпізнати запис. спробуй ще раз або введи текст")
+    return {"text": text}
 
 
 async def _finance_parser_context() -> dict:
@@ -10375,6 +10779,9 @@ async def _parse_finance_text(text: str) -> Optional[dict]:
     text = (text or "").strip()
     if not text:
         return None
+    categories = {direction: [] for direction in FINANCE_DIRECTIONS}
+    for row in await _finance_categories():
+        categories[row["direction"]].append(row["name"])
     context = await _finance_parser_context()
     today = context["today"]
     weekday = UK_WEEKDAYS_PARSER[date.fromisoformat(today).weekday()]
@@ -10386,8 +10793,8 @@ async def _parse_finance_text(text: str) -> Optional[dict]:
     user_prompt = "\n".join([
         f"сьогодні {today}, {weekday}",
         "",
-        "категорії витрат: " + ", ".join(FINANCE_CATEGORIES_OUT),
-        "категорії надходжень: " + ", ".join(FINANCE_CATEGORIES_IN),
+        "категорії витрат: " + json.dumps(categories["out"], ensure_ascii=False),
+        "категорії надходжень: " + json.dumps(categories["in"], ensure_ascii=False),
         "команда на зарплаті: " + ", ".join(TEAM_PERSON_LABELS.values()),
         "",
         "події найближчих двох тижнів (id · дата · назва):",
@@ -10413,7 +10820,7 @@ async def _parse_finance_text(text: str) -> Optional[dict]:
     if direction not in FINANCE_DIRECTIONS:
         direction = "out"
 
-    allowed = FINANCE_CATEGORIES_IN if direction == "in" else FINANCE_CATEGORIES_OUT
+    allowed = categories[direction]
     category = str(parsed.get("category") or "").strip().lower()
     try:
         confidence = float(parsed.get("confidence"))
@@ -10516,6 +10923,14 @@ async def _finance_draft_from_text(text: str, created_by: str, source: str, repl
     parsed = await _parse_finance_text(text)
     if not parsed:
         return None
+    async with _finance_category_write():
+        active = {row["name"] for row in await _finance_categories() if row["direction"] == parsed["direction"]}
+        if parsed["category"] not in active:
+            parsed.update(category="інше", confidence=min(parsed["confidence"], 0.5))
+        return await _save_finance_draft(parsed, created_by, source, replace_id)
+
+
+async def _save_finance_draft(parsed, created_by, source, replace_id):
     fields = {
         "date": parsed["date"],
         "direction": parsed["direction"],
@@ -10619,6 +11034,17 @@ def _looks_like_money_text(text: str) -> bool:
     return bool(FINANCE_TEXT_VERBS.search(text) or FINANCE_TEXT_NOUNS.search(text))
 
 
+async def _looks_like_finance_category_text(text: str) -> bool:
+    if _looks_like_money_text(text):
+        return True
+    if not re.search(r"\d", text):
+        return False
+    return any(
+        re.search(rf"(?<!\w){re.escape(row['name'])}(?!\w)", text, re.IGNORECASE)
+        for row in await _finance_categories() if row["name"] != "інше"
+    )
+
+
 async def _telegram_finance_text(update, text: str) -> bool:
     """Текст як витрата. True, якщо повідомлення вже оброблено.
 
@@ -10647,13 +11073,13 @@ async def _telegram_finance_text(update, text: str) -> bool:
                 pending["amount"] = amount
                 await _finance_reply_with_card(update, pending, user_id)
                 return True
-            if _looks_like_money_text(text):
+            if await _looks_like_finance_category_text(text):
                 entry = await _finance_draft_from_text(text, user_id, pending.get("source") or "manual", replace_id=pending_id)
                 if entry:
                     await _finance_reply_with_card(update, entry, user_id)
                     return True
 
-    if not _looks_like_money_text(text):
+    if not await _looks_like_finance_category_text(text):
         return False
 
     entry = await _finance_draft_from_text(text, user_id, "manual", replace_id=None)
