@@ -784,7 +784,7 @@ Reels береться з опублікованого допису». Тобт�
 
 ## EV-004 · API для відповідей ведучих · [CODEX]
 
-**Status:** 🟢 assigned
+**Status:** 🟡 in-progress · чат: EV-004 · API для відповідей ведучих
 **Priority:** high · розблоковує B-234 у `sensa.garden`
 **Executor:** CODEX
 
