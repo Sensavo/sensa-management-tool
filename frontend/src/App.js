@@ -3381,12 +3381,99 @@ const MobileEarlyBird = ({ tiers, onChange, eventDate, regularPrice }) => {
   );
 };
 
-function useDictation(text, setText, { isBusy, onStart, onFinal } = {}) {
+function useDictation(text, setText, { isBusy, onStart, onFinal, serverFallback = false } = {}) {
   const recognitionRef = useRef(null);
   const [voicePhase, setVoicePhase] = useState("idle");
   const listening = voicePhase !== "idle";
   const [voiceHint, setVoiceHint] = useState("");
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const recordOnServer = async (baseText) => {
+    if (!window.MediaRecorder || !navigator.mediaDevices?.getUserMedia) {
+      setVoiceHint("цей браузер не підтримує запис. введи опис або скористайся мікрофоном клавіатури");
+      return;
+    }
+    const controller = new AbortController();
+    const maximumBytes = 10 * 1024 * 1024;
+    let stream;
+    let recorder;
+    let timer;
+    let bytes = 0;
+    const chunks = [];
+    const current = () => recognitionRef.current === control;
+    const release = () => { clearTimeout(timer); stream?.getTracks().forEach(track => track.stop()); };
+    const finish = hint => {
+      release();
+      if (!current()) return;
+      recognitionRef.current = null;
+      setVoicePhase("idle");
+      setVoiceHint(hint);
+    };
+    const control = {
+      stop() {
+        if (!recorder) { control.abort(); finish(""); return; }
+        if (recorder.state !== "recording") return;
+        setVoicePhase("stopping");
+        setVoiceHint("розпізнаю запис…");
+        clearTimeout(timer);
+        recorder.stop();
+      },
+      abort() {
+        controller.abort();
+        if (recorder?.state === "recording") recorder.stop();
+        release();
+      },
+    };
+    recognitionRef.current = control;
+    onStart?.();
+    setVoicePhase("starting");
+    setVoiceHint("вмикаю мікрофон…");
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!current() || controller.signal.aborted) { release(); return; }
+      const mimeType = ["audio/webm;codecs=opus", "audio/mp4"]
+        .find(type => MediaRecorder.isTypeSupported(type));
+      recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      recorder.ondataavailable = ({ data }) => {
+        if (data.size) {
+          bytes += data.size;
+          if (bytes <= maximumBytes) chunks.push(data);
+          else control.stop();
+        }
+      };
+      recorder.onerror = () => { control.abort(); finish("не вдалося записати звук. спробуй ще раз"); };
+      recorder.onstop = async () => {
+        release();
+        if (!current() || controller.signal.aborted) return;
+        if (!bytes || bytes > maximumBytes) {
+          finish(bytes ? "запис має бути до 10 МБ" : "запис порожній. спробуй ще раз");
+          return;
+        }
+        const type = recorder.mimeType || chunks[0].type;
+        const extension = type.includes("mp4") ? "mp4" : "webm";
+        const body = new FormData();
+        body.set("audio", new Blob(chunks, { type }), `voice.${extension}`);
+        try {
+          const { data } = await axios.post(`${API}/finance/transcribe`, body, {
+            signal: controller.signal, timeout: 45000,
+          });
+          if (!current()) return;
+          const transcript = data.text.trim();
+          setText(baseText + (baseText && !/\s$/.test(baseText) ? " " : "") + transcript);
+          onFinal?.(transcript);
+          finish("перевір запис перед збереженням");
+        } catch (error) {
+          finish(financeError(error, "не вдалося розпізнати запис. спробуй ще раз або введи текст"));
+        }
+      };
+      recorder.start(500);
+      timer = setTimeout(control.stop, 59500);
+      setVoicePhase("recording");
+      setVoiceHint("триває диктування");
+    } catch (error) {
+      finish(error.name === "NotAllowedError" ? "дозволь доступ до мікрофона в налаштуваннях сайту"
+        : "не вдалося ввімкнути мікрофон. перевір, чи його підключено");
+    }
+  };
   const toggleVoice = () => {
     if (isBusy?.()) return;
     if (recognitionRef.current) {
@@ -3394,6 +3481,7 @@ function useDictation(text, setText, { isBusy, onStart, onFinal } = {}) {
       return;
     }
     if (!Recognition) {
+      if (serverFallback) { recordOnServer(text); return; }
       setVoiceHint("цей браузер не підтримує диктування. введи опис або скористайся мікрофоном клавіатури");
       return;
     }
@@ -3435,7 +3523,12 @@ function useDictation(text, setText, { isBusy, onStart, onFinal } = {}) {
     };
     const start = () => {
       if (recognitionRef.current !== control || stopping) return;
-      const run = new Recognition();
+      let run;
+      try { run = new Recognition(); } catch {
+        if (serverFallback) { finish(); recordOnServer(text); return; }
+        finish("не вдалося ввімкнути мікрофон. перевір дозвіл у браузері");
+        return;
+      }
       session = run;
       run.lang = "uk-UA";
       run.interimResults = true;
@@ -3456,6 +3549,13 @@ function useDictation(text, setText, { isBusy, onStart, onFinal } = {}) {
       };
       run.onerror = event => {
         if (!current() || event.error === "no-speech") return;
+        if (serverFallback && !stopping) {
+          const inherited = join(text, completed, words);
+          finish();
+          run.abort();
+          recordOnServer(inherited);
+          return;
+        }
         finish(({
           "not-allowed": "дозволь доступ до мікрофона в налаштуваннях сайту",
           "audio-capture": "перевір, чи підключено мікрофон",
@@ -3476,7 +3576,10 @@ function useDictation(text, setText, { isBusy, onStart, onFinal } = {}) {
         setVoiceHint("відновлюю мікрофон…");
         restartTimer = setTimeout(start, Math.min(2000, 150 * (1 + emptyRuns)));
       };
-      try { run.start(); } catch { finish("не вдалося ввімкнути мікрофон. перевір дозвіл у браузері"); }
+      try { run.start(); } catch {
+        finish("не вдалося ввімкнути мікрофон. перевір дозвіл у браузері");
+        if (serverFallback) recordOnServer(join(text, completed, words));
+      }
     };
     recognitionRef.current = control;
     onStart?.();
@@ -10283,10 +10386,117 @@ const MONEY_STYLES = `
 .sensa-home .money-entry-editor[role=dialog] button[type=button].bg-destructive{background:var(--field);color:var(--expense)}
 `;
 
-const MONEY_CATEGORIES = {
-  in: ["квитки", "інше"],
-  out: ["оренда", "майстер", "зарплата", "реклама", "матеріали", "підписки", "локація", "інше"],
-};
+const MONEY_CATEGORY_API = `${API}/finance/categories`;
+const MONEY_OTHER = "інше";
+const MONEY_CATEGORY_ADD = "__add_category";
+const MONEY_CATEGORY_EDIT = "__edit_categories";
+
+function financeError(error, fallback) {
+  const detail = error.response?.data?.detail;
+  return typeof detail === "string" ? detail : fallback;
+}
+
+function useMoneyCategories() {
+  const [categories, setCategories] = useState([]);
+  const [categoryError, setCategoryError] = useState("");
+  const [categoryLoading, setCategoryLoading] = useState(true);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setCategoryLoading(true);
+    setCategoryError("");
+    axios.get(MONEY_CATEGORY_API, { signal: controller.signal })
+      .then(({ data }) => { if (!controller.signal.aborted) setCategories(data.categories); })
+      .catch(error => {
+        if (!controller.signal.aborted) setCategoryError(financeError(error, "не вдалося завантажити категорії"));
+      })
+      .finally(() => { if (!controller.signal.aborted) setCategoryLoading(false); });
+    return () => controller.abort();
+  }, [retry]);
+  const changeCategory = async (method, fields, row) => {
+    const url = row ? `${MONEY_CATEGORY_API}/${encodeURIComponent(row.id)}` : MONEY_CATEGORY_API;
+    const { data } = await axios({ method, url, data: fields });
+    setCategories(previous => {
+      const remaining = previous.filter(item => item.id !== data.id && item.id !== data.deleted);
+      if (method !== "delete") remaining.push(data);
+      return remaining.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name, "uk"));
+    });
+    return method === "delete" ? null : data;
+  };
+  return { categories, categoryError, categoryLoading, changeCategory, retryCategories: () => setRetry(value => value + 1) };
+}
+
+function MoneyCategoryDialog({ rows, adding, onClose, onChange }) {
+  const dialog = useRef(null);
+  const [editing, setEditing] = useState(null);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const element = dialog.current;
+    const opener = document.activeElement;
+    element.showModal();
+    return () => {
+      element.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, []);
+  const change = async (method, fields, row) => {
+    setBusy(true);
+    setError("");
+    try {
+      await onChange(method, fields, row);
+      if (method === "post" || (editing && row?.id === editing.id && !("starred" in (fields || {})))) {
+        setEditing(null);
+        setName("");
+      }
+    } catch (requestError) {
+      setError(financeError(requestError, "не вдалося оновити категорії. спробуй ще раз"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <dialog ref={dialog} className="money-category-dialog" aria-label="редагування категорій"
+    onCancel={event => { event.preventDefault(); event.stopPropagation(); if (!busy) onClose(); }}
+    onClick={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
+    <section className="money-category-panel">
+      <header><h2>категорії</h2>
+        <button type="button" className="money-category-icon" aria-label="закрити категорії" disabled={busy} onClick={onClose}><X size={20} /></button>
+      </header>
+      <form onSubmit={event => {
+        event.preventDefault();
+        if (!busy && name.trim()) change(editing ? "patch" : "post", { name }, editing);
+      }}>
+        <input aria-label={editing ? "нова назва категорії" : "назва категорії"} autoFocus={adding}
+          placeholder={editing ? "нова назва" : "нова категорія"} maxLength={64}
+          value={name} disabled={busy} onChange={event => setName(event.target.value)} />
+        <button type="submit" className="money-category-primary" disabled={busy || !name.trim()}>
+          {editing ? "зберегти" : "додати"}
+        </button>
+        {editing && <button type="button" className="money-category-icon" aria-label="скасувати перейменування"
+          disabled={busy} onClick={() => { setEditing(null); setName(""); }}><X size={17} /></button>}
+      </form>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <ul>
+        {rows.map(row => <li key={row.id}>
+          <span>{row.name}</span>
+          <button type="button" className="money-category-icon" aria-pressed={row.starred}
+            aria-label={`зірочка для категорії «${row.name}»`} disabled={busy}
+            onClick={() => change("patch", { starred: !row.starred }, row)}>
+            <Star size={18} fill={row.starred ? "currentColor" : "none"} />
+          </button>
+          {row.name !== MONEY_OTHER && <>
+            <button type="button" className="money-category-icon" aria-label={`перейменувати «${row.name}»`} disabled={busy}
+              onClick={() => { setEditing(row); setName(row.name); dialog.current.querySelector("input").focus(); }}><Pencil size={17} /></button>
+            <button type="button" className="money-category-icon is-danger" aria-label={`видалити «${row.name}»`} disabled={busy}
+              onClick={() => change("delete", null, row)}><Trash2 size={17} /></button>
+          </>}
+        </li>)}
+      </ul>
+    </section>
+  </dialog>;
+}
+
 const MONEY_DIRECTIONS = { out: "витратили", in: "заробили" };
 const MONEY_PERIODS = { week: "тиждень", month: "місяць", quarter: "квартал", year: "рік", all: "весь час" };
 const MONEY_SORT_LABELS = { date: ["новіші", "старіші"], amount: ["більші", "менші"] };
@@ -10497,21 +10707,26 @@ function parseReceiptLines(rawText) {
   return { amount: conflicting ? "" : total?.amount || "", items: items.join("\n") };
 }
 
-function suggestReceiptCategory(text, direction) {
-  const tags = MONEY_CATEGORIES[direction];
+function suggestReceiptCategory(text, direction, tags) {
   const matched = matchMoneyCategory(text, tags);
   if (matched) return matched;
-  if (direction === "out" && /папір|папер|фарб|клей|скотч|картон|серветк|тканин|олівц/iu.test(text)) return "матеріали";
-  if (direction === "in" && /квит(ок|к[аиів])/iu.test(text)) return "квитки";
+  if (direction === "out" && tags.includes("матеріали") && /папір|папер|фарб|клей|скотч|картон|серветк|тканин|олівц/iu.test(text)) return "матеріали";
+  if (direction === "in" && tags.includes("квитки") && /квит(ок|к[аиів])/iu.test(text)) return "квитки";
   return "інше";
 }
 
 const MONEY_PENDING_KEY = "poriadok.money.pending.v1";
 
-const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSaved }) => {
+const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSaved, onCategoryRename }) => {
   const [direction, setDirection] = useState(initialDirection);
   const [text, setText] = useState("");
   const [expanded, setExpanded] = useState(false);
+  const [categoryDialog, setCategoryDialog] = useState(null);
+  const { categories, categoryError, categoryLoading, changeCategory, retryCategories } = useMoneyCategories();
+  const rows = useMemo(() => categories.filter(row => row.direction === direction), [categories, direction]);
+  const pinned = useMemo(() => rows.filter(row => row.starred).map(row => row.name), [rows]);
+  const regular = useMemo(() => rows.filter(row => !row.starred && row.name !== MONEY_OTHER).map(row => row.name), [rows]);
+  const tags = useMemo(() => rows.map(row => row.name), [rows]);
   const [limit, setLimit] = useState(4);
   const tagMeasure = useRef(null);
   const [category, setCategory] = useState(null);
@@ -10530,6 +10745,7 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
   const [receiptAmount, setReceiptAmount] = useState(null);
   const [reading, setReading] = useState(false);
   const { recognitionRef, voicePhase, listening, voiceHint, toggleVoice } = useDictation(text, setText, {
+    serverFallback: true,
     isBusy: () => receiptJob.current || saveInProgress.current,
     onStart: () => setError(""),
     onFinal: transcript => {
@@ -10603,23 +10819,21 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
     return () => document.removeEventListener("visibilitychange", updateDate);
   }, [page, dateChoice]);
 
-  const tags = MONEY_CATEGORIES[direction];
-  const selectedCategory = category ?? matchMoneyCategory(text, tags);
+  const selectedCategory = tags.includes(category) ? category : matchMoneyCategory(text, tags);
+  const selectedExtra = regular.includes(selectedCategory) ? selectedCategory : null;
+  const collapsedRegular = useMemo(() => selectedExtra
+    ? [selectedExtra, ...regular.filter(tag => tag !== selectedExtra)]
+    : regular, [regular, selectedExtra]);
+  const measuredTags = useMemo(() => [...pinned, ...collapsedRegular], [pinned, collapsedRegular]);
 
   useEffect(() => {
     const row = tagMeasure.current;
     if (!row) return;
     const measure = () => {
       const widths = Array.from(row.children, el => el.getBoundingClientRect().width);
-      let count = Math.min(4, tags.length);
-      while (count > 1) {
-        const displayed = widths.slice(0, count);
-        const index = tags.indexOf(selectedCategory);
-        if (index >= count) displayed[count - 1] = widths[index];
-        const width = displayed.reduce((sum, size) => sum + size, 0) + (count - 1) * 4;
-        if (width + (count < tags.length ? 44 : 0) <= row.clientWidth) break;
-        count--;
-      }
+      let count = Math.min(widths.length, Math.max(pinned.length + Number(Boolean(selectedExtra)), 4));
+      const minimum = pinned.length + Number(Boolean(selectedExtra));
+      while (count > minimum && widths.slice(0, count).reduce((sum, width) => sum + width + 4, 44) > row.clientWidth) count--;
       setLimit(count);
     };
     const observer = new ResizeObserver(measure);
@@ -10627,9 +10841,21 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
     Array.from(row.children).forEach(el => observer.observe(el));
     measure();
     return () => observer.disconnect();
-  }, [tags, selectedCategory, compact]);
-  const visibleTags = expanded ? tags : tags.slice(0, limit);
-  if (!expanded && selectedCategory && !visibleTags.includes(selectedCategory)) visibleTags[visibleTags.length - 1] = selectedCategory;
+  }, [measuredTags, pinned.length, selectedExtra, compact]);
+  const visibleTags = expanded
+    ? [...pinned.filter(tag => tag !== MONEY_OTHER), ...regular, ...tags.filter(tag => tag === MONEY_OTHER)]
+    : [...pinned, ...collapsedRegular.slice(0, Math.max(0, limit - pinned.length)),
+      ...(selectedCategory === MONEY_OTHER && !pinned.includes(MONEY_OTHER) ? [MONEY_OTHER] : [])];
+  const selectedCategoryId = rows.find(row => row.name === selectedCategory)?.id || "";
+  const categoryEditor = categoryDialog && <MoneyCategoryDialog rows={rows} adding={categoryDialog === "add"}
+    onClose={() => setCategoryDialog(null)} onChange={async (method, fields, row) => {
+      const saved = await changeCategory(method, method === "post" ? { ...fields, direction } : fields, row);
+      if (method === "post") setCategory(saved.name);
+      else if (row) {
+        setCategory(previous => previous === row.name ? saved?.name || MONEY_OTHER : previous);
+        if (saved?.name && saved.name !== row.name) onCategoryRename?.();
+      }
+    }} />;
 
   const close = () => { if (!saveInProgress.current) onClose(); };
 
@@ -10672,7 +10898,7 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
       const draft = parseReceiptLines(raw);
       setReceiptAmount(compact ? draft.amount.replace(".", ",") : draft.amount);
       setText(previous => receiptMode ? draft.items : [previous.trim(), draft.items].filter(Boolean).join("\n"));
-      setCategory(previous => (!receiptMode && previous) || suggestReceiptCategory(draft.items, direction));
+      setCategory(previous => (!receiptMode && previous) || suggestReceiptCategory(draft.items, direction, tags));
     } catch {
       if (!job.signal.aborted) setError("не вдалося прочитати чек. спробуй чіткіше фото або введи запис вручну");
     } finally {
@@ -10686,7 +10912,8 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
 
   const save = async (event) => {
     event.preventDefault();
-    if (recognitionRef.current || reading || saveInProgress.current || (!canSave && !pendingRequest.current)) return;
+    if (recognitionRef.current || reading || saveInProgress.current ||
+      (!pendingRequest.current && (!canSave || categoryLoading || categoryError))) return;
     saveInProgress.current = true;
     setSaving(true);
     setError("");
@@ -10694,7 +10921,7 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
       if (!pendingRequest.current) {
         const data = hasAmount ? {
           amount: numericAmount,
-          category: selectedCategory || suggestReceiptCategory(text, direction), comment: text.trim(),
+          category: selectedCategory || suggestReceiptCategory(text, direction, tags), comment: text.trim(),
         } : (await api.parseFinanceEntry(text.trim())).data;
         if (!Number.isFinite(data.amount) || data.amount <= 0) {
           setError(receiptMode ? "перевір суму чека" : "вкажи суму в тексті");
@@ -10757,7 +10984,7 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
           <div className="switch seg" aria-label="напрямок">
             {Object.entries(MONEY_DIRECTIONS).map(([value, label]) => (
               <button type="button" key={value} aria-pressed={direction === value} disabled={saving || reading}
-                onClick={() => { setExpanded(false); setDirection(value); setCategory(receiptMode ? suggestReceiptCategory(text, value) : null); setError(""); }}>{compact ? (value === "out" ? "витрата" : "надходження") : label}</button>
+                onClick={() => { setExpanded(false); setDirection(value); setCategory(receiptMode ? suggestReceiptCategory(text, value, categories.filter(row => row.direction === value).map(row => row.name)) : null); setError(""); }}>{compact ? (value === "out" ? "витрата" : "надходження") : label}</button>
             ))}
           </div>
           {!page && <button className="x ml" type="button" aria-label="закрити" onClick={close} disabled={saving}>✕</button>}
@@ -10783,15 +11010,31 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
             {microphone}
           </div>
           <div className="entry-details">
-            <label>категорія<span className="entry-select"><select value={selectedCategory || ""} disabled={saving || reading}
-              onChange={event => setCategory(event.target.value || null)}>
+            <label>категорія<span className="entry-select"><select value={selectedCategoryId} disabled={saving || reading || listening}
+              onChange={event => {
+                const value = event.target.value;
+                if (value === MONEY_CATEGORY_ADD || value === MONEY_CATEGORY_EDIT) {
+                  event.target.value = selectedCategoryId;
+                  setCategoryDialog(value === MONEY_CATEGORY_ADD ? "add" : "edit");
+                } else setCategory(rows.find(row => row.id === value)?.name || null);
+              }}>
               <option value="">автоматично</option>
-              {tags.map(tag => <option key={tag}>{tag}</option>)}
+              {rows.map(row => <option value={row.id} key={row.id}>{row.starred ? "★ " : ""}{row.name}</option>)}
+              {!categoryLoading && !categoryError && <>
+                <option value={MONEY_CATEGORY_ADD}>додати категорію</option>
+                <option value={MONEY_CATEGORY_EDIT}>редагувати категорії</option>
+              </>}
             </select><ChevronDown size={16} aria-hidden="true" /></span></label>
             <label>дата<button ref={dateTrigger} type="button" className="entry-date" aria-label="дата запису"
               aria-expanded={Boolean(calendarMonth)} disabled={saving || reading} onClick={toggleCalendar}>
               {moneyDateLabel(moneyLocalDate(date))}<MoneyIcon name="date" /></button></label>
           </div>
+          {pinned.length > 0 && <div className="tags money-phone-pinned" aria-label="категорії із зірочкою">
+            {pinned.map(tag => <button key={tag} type="button" aria-pressed={selectedCategory === tag}
+              disabled={saving || reading || listening} onClick={() => setCategory(tag)}>
+              <Star size={14} className="star" aria-hidden="true" fill="currentColor" /><span>{tag}</span>
+            </button>)}
+          </div>}
           {calendar}
         </> : <>
         <div className="composer field">
@@ -10824,19 +11067,22 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
         </div>
         {calendar}
         <div className="tag-sizing" aria-hidden="true"><div className="tags" ref={tagMeasure}>
-          {tags.map(tag => <button key={tag} type="button" tabIndex={-1} disabled>{tag}</button>)}
+          {measuredTags.map(tag => <button key={tag} type="button" tabIndex={-1} disabled>{pinned.includes(tag) && <Star size={14} className="star" fill="currentColor" />}<span>{tag}</span></button>)}
         </div></div>
         <div className={`tags ${expanded ? "open" : ""}`} aria-label="категорії">
             {visibleTags.map(tag => (
               <button type="button" key={tag} aria-pressed={selectedCategory === tag} disabled={saving || reading}
-                onClick={() => { setCategory(tag); setError(""); }}>{tag}</button>
+                onClick={() => { setCategory(tag); setError(""); }}>{pinned.includes(tag) && <Star size={14} className="star" aria-hidden="true" fill="currentColor" />}<span>{tag}</span></button>
             ))}
-            {tags.length > limit && <button className="ico" type="button" aria-expanded={expanded}
+            {expanded && <button className="ico money-category-settings" type="button" aria-label="редагувати категорії"
+              onClick={() => setCategoryDialog("edit")}><Settings size={18} /></button>}
+            {tags.length > 0 && <button className="ico" type="button" aria-expanded={expanded}
               aria-label={expanded ? "згорнути категорії" : "усі категорії"} onClick={() => setExpanded(value => !value)}>
               <ChevronDown size={16} style={{transform: expanded ? "rotate(180deg)" : undefined}} />
             </button>}
         </div>
         </>}
+        {categoryError && <p className="form-error" role="alert">{categoryError} <button type="button" onClick={retryCategories}>повторити</button></p>}
         {voiceHint && <p className="receipt-status" role="status">{voiceHint}</p>}
         {(reading || receiptMode) && <p className="receipt-status" role="status">
           {reading ? "читаю чек…" : "перевір суму, позиції та категорію перед збереженням"}
@@ -10846,12 +11092,12 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
         {error && <p role="alert" className="form-error">{error}</p>}
         {listening ? <button key="stop" type="button" className="send save voice-stop" onClick={toggleVoice} disabled={voicePhase === "stopping"}>
           <DictationStopLabel voicePhase={voicePhase} />
-        </button> : <button key="save" type="submit" className="send save" data-testid="money-save-btn" disabled={saving || reading || (!canSave && !pendingRequest.current)}>
+        </button> : <button key="save" type="submit" className="send save" data-testid="money-save-btn" disabled={saving || reading || (!pendingRequest.current && (!canSave || categoryLoading || Boolean(categoryError)))}>
           {saving ? "зберігаю…" : pendingRequest.current ? "повторити збереження" : compact ? (direction === "out" ? "зберегти витрату" : "зберегти надходження") : "зберегти"}
         </button>}
       </form>
   );
-  if (page) return form;
+  if (page) return <>{form}{categoryEditor}</>;
   return (
     <dialog ref={dialogRef} className="scrim" aria-label="запис про гроші"
       onCancel={event => {
@@ -10863,12 +11109,15 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
       }}
       onClick={event => { if (event.target === event.currentTarget) close(); }}>
       {form}
+      {categoryEditor}
     </dialog>
   );
 };
 
 const MoneyEntryEditor = ({ entry, events, onClose, onSaved }) => {
-  const [draft, setDraft] = useState(() => ({ ...entry, category: entry.category || "інше" }));
+  const [draft, setDraft] = useState(() => ({ ...entry, category: entry.category || MONEY_OTHER }));
+  const { categories } = useMoneyCategories();
+  const options = direction => categories.filter(row => row.direction === direction).map(row => row.name);
   const [saving, setSaving] = useState(false);
   const isMobile = useIsMobileLayout();
   const saveInProgress = useRef(false);
@@ -10925,8 +11174,7 @@ const MoneyEntryEditor = ({ entry, events, onClose, onSaved }) => {
           <label className="block">напрямок
             <select className="w-full rounded-md p-2" value={draft.direction} onChange={event => {
               const direction = event.target.value;
-              const categories = MONEY_CATEGORIES[direction];
-              patch({ direction, category: categories.includes(draft.category) ? draft.category : categories[0] });
+              patch({ direction, category: options(direction).includes(draft.category) ? draft.category : MONEY_OTHER });
             }}>
               <option value="in">надходження</option><option value="out">витрата</option>
             </select>
@@ -10937,7 +11185,7 @@ const MoneyEntryEditor = ({ entry, events, onClose, onSaved }) => {
           </div>
           <label className="block">категорія
             <select className="w-full rounded-md p-2" value={draft.category} onChange={event => patch({ category: event.target.value })}>
-              {[...new Set([draft.category, ...MONEY_CATEGORIES[draft.direction]])].map(tag => <option key={tag}>{tag}</option>)}
+              {[...new Set([draft.category, ...options(draft.direction)])].map(tag => <option key={tag}>{tag}</option>)}
             </select>
           </label>
           <label className="block">кому / від кого<Input value={draft.counterparty || ""} onChange={event => patch({ counterparty: event.target.value })} /></label>
@@ -11131,7 +11379,7 @@ const MoneyContent = ({ onClose }) => {
                 onShift={steps => setAnchor(offsetMoneyAnchor(period, anchor, steps))} />;
   const entryActions = <div className="acts">
               {isPhone ? <button type="button" className="btn btn-lime mobile-add" aria-haspopup="dialog"
-                onClick={() => setComposer(ledger)}><Plus size={18} />додати запис</button> : Object.entries(MONEY_DIRECTIONS).map(([direction,label]) =>
+                onClick={() => setComposer("out")}><Plus size={18} />додати запис</button> : Object.entries(MONEY_DIRECTIONS).map(([direction,label]) =>
                 <button type="button" key={direction} className={`btn act-${direction}`}
                   aria-haspopup="dialog" onClick={() => setComposer(direction)}>{label}</button>)}
             </div>;
@@ -11182,7 +11430,7 @@ const MoneyContent = ({ onClose }) => {
       </div>
       {isPhone && !composer && !editing && <BottomNav />}
       {composer && <MoneyComposer compact={isPhone} initialDirection={composer}
-        onClose={() => setComposer(null)} onSaved={onSaved} />}
+        onClose={() => setComposer(null)} onSaved={onSaved} onCategoryRename={refresh} />}
       {editing && <MoneyEntryEditor entry={editing} events={events.filter(event => !event.cancelled)}
         onClose={() => setEditing(null)} onSaved={onSaved} />}
     </div>
