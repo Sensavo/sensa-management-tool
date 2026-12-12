@@ -5,6 +5,7 @@ from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ReturnDocument, UpdateOne
 from pymongo.errors import DuplicateKeyError, PyMongoError
+from pymongo.write_concern import WriteConcern
 import os
 import re
 import json
@@ -17,7 +18,7 @@ import hmac
 from http.client import HTTPException as HTTPClientError, HTTPSConnection
 from pathlib import Path
 import ssl
-from pydantic import BaseModel, Field, ConfigDict, StringConstraints, ValidationError, TypeAdapter
+from pydantic import BaseModel, Field, ConfigDict, StringConstraints, ValidationError, TypeAdapter, AfterValidator, model_validator
 from typing import Annotated, List, Optional, Dict, Literal, Union
 import uuid
 from datetime import datetime, timezone, timedelta, date
@@ -27,7 +28,7 @@ import httpx
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from contextlib import asynccontextmanager
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import quote
 import html
 
@@ -5345,6 +5346,114 @@ async def _create_event_legacy_keepalive(event_data: EventCreate):  # pragma: no
         logging.error(f"Failed to push event to Altegio: {e}")
     
     return event
+
+# ==================== HOST RESPONSES ====================
+
+def _validate_host_response_date(value: str) -> str:
+    date.fromisoformat(value)
+    return value
+
+
+def _validate_host_response_time(value: str) -> str:
+    datetime.strptime(value, "%H:%M")
+    return value
+
+
+HostResponseDate = Annotated[
+    str, StringConstraints(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"),
+    AfterValidator(_validate_host_response_date),
+]
+HostResponseTime = Annotated[
+    str, StringConstraints(pattern=r"^[0-9]{2}:[0-9]{2}$"),
+    AfterValidator(_validate_host_response_time),
+]
+
+
+class HostResponseSlot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    date: HostResponseDate
+    time: HostResponseTime
+
+
+class HostResponseAlternative(HostResponseSlot):
+    text: Optional[str] = None
+
+
+class HostResponseCreate(HostResponseSlot):
+    key: str = Field(min_length=1)
+    event_id: str = Field(min_length=1)
+    event_title: str
+    host_id: str = Field(min_length=1)
+    host_name: str
+    proposed: HostResponseSlot
+    alternative: Optional[HostResponseAlternative] = None
+    status: Literal["confirmed", "declined", "alternative", "alternative_confirmed"]
+    timezone: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def require_alternative(self):
+        if self.status in {"alternative", "alternative_confirmed"} and self.alternative is None:
+            raise ValueError("alternative обовʼязкове для цього статусу")
+        return self
+
+    def response_time_utc(self) -> datetime:
+        return datetime.fromisoformat(f"{self.date}T{self.time}").replace(
+            tzinfo=ZoneInfo(self.timezone)
+        ).astimezone(timezone.utc)
+
+
+HOST_RESPONSE_PROJECTION = {"_id": 0, "responded_at": 0}
+
+
+@api_router.put("/host-responses/{key}")
+async def put_host_response(key: str, payload: HostResponseCreate):
+    if key != payload.key:
+        raise HTTPException(status_code=400, detail="Ключ у тілі запиту не збігається з адресою")
+
+    try:
+        responded_at = payload.response_time_utc()
+    except (ZoneInfoNotFoundError, ValueError, OverflowError) as exc:
+        raise HTTPException(status_code=422, detail="Некоректний часовий пояс або час відповіді") from exc
+
+    body = payload.model_dump(exclude_unset=True)
+    created_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    collection = db.host_responses.with_options(write_concern=WriteConcern(w="majority"))
+    try:
+        # MongoDB's unique _id index arbitrates concurrent inserts for the same key.
+        record = await collection.find_one_and_update(
+            {"_id": key},
+            {"$setOnInsert": {**body, "created_at": created_at, "responded_at": responded_at}},
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+            projection=HOST_RESPONSE_PROJECTION,
+        )
+    except PyMongoError as exc:
+        logging.warning("Не вдалося підтвердити запис відповіді ведучого")
+        raise HTTPException(status_code=503, detail="Запис відповіді не підтверджено") from exc
+    if record is None:
+        raise HTTPException(status_code=503, detail="Запис відповіді не підтверджено")
+
+    stored_body = {field: value for field, value in record.items() if field != "created_at"}
+    if stored_body != body:
+        raise HTTPException(status_code=409, detail="За цим ключем уже збережено іншу відповідь")
+    return record
+
+
+@api_router.get("/host-responses/{key}")
+async def get_host_response(key: str):
+    record = await db.host_responses.find_one({"_id": key}, HOST_RESPONSE_PROJECTION)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Відповідь ведучого не знайдено")
+    return record
+
+
+@api_router.get("/host-responses")
+async def list_host_responses(event_id: str = Query(min_length=1)):
+    return await db.host_responses.find(
+        {"event_id": event_id}, HOST_RESPONSE_PROJECTION
+    ).sort([("responded_at", -1), ("created_at", -1), ("_id", -1)]).to_list(None)
+
 
 @api_router.get("/events", response_model=List[Event])
 async def get_events():

@@ -830,6 +830,44 @@ Reels береться з опублікованого допису». Тобт�
 **Готово, коли:** тести на `poriadok_qa` покривають чотири статуси, повтор, конфлікт, одночасний
 запис, запит без доступу й помилкові дати, а в задачі є приклад запиту й відповіді для B-234.
 
+**Приклад для B-234.** Кодована двокрапка в адресі відповідає звичайній двокрапці в JSON.
+Для захищеного бекенду передай чинний код у `X-Access-Code`.
+
+```http
+PUT /api/host-responses/123-456%3Aalternative
+X-Access-Code: <код доступу>
+Content-Type: application/json
+
+{
+  "key": "123-456:alternative",
+  "event_id": "event-123", "event_title": "Йога",
+  "host_id": "olia", "host_name": "Оля",
+  "proposed": {"date": "2027-01-23", "time": "16:00"},
+  "alternative": {"date": "2027-01-24", "time": "17:00", "text": "24 січня о 17:00"},
+  "status": "alternative",
+  "date": "2026-12-12", "time": "14:05", "timezone": "Europe/Kyiv"
+}
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{
+  "key": "123-456:alternative",
+  "event_id": "event-123", "event_title": "Йога",
+  "host_id": "olia", "host_name": "Оля",
+  "proposed": {"date": "2027-01-23", "time": "16:00"},
+  "alternative": {"date": "2027-01-24", "time": "17:00", "text": "24 січня о 17:00"},
+  "status": "alternative",
+  "date": "2026-12-12", "time": "14:05", "timezone": "Europe/Kyiv",
+  "created_at": "2026-12-12T12:05:03.123456+00:00"
+}
+```
+
+Повторний PUT із цим тілом повертає той самий запис. GET за ключем повертає цей обʼєкт,
+GET з `event_id=event-123` повертає масив відповідей за часом відповіді від новіших до старіших.
+
 ---
 
 ## DEP-001 · автоматична збірка фронтенду на Railway · [CODEX]
