@@ -1249,6 +1249,7 @@ const MorePage = () => {
     { path: "/stats", icon: BarChart3, label: "аналітика" },
     { path: "/settings", icon: Settings, label: "налаштування" },
     { path: "/?dayoff=1", icon: Coffee, label: "вихідний день" },
+    { path: "/money/new", icon: Plus, label: "нова витрата", reload: true },
     { path: "/task/new", icon: Plus, label: "нове завдання" },
     { path: "/event/new", icon: PlusCircle, label: "нова подія" },
   ];
@@ -1258,8 +1259,8 @@ const MorePage = () => {
       <div className="m-page">
         <h1 className="m-d">ще</h1>
         <div className="m-list" style={{ marginTop: 24 }}>
-          {items.map(({ path, icon: Icon, label, hint }) => (
-            <button key={path} type="button" className="m-row" onClick={() => navigate(path)} data-testid={`more-${label}`}>
+          {items.map(({ path, icon: Icon, label, hint, reload }) => (
+            <button key={path} type="button" className="m-row" onClick={() => reload ? window.location.assign(path) : navigate(path)} data-testid={`more-${label}`}>
               <Icon className="m-more-ico" strokeWidth={1.5} aria-hidden="true" />
               <span className="m-b" style={{ flex: 1 }}>{label}</span>
               {hint && <span className="m-c">{hint}</span>}
@@ -10103,7 +10104,7 @@ const MONEY_STYLES = `
 .money-screen .entry-calendar{width:min(100%,334px);margin:12px auto}
 .money-screen .entry-calendar .dsk-calcard{border-radius:24px;overflow:hidden}
 .money-screen .entry-calendar .is-selected{background:var(--garden-coal);color:var(--garden-sand)}
-.money-screen .phone-entry .entry-date{display:flex;align-items:center;justify-content:space-between;gap:4px;background:var(--field);color:var(--ink);width:100%;min-height:44px;padding:0 10px;border-radius:12px;margin-top:4px}
+.money-screen .phone-entry .entry-date{display:flex;align-items:center;justify-content:space-between;gap:4px;background:var(--field);color:var(--ink);width:100%;min-height:48px;padding:0 12px;border-radius:16px;margin-top:4px;font:500 16px Geist,Arial,sans-serif}
 .money-screen .dates .cal[aria-expanded=true]{background:var(--field-hover)}
 /* попап запису */
 .money-screen .scrim{position:fixed;inset:0;background:rgba(5,5,4,.66);display:flex;align-items:center;
@@ -10214,8 +10215,7 @@ const MONEY_STYLES = `
  .money-screen.money-phone .ledger-switch button{min-width:0;padding:10px 12px;text-align:left;border-radius:16px;background:var(--field);color:var(--ink)}
  .money-screen.money-phone .ledger-switch button span{display:block;font-size:13px}
  .money-screen.money-phone .ledger-switch button strong{font-size:17px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
- .money-screen.money-phone .ledger-switch button:first-child{background:var(--income);color:var(--on-income)}
- .money-screen.money-phone .ledger-switch button:last-child{background:var(--field)}
+ .money-screen.money-phone .ledger-switch button.ledger-in{background:var(--income);color:var(--on-income)}
  .money-screen.money-phone .ledger-switch button[aria-pressed=true]{outline:2px solid currentColor;outline-offset:-5px}
  .money-screen.money-phone .mobile-book-head{display:flex;align-items:center;justify-content:space-between;margin:16px 2px 6px;min-height:32px}
  .money-screen.money-phone .mobile-book-head h2{font-size:18px}
@@ -10235,22 +10235,39 @@ const MONEY_STYLES = `
  .money-screen.money-phone .dates button{height:44px}
  .money-screen.money-phone .receipt-total input{font-size:18px}
  .money-screen .phone-entry{overscroll-behavior:contain;scroll-padding:12px}
- .money-screen .phone-entry .mtop{margin-bottom:14px}
- .money-screen .phone-entry .entry-amount-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 14px 12px;background:var(--field);border-radius:20px}
+ .money-screen .phone-entry .mtop{margin-bottom:12px}
+ .money-screen .phone-entry .entry-amount-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;background:var(--field);border-radius:20px}
  .money-screen .phone-entry label{display:block;font-size:13px;font-weight:500;color:var(--muted)}
  .money-screen .phone-entry .entry-amount{min-width:0;flex:1}
  .money-screen .phone-entry .entry-amount input{display:block;width:100%;min-height:44px;border:0;background:none;color:var(--ink);font:600 32px/1.2 Geist,Arial,sans-serif;letter-spacing:-.045em}
  .money-screen .phone-entry .entry-amount input::placeholder{color:var(--faint)}
  .money-screen .phone-entry .entry-photo{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 12px;background:var(--ink);color:var(--paper);font-size:14px;font-weight:600;border-radius:22px}
- .money-screen .phone-entry .entry-note{margin-top:8px;padding:12px 14px}
+ .money-screen .phone-entry .entry-note{margin-top:8px;padding:12px 16px}
  .money-screen .phone-entry .entry-note textarea{min-height:48px;padding:6px 44px 0 0;font-size:17px;line-height:1.35}
  .money-screen .phone-entry .entry-note .mic{width:32px;height:32px;top:12px;right:12px}
  .money-screen .phone-entry .entry-details{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0 0}
- .money-screen .phone-entry .entry-details label{min-width:0}
- .money-screen .phone-entry .entry-details :is(input,select){display:block;border:0;border-radius:12px;background:var(--field);color:var(--ink);width:100%;min-width:0;min-height:44px;margin:4px 0 0;padding:0 8px;font:500 16px Geist,Arial,sans-serif}
+ .money-screen .phone-entry .entry-details label{min-width:0;padding:0}
+ .money-screen .phone-entry .entry-details :is(input,select){display:block;appearance:none;border:0;border-radius:16px;background:var(--field);color:var(--ink);width:100%;min-width:0;min-height:48px;margin:4px 0 0;padding:0 28px 0 12px;text-overflow:ellipsis;font:500 16px Geist,Arial,sans-serif}
+ .money-screen .phone-entry .entry-select{position:relative;display:block}
+ .money-screen .phone-entry .entry-select svg{position:absolute;right:12px;top:calc(50% + 2px);transform:translateY(-50%);pointer-events:none;color:var(--ink)}
  .money-screen .phone-entry .save:disabled{background:var(--field-hover);color:var(--muted)}
  .money-screen.money-phone .foot.screen-nav{flex-wrap:wrap}
 }
+
+/* окрема сторінка запису */
+.money-screen.money-entry-page .entry-amount input:focus-visible{outline:none;box-shadow:none}
+.money-screen.money-entry-page .entry-amount-row:has(input:focus-visible){outline:2px solid var(--ink);outline-offset:-2px}
+.money-screen.money-entry-page .entry-note:has(textarea:focus-visible){outline:2px solid var(--ink);outline-offset:-2px}
+.money-screen.money-entry-page main{width:min(540px,100%);margin:0 auto;
+  padding:max(24px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom))}
+.money-screen .entry-head{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 4px;margin-bottom:16px;color:var(--garden-sand)}
+.money-screen .entry-head h1{font-size:28px;line-height:34px}
+.money-screen .entry-head a{display:inline-flex;align-items:center;min-height:44px;font-size:16px;font-weight:500;color:var(--garden-muted)}
+.money-screen .entry-head a:hover{color:var(--garden-sand)}
+.money-screen .entry-head a:focus-visible{outline:2px solid currentColor;outline-offset:2px;border-radius:8px}
+.money-screen.money-entry-page .modal{max-height:none;overflow:visible;padding:16px;border-radius:28px}
+.money-screen.money-entry-page .seg{flex:1}
+.money-screen.money-entry-page .seg button{flex:1;height:44px}
 
 /* Редагування запису відкривається через портал поза журналом. */
 .sensa-home .money-entry-editor[role=dialog]{
@@ -10270,7 +10287,7 @@ const MONEY_CATEGORIES = {
   in: ["квитки", "інше"],
   out: ["оренда", "майстер", "зарплата", "реклама", "матеріали", "підписки", "локація", "інше"],
 };
-const MONEY_DIRECTIONS = { in: "заробили", out: "витратили" };
+const MONEY_DIRECTIONS = { out: "витратили", in: "заробили" };
 const MONEY_PERIODS = { week: "тиждень", month: "місяць", quarter: "квартал", year: "рік", all: "весь час" };
 const MONEY_SORT_LABELS = { date: ["новіші", "старіші"], amount: ["більші", "менші"] };
 const MONEY_DATE_FORMAT = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Kyiv" });
@@ -10491,7 +10508,7 @@ function suggestReceiptCategory(text, direction) {
 
 const MONEY_PENDING_KEY = "poriadok.money.pending.v1";
 
-const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
+const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSaved }) => {
   const [direction, setDirection] = useState(initialDirection);
   const [text, setText] = useState("");
   const [expanded, setExpanded] = useState(false);
@@ -10534,6 +10551,7 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
   const canSave = hasAmount ? numericAmount > 0 : Boolean(text.trim());
   const dialogRef = useRef(null);
   const textareaRef = useRef(null);
+  const amountRef = useRef(null);
   const saveInProgress = useRef(false);
   const [restored] = useState(() => {
     try { return JSON.parse(sessionStorage.getItem(MONEY_PENDING_KEY)); }
@@ -10562,6 +10580,10 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
 
 
   useEffect(() => {
+    if (page) {
+      (amountRef.current || textareaRef.current).focus({ preventScroll: true });
+      return () => receiptJob.current?.abort();
+    }
     const dialog = dialogRef.current;
     const opener = document.activeElement;
     dialog.showModal();
@@ -10571,7 +10593,15 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
       dialog.close();
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
-  }, []);
+  }, [page]);
+
+  // Застосунок із головного екрана може висіти відкритим до наступного дня.
+  useEffect(() => {
+    if (!page || dateChoice !== "default") return;
+    const updateDate = () => { if (!document.hidden) setDate(moneyToday()); };
+    document.addEventListener("visibilitychange", updateDate);
+    return () => document.removeEventListener("visibilitychange", updateDate);
+  }, [page, dateChoice]);
 
   const tags = MONEY_CATEGORIES[direction];
   const selectedCategory = category ?? matchMoneyCategory(text, tags);
@@ -10719,19 +10749,10 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
         }} />
     </div>
   );
-  return (
-    <dialog ref={dialogRef} className="scrim" aria-label="запис про гроші"
-      onCancel={event => {
-        if (event.target !== event.currentTarget) return;
-        event.preventDefault();
-        if (calendarMonth) dismissCalendar();
-        else if (recognitionRef.current) recognitionRef.current.stop();
-        else close();
-      }}
-      onClick={event => { if (event.target === event.currentTarget) close(); }}>
+  const form = (
       <form className={compact ? "modal phone-entry" : "modal"} onSubmit={save} aria-busy={saving}>
         <fieldset disabled={saving || Boolean(pendingRequest.current)} style={{ display: "contents" }}>
-        <div className="grab" aria-hidden="true" />
+        {!page && <div className="grab" aria-hidden="true" />}
         <div className="modal-top mtop">
           <div className="switch seg" aria-label="напрямок">
             {Object.entries(MONEY_DIRECTIONS).map(([value, label]) => (
@@ -10739,13 +10760,13 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
                 onClick={() => { setExpanded(false); setDirection(value); setCategory(receiptMode ? suggestReceiptCategory(text, value) : null); setError(""); }}>{compact ? (value === "out" ? "витрата" : "надходження") : label}</button>
             ))}
           </div>
-          <button className="x ml" type="button" aria-label="закрити" onClick={close} disabled={saving}>✕</button>
+          {!page && <button className="x ml" type="button" aria-label="закрити" onClick={close} disabled={saving}>✕</button>}
         </div>
         <input ref={fileInput} type="file" hidden accept="image/png,image/jpeg,image/webp" onChange={readReceipt} />
         {compact ? <>
           <div className="entry-amount-row">
             <label className="entry-amount">сума, ₴
-              <input aria-label="сума, гривні" required inputMode="decimal" autoComplete="off" placeholder="0,00"
+              <input ref={amountRef} aria-label="сума, гривні" required inputMode="decimal" autoComplete="off" placeholder="0,00"
                 value={amountText} disabled={saving || reading}
                 onChange={event => { (receiptMode ? setReceiptAmount : setManualAmount)(event.target.value); setError(""); }} />
             </label>
@@ -10762,11 +10783,11 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
             {microphone}
           </div>
           <div className="entry-details">
-            <label>категорія<select value={selectedCategory || ""} disabled={saving || reading}
+            <label>категорія<span className="entry-select"><select value={selectedCategory || ""} disabled={saving || reading}
               onChange={event => setCategory(event.target.value || null)}>
               <option value="">автоматично</option>
               {tags.map(tag => <option key={tag}>{tag}</option>)}
-            </select></label>
+            </select><ChevronDown size={16} aria-hidden="true" /></span></label>
             <label>дата<button ref={dateTrigger} type="button" className="entry-date" aria-label="дата запису"
               aria-expanded={Boolean(calendarMonth)} disabled={saving || reading} onClick={toggleCalendar}>
               {moneyDateLabel(moneyLocalDate(date))}<MoneyIcon name="date" /></button></label>
@@ -10829,6 +10850,19 @@ const MoneyComposer = ({ compact, initialDirection, onClose, onSaved }) => {
           {saving ? "зберігаю…" : pendingRequest.current ? "повторити збереження" : compact ? (direction === "out" ? "зберегти витрату" : "зберегти надходження") : "зберегти"}
         </button>}
       </form>
+  );
+  if (page) return form;
+  return (
+    <dialog ref={dialogRef} className="scrim" aria-label="запис про гроші"
+      onCancel={event => {
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        if (calendarMonth) dismissCalendar();
+        else if (recognitionRef.current) recognitionRef.current.stop();
+        else close();
+      }}
+      onClick={event => { if (event.target === event.currentTarget) close(); }}>
+      {form}
     </dialog>
   );
 };
@@ -11024,7 +11058,7 @@ const MoneyContent = ({ onClose }) => {
   const [result, setResult] = useState(null);
 
   const isPhone = useIsMobileLayout(761);
-  const [ledger, setLedger] = useState("in");
+  const [ledger, setLedger] = useState("out");
   const [composer, setComposer] = useState(null);
   const [editing, setEditing] = useState(null);
   const [syncing, setSyncing] = useState(false);
@@ -11130,8 +11164,8 @@ const MoneyContent = ({ onClose }) => {
           {current?.error && <p role="alert" className="load-error">{current.error} <button type="button" onClick={refresh}>спробувати ще раз</button></p>}
 
           {isPhone && <div className="ledger-switch" role="group" aria-label="операції">
-            {Object.entries({in:"надходження", out:"витрати"}).map(([direction,label]) =>
-              <button type="button" key={direction} aria-pressed={ledger === direction}
+            {Object.entries({out:"витрати", in:"надходження"}).map(([direction,label]) =>
+              <button type="button" key={direction} className={`ledger-${direction}`} aria-pressed={ledger === direction}
                 onClick={() => setLedger(direction)}>
                 <span>{label}</span><strong>{formatMoney(direction === "in" ? current?.income : current?.expense)} ₴</strong>
               </button>)}
@@ -11158,6 +11192,34 @@ const MoneyContent = ({ onClose }) => {
 const MoneyPage = () => {
   const navigate = useNavigate();
   return <MoneyContent onClose={() => navigate("/")} />;
+};
+
+// Окрема сторінка запису для іконки на головному екрані телефона.
+// Назву, іконку й маніфест підставляє public/index.html до завантаження застосунку,
+// тому сюди й звідси переходимо повним завантаженням сторінки.
+const MONEY_ENTRY_PATH = "/money/new";
+const isMoneyEntryPage = () => window.location.pathname.replace(/\/+$/, "") === MONEY_ENTRY_PATH;
+
+const MoneyEntryPage = () => {
+  const isPhone = useIsMobileLayout(761);
+  const [entryNumber, setEntryNumber] = useState(0);
+  return (
+    <div className={`money-screen money-entry-page${isPhone ? " money-phone" : ""}`} data-testid="money-entry-page">
+      <style>{MONEY_STYLES}</style>
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" />
+      <main>
+        <header className="entry-head">
+          <h1>новий запис</h1>
+          <a href="/money">усі записи</a>
+        </header>
+        <MoneyComposer key={entryNumber} page compact={isPhone} initialDirection="out"
+          onSaved={entry => {
+            toast.success(`${entry.direction === "out" ? "Витрату" : "Надходження"} збережено · ${formatMoney(entry.amount)} ₴`);
+            setEntryNumber(number => number + 1);
+          }} />
+      </main>
+    </div>
+  );
 };
 
 const StatsContent = ({ onClose, settings }) => {
@@ -12408,7 +12470,8 @@ function App() {
   const [smmTasksDefinition, setSmmTasksDefinition] = useState([]);
   const [allTaskDefs, setAllTaskDefs] = useState({ management: [], smm: [], marketing: [], monthly: [], daily: [] });
   const [googleCalendarStatus, setGoogleCalendarStatus] = useState({ connected: false, email: null });
-  const [loading, setLoading] = useState(true);
+  const [moneyEntryOnly] = useState(isMoneyEntryPage);
+  const [loading, setLoading] = useState(!moneyEntryOnly);
   const [accessGranted, setAccessGranted] = useState(() => Boolean(getStoredAccessToken()));
   const undoStackRef = useRef([]);
   const performUndoRef = useRef(null);
@@ -12492,7 +12555,7 @@ function App() {
   }, [accessGranted]);
 
   useEffect(() => {
-    if (!accessGranted) return;
+    if (!accessGranted || moneyEntryOnly) return;
     Promise.all([
       refreshEvents(),
       refreshSettings(),
@@ -12500,7 +12563,7 @@ function App() {
       refreshSMMTasksDefinition(),
       refreshGoogleStatus()
     ]).then(() => setLoading(false));
-  }, [accessGranted]);
+  }, [accessGranted, moneyEntryOnly]);
 
   useEffect(() => {
     if (!accessGranted) return;
@@ -12515,7 +12578,7 @@ function App() {
   }, [accessGranted, performUndo]);
 
   useEffect(() => {
-    if (!accessGranted) return;
+    if (!accessGranted || moneyEntryOnly) return;
     let lastShakeAt = 0;
     let permissionAsked = false;
     const handleMotion = (event) => {
@@ -12544,9 +12607,9 @@ function App() {
       window.removeEventListener('devicemotion', handleMotion);
       window.removeEventListener('pointerdown', enableMotion);
     };
-  }, [accessGranted, performUndo]);
+  }, [accessGranted, moneyEntryOnly, performUndo]);
 
-  if (!accessGranted) return <AccessGate onUnlock={() => { setAccessGranted(true); setLoading(true); }} />;
+  if (!accessGranted) return <AccessGate onUnlock={() => { setAccessGranted(true); setLoading(!moneyEntryOnly); }} />;
 
   if (loading) return <div className="app-container flex items-center justify-center min-h-screen"><div className="text-center"><h1 className="logo mb-2" style={{ textTransform: 'none' }}>Poriadok</h1><p className="text-secondary text-sm">завантажую...</p></div></div>;
 
@@ -12568,6 +12631,7 @@ function App() {
               <Route path="/event/:id" element={<EventForm />} />
               <Route path="/event/:id/view" element={<EventDetailPage />} />
               <Route path="/money" element={<MoneyPage />} />
+              <Route path={MONEY_ENTRY_PATH} element={<MoneyEntryPage />} />
               <Route path="/stats" element={<StatsPage />} />
               <Route path="/analytics" element={<StatsPage />} />
               <Route path="/settings" element={<SettingsPage />} />
