@@ -119,7 +119,7 @@ def test_access_check_and_endpoint(server, monkeypatch, caplog, failed, key, rea
     setting = AsyncMock(return_value=None if failed == "telegram" else {"telegram_chat_id": 15})
     monkeypatch.setattr(server, "_telegram_send_setting", setting)
     health = MemoryHealth()
-    monkeypatch.setattr(server, "db", SimpleNamespace(access_health=health))
+    monkeypatch.setattr(server, "db", SimpleNamespace(access_health=health, google_calendar=MemoryCalendar()))
 
     async def run():
         async with real_client(transport=httpx.ASGITransport(app=server.app), base_url="http://qa.local") as app:
@@ -307,3 +307,96 @@ def test_telegram_http_uses_getme_without_exposing_bot_url(server, monkeypatch, 
         server.logging.getLogger("httpx").info("HTTP Request: GET https://api.telegram.org/bot%s/getMe", token)
     assert token not in caplog.text
     assert "[приховано]" in caplog.text
+
+
+class MemoryCalendar:
+    def __init__(self, doc=None):
+        self.doc = doc
+
+    async def find_one(self, query, projection=None):
+        return deepcopy(self.doc)
+
+    async def update_one(self, query, update, upsert=False):
+        if self.doc is None:
+            if not upsert:
+                return
+            self.doc = {}
+        elif any(self.doc.get(key) != value for key, value in query.items()):
+            return
+        self.doc.update(query)
+        self.doc.update(update.get("$set", {}))
+        for key in update.get("$unset", {}):
+            self.doc.pop(key, None)
+
+
+def calendar_doc():
+    return {"type": "google_calendar_tokens", "refresh_token": "refresh-test-secret", "access_token": "old"}
+
+
+@pytest.mark.parametrize(
+    ("doc", "reply", "reason"),
+    [
+        (None, None, "absent"),
+        (calendar_doc(), {"access_token": "new"}, None),
+        (calendar_doc(), {"error": "invalid_grant"}, "access_denied"),
+        (calendar_doc(), OSError("network"), "unavailable"),
+    ],
+)
+def test_google_calendar_access(server, monkeypatch, doc, reply, reason):
+    calendar = MemoryCalendar(deepcopy(doc))
+    monkeypatch.setattr(server, "db", SimpleNamespace(google_calendar=calendar))
+    post = Mock(side_effect=reply) if isinstance(reply, Exception) else Mock(
+        return_value=SimpleNamespace(json=lambda: reply))
+    monkeypatch.setattr(server.requests, "post", post)
+    check = asyncio.run(server._check_google_calendar_access())
+    if reason == "absent":
+        assert check is None
+        post.assert_not_called()
+        return
+    assert check["reason"] == reason
+    assert check["status"] == ("error" if reason else "ok")
+    assert ("refresh_token" in calendar.doc) == (reason != "access_denied")
+    if reason == "access_denied":
+        # Opening settings first must not hide the loss from the next check.
+        assert asyncio.run(server.google_calendar_status()) == {"connected": False, "error": "token_expired"}
+        assert asyncio.run(server._check_google_calendar_access())["reason"] == "access_denied"
+
+
+def test_google_status_keeps_lost_connection_for_the_alert(server, monkeypatch):
+    calendar = MemoryCalendar(calendar_doc())
+    monkeypatch.setattr(server, "db", SimpleNamespace(google_calendar=calendar))
+    monkeypatch.setattr(server.requests, "post", Mock(
+        return_value=SimpleNamespace(json=lambda: {"error": "invalid_grant"})))
+    assert asyncio.run(server.google_calendar_status())["error"] == "token_expired"
+    assert asyncio.run(server._check_google_calendar_access())["reason"] == "access_denied"
+    line = server._access_alert_line("google_calendar", {
+        "reason": "access_denied", "http_status": None, "failed_since": "2026-12-13T10:00:00+00:00"})
+    assert "Google Календар" in line and "https://app.sensa.events/settings" in line
+
+
+def test_google_callback_accepts_only_own_flow(server, monkeypatch):
+    calendar = MemoryCalendar({"type": "google_calendar_tokens", "revoked_at": "2026-12-13T10:00:00+00:00"})
+    monkeypatch.setattr(server, "db", SimpleNamespace(google_calendar=calendar))
+    monkeypatch.setattr(server, "PORIADOK_ACCESS_TOKEN_SECRET", "state-test-secret")
+    monkeypatch.setattr(server, "GOOGLE_CLIENT_ID", "client")
+    monkeypatch.setenv("FRONTEND_URL", "https://qa.local")
+    post = Mock(return_value=SimpleNamespace(json=lambda: {"access_token": "a", "refresh_token": "r"}))
+    monkeypatch.setattr(server.requests, "post", post)
+    monkeypatch.setattr(server.requests, "get", Mock(return_value=SimpleNamespace(json=lambda: {})))
+
+    url = httpx.URL(asyncio.run(server.google_calendar_login())["authorization_url"])
+    state = url.params["state"]
+    expired = f"google-calendar.1.{'0' * 32}"
+    expired = f"{expired}.{server._access_token_signature(expired)}"
+    access_token = server._issue_access_token()["access_token"]
+    for bad in (None, "", "x", state[:-1] + ("0" if state[-1] != "0" else "1"), expired, access_token):
+        with pytest.raises(server.HTTPException) as error:
+            asyncio.run(server.google_calendar_callback(code="foreign", state=bad))
+        assert error.value.status_code == 400
+    post.assert_not_called()
+    assert "refresh_token" not in calendar.doc
+    assert not server._verify_access_token(state)
+
+    asyncio.run(server.google_calendar_callback(code="own", state=state))
+    assert calendar.doc["refresh_token"] == "r"
+    assert "revoked_at" not in calendar.doc

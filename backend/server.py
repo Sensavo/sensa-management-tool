@@ -278,6 +278,7 @@ ACCESS_LABELS = {
     "altegio": ("синхронізація з Altegio", "Перевір доступ до записів і за потреби онови ключі Altegio."),
     "altegio_push": ("окремий доступ для запису в Altegio", "Перевір права цього облікового запису в Altegio й онови його ключ."),
     "meta": ("рекламний кабінет Meta", "Відкрий Ads Manager і перевір доступ та стан рекламного кабінету."),
+    "google_calendar": ("Google Календар", "Відкрий налаштування «Порядку» й підключи календар повторно: https://app.sensa.events/settings"),
     "telegram": ("основний бот «Порядку» в Telegram", "Відкрий BotFather та онови ключ основного бота в «Порядку»."),
     "anthropic": ("доступ до Claude", "Перевір ключ і доступ до моделі в кабінеті Anthropic."),
     "openai": ("доступ до OpenAI", "Перевір ключ і доступ до моделі в кабінеті OpenAI."),
@@ -351,12 +352,24 @@ async def _check_meta_access(client):
     return await graph.check_access(client)
 
 
+async def _check_google_calendar_access():
+    # A calendar nobody connected, or disconnected by hand, is not a failure.
+    tokens = await db.google_calendar.find_one({"type": "google_calendar_tokens"}, {"_id": 0})
+    if not tokens:
+        return None
+    if tokens.get("refresh_token") and await get_google_credentials():
+        return _access_result(200, ok=True)
+    current = await db.google_calendar.find_one({"type": "google_calendar_tokens"}, {"_id": 0}) or {}
+    return _access_result(reason="unavailable" if current.get("refresh_token") else "access_denied")
+
+
 async def _collect_access_checks():
     async with httpx.AsyncClient(timeout=10) as client:
         checks = {
             "altegio": _check_altegio_access(client, ALTEGIO_USER_TOKEN),
             "meta": _check_meta_access(client),
             "telegram": asyncio.to_thread(_telegram_access_request, TELEGRAM_BOT_TOKEN, "getMe"),
+            "google_calendar": _check_google_calendar_access(),
         }
         if ALTEGIO_PUSH_USER_TOKEN and ALTEGIO_PUSH_USER_TOKEN != ALTEGIO_USER_TOKEN:
             checks["altegio_push"] = _check_altegio_access(client, ALTEGIO_PUSH_USER_TOKEN)
@@ -377,6 +390,7 @@ async def _collect_access_checks():
                 headers={"Authorization": f"Bearer {openai_key}"},
             )
         results = dict(zip(checks, await asyncio.gather(*checks.values())))
+    results = {name: check for name, check in results.items() if check is not None}
     if not anthropic_key and not openai_key:
         results["llm"] = _access_result(reason="missing_config")
     return results
@@ -7832,6 +7846,31 @@ def get_google_redirect_uri():
     backend_url = os.environ.get("BACKEND_URL", "https://sensa-management-tool-production.up.railway.app")
     return f"{backend_url}/api/oauth/calendar/callback"
 
+def _issue_google_state() -> str:
+    payload = f"google-calendar.{int(datetime.now(timezone.utc).timestamp()) + 15 * 60}.{uuid.uuid4().hex}"
+    return f"{payload}.{_access_token_signature(payload)}"
+
+
+def _verify_google_state(state: Optional[str]) -> bool:
+    """The callback is public, so it accepts only a flow started inside Poriadok."""
+    try:
+        payload, signature = (state or "").rsplit(".", 1)
+        purpose, expires_at, _ = payload.split(".")
+        return (hmac.compare_digest(signature, _access_token_signature(payload)) and purpose == "google-calendar"
+                and int(expires_at) > datetime.now(timezone.utc).timestamp())
+    except (ValueError, TypeError):
+        return False
+
+
+async def _mark_google_calendar_revoked(refresh_token: str) -> None:
+    """Keep the fact of a lost connection so that the access check can report it."""
+    await db.google_calendar.update_one(
+        {"type": "google_calendar_tokens", "refresh_token": refresh_token},
+        {"$set": {"revoked_at": datetime.now(timezone.utc).isoformat()},
+         "$unset": {"refresh_token": "", "access_token": ""}},
+    )
+
+
 @api_router.get("/oauth/calendar/login")
 async def google_calendar_login():
     """Start Google Calendar OAuth flow"""
@@ -7846,7 +7885,8 @@ async def google_calendar_login():
         "response_type": "code",
         "scope": " ".join(GOOGLE_SCOPES),
         "access_type": "offline",
-        "prompt": "consent"
+        "prompt": "consent",
+        "state": _issue_google_state(),
     }
     
     import urllib.parse
@@ -7855,7 +7895,7 @@ async def google_calendar_login():
     return {"authorization_url": auth_url}
 
 @api_router.get("/oauth/calendar/callback")
-async def google_calendar_callback(code: str = None, error: str = None):
+async def google_calendar_callback(code: str = None, error: str = None, state: str = None):
     """Handle Google OAuth callback"""
     if error:
         frontend_url = os.environ.get("FRONTEND_URL", "https://task-hub-890.preview.emergentagent.com")
@@ -7863,6 +7903,8 @@ async def google_calendar_callback(code: str = None, error: str = None):
     
     if not code:
         raise HTTPException(status_code=400, detail="No authorization code")
+    if not _verify_google_state(state):
+        raise HTTPException(status_code=400, detail="Почни підключення календаря ще раз у налаштуваннях «Порядку».")
     
     redirect_uri = get_google_redirect_uri()
     
@@ -7894,7 +7936,7 @@ async def google_calendar_callback(code: str = None, error: str = None):
             "refresh_token": token_resp.get("refresh_token"),
             "email": user_info.get("email"),
             "connected_at": datetime.now(timezone.utc).isoformat()
-        }},
+        }, "$unset": {"revoked_at": ""}},
         upsert=True
     )
     
@@ -7908,6 +7950,8 @@ async def google_calendar_status():
     tokens = await db.google_calendar.find_one({"type": "google_calendar_tokens"}, {"_id": 0})
     
     if not tokens or not tokens.get("refresh_token"):
+        if tokens and tokens.get("revoked_at"):
+            return {"connected": False, "error": "token_expired"}
         return {"connected": False}
     
     # Try to validate the token by refreshing it
@@ -7922,7 +7966,7 @@ async def google_calendar_status():
         if 'error' in refresh_response:
             # Token is invalid
             if refresh_response.get('error') == 'invalid_grant':
-                await db.google_calendar.delete_one({"type": "google_calendar_tokens"})
+                await _mark_google_calendar_revoked(tokens["refresh_token"])
             return {"connected": False, "error": "token_expired"}
         
         # Update access token
@@ -7970,8 +8014,8 @@ async def get_google_credentials():
             logging.error(f"Failed to refresh Google token: {refresh_response}")
             # Token is invalid, clear it
             if refresh_response.get('error') == 'invalid_grant':
-                await db.google_calendar.delete_one({"type": "google_calendar_tokens"})
-                logging.info("Cleared invalid Google Calendar tokens")
+                await _mark_google_calendar_revoked(tokens["refresh_token"])
+                logging.info("Google Calendar access revoked, reconnection is required")
             return None
         
         new_access_token = refresh_response.get('access_token')

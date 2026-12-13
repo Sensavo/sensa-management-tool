@@ -500,7 +500,8 @@ class Head:
             return {}
         service = await s.get_google_calendar_service()
         if not service:
-            if not key and self.kind in ("create", "restore") and not await s.db.google_calendar.find_one({}):
+            if not key and self.kind in ("create", "restore") and not await s.db.google_calendar.find_one(
+                    {"refresh_token": {"$exists": True}}):
                 return {}
             raise Action("підключи Google Календар і повтори звірку.")
         marker = self.job["key"]
