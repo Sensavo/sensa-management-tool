@@ -354,8 +354,8 @@ class SyncQA(unittest.IsolatedAsyncioTestCase):
 
     async def test_13_shadow_and_rollback(self):
         await self.seed()
+        await self.edit("15:00")
         with patch.dict(os.environ, EVENT_SYNC_MODE="shadow"):
-            await self.edit("15:00")
             await self.drain()
             summary = await self.s.event_sync.shadow(self.s)
             self.assertGreaterEqual(summary["altegio"], 1)
@@ -369,6 +369,35 @@ class SyncQA(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.local())["sync_status"], "synced")
         self.assertIn("16:00", self.a.rows["1"]["date"])
         self.assertIn("16:00", self.g.rows["g"]["start"]["dateTime"])
+
+    async def test_26_shadow_and_off_keep_existing_path(self):
+        for value in ("shadow", "off"):
+            await self.db.events.delete_many({})
+            await self.seed()
+            with patch.dict(os.environ, EVENT_SYNC_MODE=value):
+                await self.edit("15:00")
+                self.assertIn("15:00", self.a.rows["1"]["date"])
+                self.assertIn("15:00", self.g.rows["g"]["start"]["dateTime"])
+                saved = await self.local()
+                self.assertNotIn("sync_queue", saved)
+                self.assertEqual(self.s.Event(**saved).sync_status, "")
+
+    async def test_27_missing_google_is_not_an_action(self):
+        await self.seed(google=False)
+        self.assertEqual(self.s.event_sync.display(await self.local())["sync_status"], "synced")
+
+    async def test_28_same_snapshot_saves_only_once(self):
+        """Both requests passed the first version check before either one wrote."""
+        await self.seed()
+        stale = await self.local()
+        save = self.s.event_sync.save
+        results = await asyncio.gather(
+            save(self.s, stale, {"title": "перша"}, "edit", []),
+            save(self.s, stale, {"title": "друга"}, "edit", []), return_exceptions=True)
+        errors = [r for r in results if isinstance(r, Exception)]
+        self.assertEqual([e.status_code for e in errors], [409])
+        saved = next(r for r in results if not isinstance(r, Exception))
+        self.assertEqual((await self.local())["title"], saved["title"])
 
     async def test_14_google_create_lost(self):
         await self.seed(False, False)

@@ -907,7 +907,7 @@ class EventUpdate(BaseModel):
 
 class Event(BaseModel):
     version: int = 0
-    sync_status: str = "synced"
+    sync_status: str = ""
     sync_message: Optional[str] = None
     sync_confirmation_required: bool = False
     sync_deleting: bool = False

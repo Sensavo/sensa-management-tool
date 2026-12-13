@@ -2801,7 +2801,7 @@ const SMMPage = () => {
 // Event Detail Page (Mobile) - Full screen view of event details
 const EventSyncState = ({ event, refresh }) => {
   const [busy, setBusy] = useState(false);
-  const status = event.sync_status || "synced";
+  const status = event.sync_status;
   const action = status === "action";
   const pending = status === "pending";
   useEffect(() => {
@@ -2822,6 +2822,7 @@ const EventSyncState = ({ event, refresh }) => {
     } catch (error) { toast.error(getApiErrorMessage(error, "не вдалося повторити звірку")); }
     finally { setBusy(false); }
   };
+  if (!status) return null;
   return <div role="status" className="text-sm font-medium space-y-1" style={{ marginTop: 8, overflowWrap: "anywhere" }} data-testid="event-sync-state">
     <div className="flex items-center gap-2">
       <span className={`m-dot${action ? " m-dot--warn" : pending ? " m-dot--idle" : ""}`} />

@@ -36,7 +36,8 @@ def mode():
 
 
 def managed(event=None):
-    return mode() != "off" or "sync_queue" in (event or {})
+    # shadow only counts differences: events keep the existing direct path.
+    return mode() == "on" or "sync_queue" in (event or {})
 
 
 def aid(e):
@@ -52,9 +53,14 @@ def display(e):
     if not e.get("id"):
         return e
     doc = dict(e)
-    if doc.get("sync_status") == "action":
+    if not managed(e):
+        # The existing path keeps no queue, so the card makes no claim.
+        doc.update(sync_status="", sync_message=None, sync_retryable=False)
+        return doc
+    doc["sync_status"] = doc.get("sync_status") or "synced"
+    if doc["sync_status"] == "action":
         doc["sync_retryable"] = bool(doc.get("sync_queue") or doc.get("sync_retryable"))
-    elif doc.get("sync_status") != "pending" and not (e.get("cancelled") or e.get("archived")):
+    elif doc["sync_status"] != "pending" and not (e.get("cancelled") or e.get("archived")):
         reason = None
         if e.get("booking_details_pending"):
             reason = "додай час, ціну й кількість місць у формі події."
@@ -62,8 +68,6 @@ def display(e):
             reason = "перевір послугу й доступ до Altegio. Потім онови подію."
         elif not aid(e):
             reason = "перевір дані події й натисни «оновити» біля Altegio."
-        elif not (e.get("google_calendar_event_id") or e.get("google_calendar_id")):
-            reason = "підключи Google Календар у налаштуваннях і додай подію до календаря."
         if reason:
             doc.update(sync_status="action", sync_message=reason, sync_retryable=False)
     return doc
