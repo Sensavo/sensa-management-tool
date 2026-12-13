@@ -599,3 +599,35 @@ button.m-tile { cursor: pointer; }
 .m-ev-cal.is-open .m-ev-cal-toggle svg { transform: rotate(180deg); }
 .m-ui .m-ev-sec-row { display: flex; justify-content: space-between; align-items: center; margin-top: 28px; padding: 0 0 6px 6px; }
 .m-ui .m-ev-sec-row .m-txt { height: 36px; padding: 0 6px; color: var(--m-muted); }
+
+@media (max-width: 1023px) {
+  .m-ui .settings-sections {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    overflow: visible;
+  }
+
+  .m-ui .settings-sections .m-tab {
+    min-height: 44px;
+    height: auto;
+    padding: 6px 4px;
+    line-height: 1.15;
+    white-space: normal;
+    text-align: center;
+  }
+
+  .m-ui .settings-panel { padding-inline: 16px; }
+  .sensa-home .m-ui .settings-panel .btn-subtle {
+    background: var(--garden-sand-field);
+    color: var(--garden-coal);
+    border-color: transparent;
+  }
+  .m-ui .settings-telegram > .settings-telegram { margin-top: 4px; }
+  .sensa-home .m-ui .settings-telegram .m-list {
+    background: transparent;
+    padding: 0;
+  }
+  .sensa-home .m-ui .settings-telegram :is(.m-sec, .m-b, .m-c, .m-task-chev, .m-txt, .m-set-preview) {
+    color: var(--garden-coal);
+  }
+}

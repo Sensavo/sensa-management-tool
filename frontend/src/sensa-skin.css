@@ -854,3 +854,122 @@ html.sensa-home, html.sensa-home body, html.sensa-home .app-container, body:has(
 .sensa-home .task-icon svg {width:16px;height:16px;stroke-width:2;}
 .sensa-home .m-task-icon {color:var(--m-ink);}
 .sensa-home .m-task-icon[aria-pressed=true] {background:var(--garden-moss);color:var(--garden-sand);}
+
+/* Налаштування */
+.settings-workspace {
+  width: min(100%, 760px);
+  margin: 24px auto 0;
+}
+
+.settings-panel {
+  background: var(--garden-sand);
+  color: var(--garden-coal);
+  border-radius: 24px;
+  padding: 8px 22px;
+}
+
+.settings-panel :is(h2, h3, h4) {
+  margin: 0;
+  font-weight: 600;
+}
+
+.settings-panel h2 { font-size: 20px; }
+.settings-panel h3 { font-size: 16px; }
+
+.settings-panel p {
+  margin: 4px 0 0;
+  color: var(--garden-sand-muted);
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.settings-panel .settings-action-note { color: inherit; }
+
+.settings-access-row {
+  padding: 16px 0;
+  min-height: 62px;
+}
+
+.settings-access-row:not(:first-child) { border-top: 1px solid var(--garden-sand-field); }
+
+.settings-access-title, .settings-row, .settings-buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 16px;
+}
+
+.settings-row { min-height: 62px; padding: 8px 0; }
+.settings-buttons { justify-content: flex-start; padding-bottom: 12px; }
+
+.settings-state {
+  color: var(--garden-sand-muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.settings-state::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: 2px;
+}
+
+.settings-state[data-state="ok"] { color: var(--garden-moss); }
+.settings-state[data-state="error"] { color: var(--garden-coal); }
+
+.settings-panel .btn-subtle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  font-size: 14px;
+  text-align: center;
+}
+
+.settings-detail { padding-bottom: 12px; }
+.settings-detail > .settings-detail { padding: 0 0 12px; }
+.settings-detail > summary { cursor: pointer; padding: 12px 0; min-height: 44px; font-weight: 600; }
+.settings-unpaid { padding: 18px 22px; }
+.settings-unpaid > p { margin-top: 10px; }
+.settings-unpaid .settings-row { border-top: 1px solid var(--garden-sand-field); margin-top: 12px; }
+
+
+.desktop-dashboard:has(> .settings-desktop, > div > .settings-desktop) {
+  display: flex;
+  flex-direction: column;
+}
+.desktop-dashboard > div:has(> .settings-desktop) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.settings-desktop { flex: 1; min-height: 0; overflow: auto; padding: 0 24px 24px; }
+.settings-telegram-row { border-top: 1px solid var(--garden-sand-field); padding: 12px 0; }
+.settings-desktop > .settings-sections { width: fit-content; margin: 0 auto; }
+.settings-desktop .settings-task-columns {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-top: 24px;
+  padding-inline: 0;
+  height: auto;
+  min-height: 0;
+  overflow: visible;
+}
+.settings-desktop .settings-task-columns > .desktop-column { min-width: 0; }
+
+.settings-desktop .settings-telegram select {
+  background: var(--garden-sand-field);
+  color: var(--garden-coal);
+  color-scheme: light;
+  min-height: 44px;
+}
+.sensa-home .app-container .settings-desktop .settings-telegram label {
+  color: var(--garden-sand-muted);
+}
