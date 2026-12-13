@@ -617,6 +617,11 @@ const getAltegioActivityUrl = async (eventId) => {
 
 const ensureAltegioSyncResult = (response) => {
   const data = response?.data || {};
+  if (data.sync_status) {
+    if (data.sync_status === "action") toast.error(data.sync_message);
+    else toast.info("оновлення в черзі");
+    return data;
+  }
   // Disabled/offline service (or no service) — surface the actionable dialog
   // instead of throwing or claiming success.
   if (data.altegio_warning) {
@@ -690,6 +695,7 @@ const deleteEventPermanentlyFlow = async (event, { refreshEvents, onDeleted, onC
     deleteScope === "series" ? api.deleteEventSeries(latest.id, confirmed) : api.deleteEvent(latest.id, confirmed)
   );
   const deleteToast = (response) => {
+    if (response?.data?.sync_status === "pending") return toast.info("видалення в черзі");
     if (deleteScope === "series") {
       toast.success(`серію видалено назавжди — ${response?.data?.deleted_count || 0} подій`);
     } else {
@@ -698,7 +704,8 @@ const deleteEventPermanentlyFlow = async (event, { refreshEvents, onDeleted, onC
   };
 
   try {
-    await api.syncEventFromAltegio(event.id);
+    // A sync can create an activity. Deletion must only read before confirmation.
+    if (event.altegio_id || event.altegio_activity_id) await axios.get(`${API}/altegio/event/${event.id}/bookings`);
     const refreshed = await axios.get(`${API}/events/${event.id}`);
     latest = refreshed.data || event;
   } catch (error) {
@@ -2708,6 +2715,7 @@ const EventsPage = () => {
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div className={`m-b m-ellipsis${event.cancelled ? " m-done" : ""}`}>{event.title}</div>
                     <div className="m-c">{event.cancelled ? "скасовано" : "минула"}{event.price != null ? ` · ${event.price} ₴` : ""}</div>
+                    {event.sync_status === "action" && <div className="m-c m-red">потрібна дія</div>}
                   </div>
                 </button>
                 {event.cancelled && <button type="button" className="m-txt" onClick={() => handleRestoreEvent(event.id)}>відновити</button>}
@@ -2791,6 +2799,48 @@ const SMMPage = () => {
 };
 
 // Event Detail Page (Mobile) - Full screen view of event details
+const EventSyncState = ({ event, refresh }) => {
+  const [busy, setBusy] = useState(false);
+  const status = event.sync_status || "synced";
+  const action = status === "action";
+  const pending = status === "pending";
+  useEffect(() => {
+    if (!pending || !refresh) return;
+    const timer = setInterval(refresh, 4000);
+    return () => clearInterval(timer);
+  }, [pending, refresh]);
+  const retry = async () => {
+    setBusy(true);
+    try {
+      if (event.sync_confirmation_required) {
+        if (!await confirmAsync({ title: event.sync_deleting ? "видалити подію назавжди?" : "підтвердити скасування?", message: event.sync_message,
+          confirmLabel: "підтверджую як менеджер", cancelLabel: "назад", danger: true })) return;
+        if (event.sync_deleting) await api.deleteEvent(event.id, true);
+        else await axios.patch(`${API}/events/${event.id}`, { cancelled: true, manager_confirmed_cancellation: true });
+      } else await axios.post(`${API}/events/${event.id}/retry-sync`);
+      await refresh();
+    } catch (error) { toast.error(getApiErrorMessage(error, "не вдалося повторити звірку")); }
+    finally { setBusy(false); }
+  };
+  return <div role="status" className="text-sm font-medium space-y-1" style={{ marginTop: 8, overflowWrap: "anywhere" }} data-testid="event-sync-state">
+    <div className="flex items-center gap-2">
+      <span className={`m-dot${action ? " m-dot--warn" : pending ? " m-dot--idle" : ""}`} />
+      {action ? "потрібна дія" : pending ? "оновлюється" : "синхронізовано"}
+    </div>
+    {action && <><p>{event.sync_message}</p>
+      {event.sync_retryable && <button type="button" className="font-semibold underline py-2" onClick={retry} disabled={busy}>
+        {event.sync_confirmation_required ? (event.sync_deleting ? "перевірити видалення" : "перевірити скасування") : "повторити звірку"}
+      </button>}</>}
+  </div>;
+};
+
+const exportCalendar = async (id) => {
+  const { data } = await api.exportEventToCalendar(id);
+  if (data.sync_status) toast.info("експорт у черзі");
+  else toast.success("додано до календаря");
+};
+
+
 const EventDetailPage = () => {
   const navigate = useNavigate();
   const { events, settings, refreshEvents, allTaskDefs } = useApp();
@@ -2905,14 +2955,14 @@ const EventDetailPage = () => {
 
   const handleSyncAltegio = async () => {
     setSyncing(true);
-    try { const _s = ensureAltegioSyncResult(await api.refreshEventInAltegio(eventId)); if (!_s.altegio_warning) toast.success("синхронізовано"); loadEvent(); refreshEvents(); }
+    try { const _s = ensureAltegioSyncResult(await api.refreshEventInAltegio(eventId)); if (!_s.sync_status && !_s.altegio_warning) toast.success("синхронізовано"); loadEvent(); refreshEvents(); }
     catch (error) { toast.error(getApiErrorMessage(error, "помилка синхронізації")); }
     finally { setSyncing(false); }
   };
 
   const handleExportCalendar = async () => {
     setExporting(true);
-    try { await api.exportEventToCalendar(eventId); toast.success("додано до календаря"); loadEvent(); }
+    try { await exportCalendar(eventId); loadEvent(); }
     catch { toast.error("помилка експорту"); }
     finally { setExporting(false); }
   };
@@ -3067,6 +3117,7 @@ const EventDetailPage = () => {
 
           <h1 className="m-d" style={{ marginTop: 16, overflowWrap: "anywhere" }}>{event.title}</h1>
           <div className="m-b m-muted" style={{ marginTop: 4 }}>{dateLine}</div>
+            <EventSyncState event={event} refresh={loadEvent} />
           {(event.cancelled || event.cancellation_pending || seriesEvents.length > 1) && (
             <div className="m-c" style={{ marginTop: 4 }}>
               {event.cancelled && <span className="m-red">скасовано</span>}
@@ -3228,6 +3279,7 @@ const EventDetailPage = () => {
             <span className="text-sm font-semibold tracking-wide">ПОДІЯ</span>
           </div>
           <div className="column-content space-y-4 p-4">
+            <EventSyncState event={event} refresh={loadEvent} />
             <div>
               <p className="text-sm text-secondary">{formatDateUkrainian(event.date)}</p>
               {event.start_time && <p className="text-sm text-secondary mt-1">{event.start_time}{event.end_time ? ` — ${event.end_time}` : ''}</p>}
@@ -3797,6 +3849,10 @@ const EventForm = () => {
   const [pastEvents, setPastEvents] = useState([]);
   // Snapshot of the loaded event (as an edit payload) — PUT sends only changed fields.
   const loadedPayloadRef = useRef(null);
+  const versionRef = useRef(0);
+  const [conflict, setConflict] = useState(null);
+  const conflictRef = useRef(null);
+  useEffect(() => { if (conflict) conflictRef.current?.focus(); }, [conflict]);
 
   const isMobile = useIsMobileLayout();
   const [mobileDateOpen, setMobileDateOpen] = useState(null);
@@ -3861,6 +3917,8 @@ const EventForm = () => {
         end_time: e.end_time || "",
         price_tiers: (e.price_tiers || []).map(t => ({ price: t.price?.toString() ?? "", until: t.until || "" })),
       };
+      versionRef.current = e.version || 0;
+      setConflict(null);
       loadedPayloadRef.current = buildEditPayload(loaded);
       setFormData(loaded);
       setSelectedDate(new Date(e.date));
@@ -3945,14 +4003,54 @@ const EventForm = () => {
   // event: an unchanged `date` in the PUT would regenerate reminders/smm_tasks
   // and drop manually moved task dates; event_type/repeat_days are never sent.
   const handleSubmit = async (e) => {
+    if (conflict) { e.preventDefault(); conflictRef.current?.focus(); return; }
     e.preventDefault(); setLoading(true);
     try {
       const current = buildEditPayload(formData);
       const initial = loadedPayloadRef.current || {};
       const data = Object.fromEntries(Object.entries(current).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(initial[k])));
-      if (Object.keys(data).length) { const _r = await api.updateEvent(eventId, data); toast.success("збережено!"); emitAltegioWarning(_r?.data?.altegio_warning); await refreshEvents(); }
+      if (Object.keys(data).length) { const _r = await api.updateEvent(eventId, { ...data, version: versionRef.current }); toast.success("збережено!"); emitAltegioWarning(_r?.data?.altegio_warning); await refreshEvents(); }
       goBack();
-    } catch (e) { toast.error(getApiErrorMessage(e, "помилка збереження")); } finally { setLoading(false); }
+    } catch (error) {
+      const detail = error.response?.data?.detail;
+      if (error.response?.status === 409 && detail?.current?.id) setConflict(detail.current);
+      else toast.error(getApiErrorMessage(error, "помилка збереження"));
+    } finally { setLoading(false); }
+  };
+
+  const conflictPanel = () => {
+    if (!conflict) return null;
+    const saved = buildEditPayload({ ...conflict, date: conflict.date.slice(0, 10),
+      price: conflict.base_price ?? conflict.price ?? "", spots: conflict.spots ?? "" });
+    const mine = buildEditPayload(formData);
+    const labels = { title: "назва", date: "дата", start_time: "початок", end_time: "кінець",
+      spots: "місця", price: "ціна", price_tiers: "рання ціна", description: "опис", host: "ведучі" };
+    const differs = (a, b) => JSON.stringify(a) !== JSON.stringify(b);
+    const show = v => (Array.isArray(v) ? v.map(t => `${t.price} ₴ до ${t.until}`).join(", ") : String(v ?? "")) || "—";
+    const merge = () => {
+      const edits = Object.keys(mine).filter(k => differs(mine[k], loadedPayloadRef.current[k]));
+      const next = { ...formData, ...saved, booking_details_pending: conflict.booking_details_pending };
+      for (const k of edits) next[k] = formData[k];
+      loadedPayloadRef.current = saved;
+      versionRef.current = conflict.version || 0;
+      setSelectedDate(new Date(next.date));
+      setFormData(next);
+      setConflict(null);
+    };
+    return <section ref={conflictRef} tabIndex={-1} className={isMobile ? "m-list space-y-3" : "section-card space-y-3"} role="alert" data-testid="event-conflict"
+      style={{ overflowWrap: "anywhere", marginTop: 12, padding: 18 }}>
+      <p className="font-bold">подію вже змінили</p>
+      <p className="text-sm">твої зміни залишились у формі. Звір значення перед збереженням.</p>
+      {Object.keys(labels).filter(k => differs(saved[k], mine[k])).map(k =>
+        <div key={k} className="text-sm">
+          <strong>{labels[k]}</strong>
+          <p>збережено · {show(saved[k])}</p><p>у формі · {show(mine[k])}</p>
+        </div>)}
+      <div className="flex flex-wrap gap-3">
+        <button type="button" className="btn-dark px-4 py-2" onClick={merge}>залишити мої правки</button>
+        <button type="button" className="underline py-2" onClick={loadEvent}>завантажити збережене</button>
+      </div>
+    </section>;
   };
 
   const blankParsedEvent = () => ({ title: "", date: formatDateLocal(new Date()), price: 0, spots: 10, description: "", start_time: "12:00", end_time: "14:30", event_type: "new", repeat_days: [0] });
@@ -3967,6 +4065,7 @@ const EventForm = () => {
             <button type="button" className="m-txt m-ev-topbar-txt" onClick={goBack} data-testid="event-form-close">скасувати</button>
           </div>
           <h1 className="m-d" style={{ marginTop: 12 }}>редагування</h1>
+          {conflictPanel()}
 
           <label className="m-field" style={{ marginTop: 8 }}><span>назва</span>
             <input placeholder="як назвемо?" value={formData.title} onChange={(e) => setF({ title: e.target.value })} required />
@@ -3998,7 +4097,7 @@ const EventForm = () => {
           </label>
 
           <div className="m-sticky-cta">
-            <button type="submit" className="m-btn" disabled={loading}>{loading ? "зберігаю…" : "зберегти"}</button>
+            <button type="submit" className="m-btn" disabled={loading || !!conflict}>{loading ? "зберігаю…" : "зберегти"}</button>
           </div>
         </form>
       </div>
@@ -4163,6 +4262,7 @@ const EventForm = () => {
         <DesktopScreenHeader title="редагувати подію" onClose={goBack} />
 
         <form onSubmit={handleSubmit} className="page-content pt-4 space-y-6">
+          {conflictPanel()}
           <div className="form-field"><Label>назва</Label><Input placeholder="як назвемо?" value={formData.title} onChange={(e) => setFormData({ ...formData, title: e.target.value })} required className="form-input" /></div>
           <div className="form-field"><Label>дата</Label><Button type="button" variant="outline" className="form-input justify-start" onClick={() => setShowCalendar(true)}>{formData.date ? `${new Date(formData.date).getDate()} ${UK_MONTHS_NOMINATIVE[new Date(formData.date).getMonth()]}` : "обери дату"}</Button></div>
           <div className="grid grid-cols-2 gap-4">
@@ -4192,7 +4292,7 @@ const EventForm = () => {
           <div className="form-field"><EarlyBirdTiers tiers={formData.price_tiers} eventDate={formData.date} regularPrice={formData.price} onChange={(t) => setFormData({ ...formData, price_tiers: t })} /></div>
           <label className="form-field"><span>ведучий</span><Input value={formData.host || ""} onChange={e => setFormData({ ...formData, host: e.target.value })} className="form-input" /></label>
           <div className="form-field"><Label>опис</Label><Textarea placeholder="що буде цікавого?" value={formData.description} onChange={(e) => setFormData({ ...formData, description: e.target.value })} className="form-input min-h-24 resize-none py-3" /></div>
-          <button type="submit" className="btn-dark w-full" disabled={loading}>{loading ? "зберігаю..." : "зберегти"}</button>
+          <button type="submit" className="btn-dark w-full" disabled={loading || !!conflict}>{loading ? "зберігаю..." : "зберегти"}</button>
           <div className="h-12" />
         </form>
 
@@ -6611,6 +6711,7 @@ const ArchiveContent = ({ archive, completedSMMTasksDesktop, archivedEvents, sta
           <div className="flex-1 min-w-0">
             <p className="font-semibold text-sm">{event.title}</p>
             <p className="text-xs text-secondary">{event.price} ₴</p>
+            {event.sync_status === "action" && <EventSyncState event={event} refresh={refreshEvents} />}
           </div>
           {event.cancelled ? (
             <button className="restore-btn cancelled" onClick={() => handleRestoreEvent(event.id)} title="відновити">
@@ -8121,7 +8222,7 @@ const DesktopDashboard = () => {
     setSyncingEvent(true);
     try {
       const _s = ensureAltegioSyncResult(await api.refreshEventInAltegio(selectedEvent.id));
-      if (!_s.altegio_warning) toast.success("синхронізовано");
+      if (!_s.sync_status && !_s.altegio_warning) toast.success("синхронізовано");
       const r = await axios.get(`${API}/events/${selectedEvent.id}`);
       setSelectedEvent(r.data);
       refreshEvents();
@@ -8133,8 +8234,8 @@ const DesktopDashboard = () => {
     if (!selectedEvent) return;
     setExportingEvent(true);
     try {
-      await api.exportEventToCalendar(selectedEvent.id);
-      toast.success("додано до календаря");
+      await exportCalendar(selectedEvent.id);
+
       const r = await axios.get(`${API}/events/${selectedEvent.id}`);
       setSelectedEvent(r.data);
     } catch { toast.error("помилка експорту"); }
@@ -8797,6 +8898,7 @@ const DesktopDashboard = () => {
               <div className="column-content">
                 <div className="section-card">
                   <div className="space-y-3">
+                    <EventSyncState event={selectedEvent} refresh={refreshEvents} />
                     <div className="flex justify-between items-center py-2 border-b border-[#E8E5DC]">
                       <span className="text-secondary text-sm">дата</span>
                       <span className="font-medium">{formatDateUkrainian(selectedEvent.date)}</span>
@@ -9280,6 +9382,8 @@ const SettingsConnections = ({ mobile = false }) => {
         toast.success("google календар відключено");
       } else {
         const { data } = await axios.post(`${API}/calendar/export-all`);
+        if (data.queued_count) toast.info(`подій у черзі на експорт: ${data.queued_count}`);
+        else
         if (data.exported_count > 0) toast.success(`експортовано подій: ${data.exported_count}`);
         else toast.info("немає нових подій для експорту");
       }
@@ -11813,14 +11917,14 @@ const EventsDesktopExpanded = () => {
   const handleExportCalendar = async () => {
     if (!selectedEvent) return;
     setExportingEvent(true);
-    try { await api.exportEventToCalendar(selectedEvent.id); toast.success("додано до календаря"); refreshEvents(); }
+    try { await exportCalendar(selectedEvent.id); refreshEvents(); }
     catch { toast.error("помилка експорту"); }
     finally { setExportingEvent(false); }
   };
   const handleSyncAltegio = async () => {
     if (!selectedEvent) return;
     setSyncingEvent(true);
-    try { const _s = ensureAltegioSyncResult(await api.refreshEventInAltegio(selectedEvent.id)); if (!_s.altegio_warning) toast.success("синхронізовано"); refreshEvents(); }
+    try { const _s = ensureAltegioSyncResult(await api.refreshEventInAltegio(selectedEvent.id)); if (!_s.sync_status && !_s.altegio_warning) toast.success("синхронізовано"); refreshEvents(); }
     catch (error) { toast.error(getApiErrorMessage(error, "помилка синхронізації")); }
     finally { setSyncingEvent(false); }
   };
@@ -11995,6 +12099,7 @@ const EventsDesktopExpanded = () => {
               <>
                 <div className="section-card">
                   <div className="space-y-3">
+                    <EventSyncState event={selectedEvent} refresh={refreshEvents} />
                     <div className="flex justify-between items-center py-2 border-b border-[#E8E5DC]">
                       <span className="text-secondary text-sm">дата</span>
                       <span className="font-medium">{formatDateUkrainian(selectedEvent.date)}</span>

@@ -1,3 +1,4 @@
+import sys
 from fastapi import FastAPI, APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from dotenv import load_dotenv
@@ -33,9 +34,9 @@ from urllib.parse import quote
 import html
 
 if __package__:
-    from . import meta_ads
+    from . import meta_ads, event_sync
 else:
-    import meta_ads
+    import meta_ads, event_sync
 
 try:
     from telegram import BotCommand, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
@@ -55,6 +56,8 @@ except Exception:  # pragma: no cover - keeps the API alive when TG deps are abs
     filters = None
 
 ROOT_DIR = Path(__file__).parent
+_server = sys.modules[__name__]
+
 load_dotenv(ROOT_DIR / '.env')
 
 # MongoDB connection
@@ -725,8 +728,11 @@ async def lifespan(app: FastAPI):
     ads_task = asyncio.create_task(ads_autostop_loop())
     ads_review_task = asyncio.create_task(ads_daily_review_loop())
 
+    sync_worker = asyncio.create_task(event_sync.worker(_server))
     yield
     
+    sync_worker.cancel()
+    await asyncio.gather(sync_worker, return_exceptions=True)
     recurring_task.cancel()
     ads_task.cancel()
     ads_review_task.cancel()
@@ -885,6 +891,7 @@ class EventCreate(BaseModel):
     price_tiers: List[PriceTier] = []  # early-bird steps (optional)
 
 class EventUpdate(BaseModel):
+    version: Optional[int] = None
     title: Optional[str] = None
     host: Optional[str] = None
     booking_url: Optional[str] = None
@@ -899,6 +906,12 @@ class EventUpdate(BaseModel):
     price_tiers: Optional[List[PriceTier]] = None
 
 class Event(BaseModel):
+    version: int = 0
+    sync_status: str = "synced"
+    sync_message: Optional[str] = None
+    sync_confirmation_required: bool = False
+    sync_deleting: bool = False
+    sync_retryable: bool = False
     model_config = ConfigDict(extra="ignore")
     
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
@@ -956,6 +969,14 @@ class Event(BaseModel):
     cancellation_manager_confirmed: bool = False
     cancellation_requested_at: Optional[str] = None
     cancellation_confirmed_at: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def display_sync_status(cls, value):
+        if not isinstance(value, dict):
+            return value
+        return event_sync.display(value)
+
 
 class Settings(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -1919,6 +1940,8 @@ async def _refresh_event_payment_snapshot(event: dict) -> dict:
     event_date = (event.get("date") or "")[:10] or None
     altegio_id = event.get("altegio_id") or event.get("altegio_activity_id")
     if not altegio_id:
+        if event_sync.managed(event):
+            return {**event, "_payment_snapshot_verified": False}
         result = await altegio_client.get_group_events_result(date_from=event_date, date_to=event_date)
         if not result.get("ok"):
             event["_payment_snapshot_verified"] = False
@@ -1995,7 +2018,7 @@ async def _refresh_event_payment_snapshot(event: dict) -> dict:
     if paid_count is not None:
         event["altegio_paid_count"] = max(0, int(paid_count))
         updates["altegio_paid_count"] = event["altegio_paid_count"]
-    await db.events.update_one({"id": event.get("id")}, {"$set": updates})
+    await db.events.update_one((event_sync.version_filter(event) if event_sync.managed(event) else {"id": event.get("id")}), {"$set": updates})
     return event
 
 
@@ -3115,7 +3138,8 @@ async def _ensure_altegio_service_price_matches(service_id: int, expected_price:
             raise HTTPException(status_code=409, detail="подію змінено під час синхронізації ціни; застаріле оновлення пропущено")
 
     expected = int(round(float(expected_price or 0)))
-    services = await _get_altegio_services_cached(ttl_seconds=0)
+    queued = expected_event_snapshot is not None and "sync_queue.0" in expected_event_snapshot
+    services = [] if queued else await _get_altegio_services_cached(ttl_seconds=0)
     service = next((item for item in services if str(item.get("id")) == str(int(service_id))), None)
     if not service:
         result = await altegio_client.get_service_detail_result(int(service_id))
@@ -3161,13 +3185,13 @@ async def _ensure_altegio_service_price_matches(service_id: int, expected_price:
         return service
 
     conflict_query = {
-        "altegio_service_id": int(service_id),
+        "altegio_service_id": {"$in": [int(service_id), str(service_id)]} if queued else int(service_id),
         "cancelled": {"$ne": True},
         "archived": {"$ne": True},
     }
     if event_id:
         conflict_query["id"] = {"$ne": event_id}
-    conflicts = await db.events.find(conflict_query, {"_id": 0, "id": 1, "title": 1, "date": 1, "price": 1}).to_list(20)
+    conflicts = await db.events.find(conflict_query, {"_id": 0, "id": 1, "title": 1, "date": 1, "price": 1}).to_list(None if queued else 20)
     price_conflict = next((event for event in conflicts if int(round(float(event.get("price") or 0))) != expected), None)
     if price_conflict:
         raise HTTPException(
@@ -3298,12 +3322,12 @@ async def _sync_teamwork_task_to_google(task: dict, existing_google_id: Optional
     if not creds:
         raise HTTPException(status_code=401, detail="Google Calendar не підключений")
     try:
-        service = build('calendar', 'v3', credentials=creds)
+        service = await asyncio.to_thread(build, 'calendar', 'v3', credentials=creds)
         payload = _google_calendar_task_payload(task)
         if existing_google_id:
-            result = service.events().update(calendarId='primary', eventId=existing_google_id, body=payload).execute()
+            result = await asyncio.to_thread(service.events().update(calendarId='primary', eventId=existing_google_id, body=payload).execute)
         else:
-            result = service.events().insert(calendarId='primary', body=payload).execute()
+            result = await asyncio.to_thread(service.events().insert(calendarId='primary', body=payload).execute)
         return result.get("id")
     except HTTPException:
         raise
@@ -3320,8 +3344,8 @@ async def _delete_teamwork_task_from_google(task: Optional[dict]) -> None:
     if not creds:
         raise HTTPException(status_code=401, detail="Google Calendar не підключений")
     try:
-        service = build('calendar', 'v3', credentials=creds)
-        service.events().delete(calendarId='primary', eventId=google_id).execute()
+        service = await asyncio.to_thread(build, 'calendar', 'v3', credentials=creds)
+        await asyncio.to_thread(service.events().delete(calendarId='primary', eventId=google_id).execute)
     except Exception as e:
         logging.error(f"Failed to delete teamwork task from Google Calendar: {e}")
         raise HTTPException(status_code=502, detail="не вдалося видалити teamwork таск з Google Calendar")
@@ -3425,10 +3449,15 @@ async def _sync_altegio_events_to_local(altegio_events: list) -> tuple[int, list
             updates["altegio_paid_count"] = paid_seats
             booked_count = updates["altegio_booked_count"]
 
-        # A push may have linked a different activity while this pull was
-        # matching an unlinked event by its slot.
+        if event_sync.managed(local_event):
+            if event_sync.aid(local_event) != altegio_id or local_event.get("sync_queue"):
+                continue
+            updates.pop("spots", None)
+
+        # An overlapping push may have moved the link.
         saved = await db.events.update_one({
             "id": local_event["id"],
+            **(event_sync.version_filter(local_event) if event_sync.managed(local_event) else {}),
             "altegio_id": local_event.get("altegio_id"),
             "altegio_activity_id": local_event.get("altegio_activity_id"),
             "altegio_service_id": local_event.get("altegio_service_id"),
@@ -3462,15 +3491,19 @@ async def _sync_altegio_events_to_local(altegio_events: list) -> tuple[int, list
                 {"altegio_id": {"$in": id_variants}},
                 {"altegio_activity_id": {"$in": id_variants}},
             ]},
-            {"_id": 0, "id": 1, "title": 1, "altegio_booked_count": 1, "altegio_paid_count": 1},
+            {"_id": 0, "id": 1, "version": 1, "sync_queue": 1, "altegio_id": 1, "altegio_activity_id": 1, "title": 1, "altegio_booked_count": 1, "altegio_paid_count": 1},
         )
         if not local_event:
+            continue
+        if local_event.get("sync_queue"):
             continue
         if (local_event.get("altegio_booked_count") == seats
                 and local_event.get("altegio_paid_count") == paid_seats):
             continue
         await db.events.update_one(
-            {"id": local_event["id"]},
+            ({"id": local_event["id"], "altegio_id": local_event.get("altegio_id"),
+              "altegio_activity_id": local_event.get("altegio_activity_id"), "version": local_event.get("version")}
+             if event_sync.managed(local_event) else {"id": local_event["id"]}),
             {"$set": {
                 "altegio_booked_count": seats,
                 "altegio_paid_count": paid_seats,
@@ -3833,7 +3866,7 @@ async def _altegio_service_for_new_activity(event: dict) -> Optional[int]:
             return int(service_id)
 
     created_service_id = await _auto_create_altegio_service(
-        internal_title if service_id else title, price, spots,
+        internal_title if service_id or event_sync.managed(event) else title, price, spots,
         description=description, template_id=service_id, booking_title=title,
     )
     if created_service_id:
@@ -3924,6 +3957,16 @@ async def _advance_early_bird_prices():
             continue
         if float(ev.get("price") or 0) == float(new_price) and not ev.get("altegio_price_sync_pending"):
             continue  # no transition or unfinished update: no remote request
+        if event_sync.managed(ev):
+            if any("activity" in j["steps"] and j["data"]["price"] == new_price for j in ev.get("sync_queue", [])):
+                continue
+            try:
+                await event_sync.save(_server, ev, {"price": new_price, "altegio_price_sync_pending": True},
+                                      "price", ["activity", "google"])
+            except HTTPException as exc:
+                if exc.status_code != 409:
+                    raise
+            continue
         # Do not overwrite a concurrent form edit, cancellation or service move.
         snapshot = {"id": ev["id"], "price": ev.get("price"),
                     "base_price": ev.get("base_price"), "price_tiers": ev.get("price_tiers"),
@@ -4996,6 +5039,12 @@ async def _persist_event(event_data: EventCreate, settings, source_event_id: str
         completed_marketing_tasks={},
     )
 
+    if event_sync.managed():
+        doc = event_sync.initial(event.model_dump(), sync_external)
+        await db.events.insert_one(doc)
+        early_bird_schedule_changed.set()
+        return Event(**doc)
+
     await db.events.insert_one(event.model_dump())
 
     if sync_external:
@@ -5027,6 +5076,11 @@ async def _persist_event(event_data: EventCreate, settings, source_event_id: str
 
 async def _cleanup_created_event(event: dict) -> None:
     """Best-effort cleanup for a just-created event when strict create fails."""
+    if event and event_sync.managed(event):
+        current = await db.events.find_one({"id": event["id"]})
+        if current:
+            await event_sync.remove(_server, [current], "delete", False)
+        return
     if not event:
         return
     event_id = event.get("id")
@@ -5041,7 +5095,7 @@ async def _cleanup_created_event(event: dict) -> None:
         try:
             service = await get_google_calendar_service()
             if service:
-                service.events().delete(calendarId='primary', eventId=gcal_id).execute()
+                await asyncio.to_thread(service.events().delete(calendarId='primary', eventId=gcal_id).execute)
         except Exception as e:
             logging.error(f"Failed to cleanup Google Calendar event {gcal_id}: {e}")
     if event_id:
@@ -5060,8 +5114,8 @@ async def _sync_event_to_external(event: Event) -> dict:
     try:
         creds = await get_google_credentials()
         if creds:
-            service = build('calendar', 'v3', credentials=creds)
-            calendar_result = service.events().insert(calendarId='primary', body=_google_calendar_payload(event.model_dump())).execute()
+            service = await asyncio.to_thread(build, 'calendar', 'v3', credentials=creds)
+            calendar_result = await asyncio.to_thread(service.events().insert(calendarId='primary', body=_google_calendar_payload(event.model_dump())).execute)
             await db.events.update_one({"id": event.id}, {"$set": {"google_calendar_id": calendar_result.get("id"), "google_calendar_event_id": calendar_result.get("id")}})
             logging.info(f"Auto-exported event {event.title} to Google Calendar")
     except Exception as e:
@@ -5267,85 +5321,6 @@ async def _attach_monthly_pay_master(master_id: str, dates: List[date]) -> None:
             )
 
 
-# legacy block below preserved as no-op for diff readability
-async def _create_event_legacy_keepalive(event_data: EventCreate):  # pragma: no cover
-    settings = await get_settings()
-    reminders = calculate_reminder_dates(event_data.date, settings.reminder_types)
-    smm_tasks = calculate_smm_dates(event_data.date)
-    marketing_tasks = calculate_marketing_dates(event_data.date)
-
-    event = Event(
-        **event_data.model_dump(),
-        reminders=reminders,
-        completed_tasks={},
-        smm_tasks=smm_tasks,
-        completed_smm_tasks={},
-        marketing_tasks=marketing_tasks,
-        completed_marketing_tasks={}
-    )
-
-    await db.events.insert_one(event.model_dump())
-
-    # Auto-export to Google Calendar if connected
-    try:
-        creds = await get_google_credentials()
-        if creds:
-            service = build('calendar', 'v3', credentials=creds)
-            
-            try:
-                event_date = datetime.fromisoformat(event.date.replace('Z', '+00:00'))
-            except:
-                event_date = datetime.strptime(event.date[:10], '%Y-%m-%d')
-            
-            start_time = event.start_time or ''
-            end_time = event.end_time or ''
-            
-            calendar_event = {
-                'summary': event.title,
-                'description': f"{event.description or ''}\n\nціна: {event.price} грн\nмісць: {event.spots}",
-            }
-            
-            if start_time and end_time:
-                date_str = event_date.strftime('%Y-%m-%d')
-                calendar_event['start'] = {'dateTime': f"{date_str}T{start_time}:00", 'timeZone': 'Europe/Kyiv'}
-                calendar_event['end'] = {'dateTime': f"{date_str}T{end_time}:00", 'timeZone': 'Europe/Kyiv'}
-            elif start_time:
-                date_str = event_date.strftime('%Y-%m-%d')
-                start_hour, start_min = map(int, start_time.split(':'))
-                end_hour = (start_hour + 3) % 24
-                default_end = f"{end_hour:02d}:{start_min:02d}"
-                calendar_event['start'] = {'dateTime': f"{date_str}T{start_time}:00", 'timeZone': 'Europe/Kyiv'}
-                calendar_event['end'] = {'dateTime': f"{date_str}T{default_end}:00", 'timeZone': 'Europe/Kyiv'}
-            else:
-                calendar_event['start'] = {'date': event_date.strftime('%Y-%m-%d'), 'timeZone': 'Europe/Kyiv'}
-                calendar_event['end'] = {'date': (event_date + timedelta(days=1)).strftime('%Y-%m-%d'), 'timeZone': 'Europe/Kyiv'}
-            
-            result = service.events().insert(calendarId='primary', body=calendar_event).execute()
-            await db.events.update_one({"id": event.id}, {"$set": {"google_calendar_id": result.get("id"), "google_calendar_event_id": result.get("id")}})
-            logging.info(f"Auto-exported event {event.title} to Google Calendar")
-    except Exception as e:
-        logging.error(f"Failed to auto-export to Google Calendar: {e}")
-    
-    # Auto-push to Altegio if configured (per-event service_id wins, default as fallback)
-    try:
-        effective_service_id = event.altegio_service_id or ALTEGIO_DEFAULT_SERVICE_ID
-        if ALTEGIO_PARTNER_TOKEN and effective_service_id:
-            altegio_id = await altegio_client.create_activity(
-                title=event.title,
-                date=event.date[:10],
-                start_time=event.start_time or "14:00",
-                end_time=event.end_time or "16:00",
-                capacity=event.spots or 10,
-                comment=event.description or "",
-                service_id=event.altegio_service_id
-            )
-            if altegio_id:
-                await db.events.update_one({"id": event.id}, {"$set": {"altegio_activity_id": str(altegio_id)}})
-                logging.info(f"Auto-pushed event '{event.title}' to Altegio: {altegio_id}")
-    except Exception as e:
-        logging.error(f"Failed to push event to Altegio: {e}")
-    
-    return event
 
 # ==================== HOST RESPONSES ====================
 
@@ -5527,10 +5502,13 @@ async def update_event(event_id: str, event_data: EventUpdate):
     if not existing:
         raise HTTPException(status_code=404, detail="Event not found")
 
+    if event_sync.managed(existing) and event_data.version != existing.get("version", 0):
+        event_sync.conflict(existing)
+
     booking_pending = existing.get("booking_details_pending", False)
     nullable = {"booking_url", "price", "spots"} if booking_pending else {"booking_url"}
     update_dict = {
-        key: value for key, value in event_data.model_dump(exclude_unset=True).items()
+        key: value for key, value in event_data.model_dump(exclude_unset=True, exclude={"version"}).items()
         if value is not None or key in nullable
     }
     # Regenerate reminders/smm_tasks only on a real date change — resending the
@@ -5577,6 +5555,24 @@ async def update_event(event_id: str, event_data: EventUpdate):
         _apply_pricing(merged)
         update_dict["base_price"] = merged.get("base_price")
         update_dict["price"] = merged.get("price")
+
+    if event_sync.managed(existing):
+        if "cancelled" in update_dict:
+            raise HTTPException(400, "для відновлення скористайся окремою дією")
+        publish = booking_pending and _has_booking_details(merged)
+        if publish:
+            await _ensure_no_duplicate_active_event(merged["title"], merged["date"], merged["start_time"], exclude_id=event_id)
+            update_dict["booking_details_pending"] = False
+        steps = []
+        if not existing.get("cancelled") and (publish or not booking_pending):
+            if publish or (needs_external_sync and (event_sync.aid(existing) or existing.get("sync_queue"))):
+                steps.append("activity")
+            if publish or ((needs_external_sync or "description" in update_dict)
+                           and (_google_calendar_event_id(existing) or existing.get("sync_queue"))):
+                steps.append("google")
+        saved = await event_sync.save(_server, existing, update_dict, "create" if publish else "edit", steps)
+        early_bird_schedule_changed.set()
+        return saved
 
     # Booking fields must stay aligned with Altegio and Google Calendar before
     # local persistence. Editorial-only changes (currently `description`) do
@@ -5627,11 +5623,11 @@ async def update_event(event_id: str, event_data: EventUpdate):
             service = await get_google_calendar_service()
             if not service:
                 raise HTTPException(status_code=502, detail="Google Calendar не доступний для оновлення — локальну подію не змінено")
-            service.events().update(
+            await asyncio.to_thread(service.events().update(
                 calendarId='primary',
                 eventId=gcal_id,
                 body=_google_calendar_payload(merged),
-            ).execute()
+            ).execute)
         except Exception as e:
             if isinstance(e, HTTPException):
                 raise
@@ -5827,7 +5823,7 @@ async def _delete_event_external_links(
                 return update_dict
             raise HTTPException(status_code=502, detail=message)
         try:
-            service.events().delete(calendarId='primary', eventId=gcal_id).execute()
+            await asyncio.to_thread(service.events().delete(calendarId='primary', eventId=gcal_id).execute)
             logging.info(f"Deleted event {event_id} from Google Calendar during {action}")
         except Exception as e:
             logging.error(f"Failed to delete {event_id} from Google Calendar during {action}: {e}")
@@ -5856,6 +5852,26 @@ async def patch_event(event_id: str, event_data: dict, request: Request):
     existing = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not existing:
         raise HTTPException(status_code=404, detail="Event not found")
+
+    if event_sync.managed(existing):
+        if event_data.get("cancelled") is True:
+            confirmed = (event_data.get("manager_confirmed_cancellation") is True or
+                         request.query_params.get("manager_confirmed_cancellation") == "true")
+            updated, = await event_sync.remove(_server, [existing], "cancel", confirmed)
+            action = "скасовано"
+        elif event_data.get("cancelled") is False and existing.get("cancelled"):
+            settings = await get_settings()
+            fields = dict(cancelled=False, cancellation_pending=False, cancellation_manager_confirmed=False,
+                          cancellation_confirmed_at=None,
+                          reminders=calculate_reminder_dates(existing["date"], settings.reminder_types),
+                          smm_tasks=calculate_smm_dates(existing["date"]))
+            steps = [] if existing.get("booking_details_pending") else ["activity", "google"]
+            updated = await event_sync.save(_server, existing, fields, "restore", steps)
+            action = "відновлено"
+        else:
+            return event_sync.public(existing)
+        _notify_team(_actor_from_request(request), f"{action} подію: {_event_line(updated)}\n{_poriadok_event_link(event_id)}")
+        return updated
 
     update_dict = {}
 
@@ -6007,6 +6023,12 @@ async def cancel_event_series(event_id: str, request: Request):
     }, {"_id": 0})
     targets = await cursor.to_list(1000)
 
+    if event_sync.managed() or any(event_sync.managed(t) for t in targets):
+        confirmed = request.query_params.get("manager_confirmed_cancellation") == "true"
+        await event_sync.remove(_server, targets, "cancel", confirmed, series=True)
+        return {"cancelled_count": len(targets), "cancelled_ids": [t["id"] for t in targets],
+                "master_id": master_id, "sync_status": "pending"}
+
     targets = [await _refresh_event_payment_snapshot(t) for t in targets]
 
     if any((not _event_payment_snapshot_verified(t)) or _event_paid_count(t) > 0 for t in targets) and request.query_params.get("manager_confirmed_cancellation") != "true":
@@ -6100,6 +6122,12 @@ async def delete_event_series(event_id: str, request: Request):
     targets = await cursor.to_list(1000)
     if not targets:
         raise HTTPException(status_code=404, detail="Event series not found")
+
+    if event_sync.managed() or any(event_sync.managed(t) for t in targets):
+        confirmed = request.query_params.get("manager_confirmed_cancellation") == "true"
+        await event_sync.remove(_server, targets, "delete", confirmed, series=True)
+        return {"deleted_count": len(targets), "deleted_ids": [t["id"] for t in targets],
+                "master_id": master_id, "sync_status": "pending"}
 
     targets = [await _refresh_event_payment_snapshot(t) for t in targets]
     manager_confirmed = request.query_params.get("manager_confirmed_cancellation") == "true"
@@ -6218,6 +6246,12 @@ async def get_event_series(event_id: str):
 @api_router.delete("/events/{event_id}")
 async def delete_event(event_id: str, request: Request):
     existing = await db.events.find_one({"id": event_id}, {"_id": 0})
+    if existing and event_sync.managed(existing):
+        confirmed = request.query_params.get("manager_confirmed_cancellation") == "true"
+        await event_sync.remove(_server, [existing], "delete", confirmed)
+        _notify_team(_actor_from_request(request), f"запит на видалення події: {_event_line(existing)}")
+        return {"message": "видалення в черзі", "sync_status": "pending"}
+
     existing = await _refresh_event_payment_snapshot(existing)
     manager_confirmed = request.query_params.get("manager_confirmed_cancellation") == "true"
     if existing and ((not _event_payment_snapshot_verified(existing)) or _event_paid_count(existing) > 0) and not manager_confirmed:
@@ -7878,12 +7912,12 @@ async def google_calendar_status():
     
     # Try to validate the token by refreshing it
     try:
-        refresh_response = requests.post('https://oauth2.googleapis.com/token', data={
+        refresh_response = (await asyncio.to_thread(requests.post, 'https://oauth2.googleapis.com/token', data={
             'client_id': GOOGLE_CLIENT_ID,
             'client_secret': GOOGLE_CLIENT_SECRET,
             'refresh_token': tokens.get('refresh_token'),
             'grant_type': 'refresh_token'
-        }).json()
+        }, timeout=20)).json()
         
         if 'error' in refresh_response:
             # Token is invalid
@@ -7925,12 +7959,12 @@ async def get_google_credentials():
     
     # Always try to refresh the token to ensure it's valid
     try:
-        refresh_response = requests.post('https://oauth2.googleapis.com/token', data={
+        refresh_response = (await asyncio.to_thread(requests.post, 'https://oauth2.googleapis.com/token', data={
             'client_id': GOOGLE_CLIENT_ID,
             'client_secret': GOOGLE_CLIENT_SECRET,
             'refresh_token': tokens.get('refresh_token'),
             'grant_type': 'refresh_token'
-        }).json()
+        }, timeout=20)).json()
         
         if 'error' in refresh_response:
             logging.error(f"Failed to refresh Google token: {refresh_response}")
@@ -7967,11 +8001,14 @@ async def get_google_calendar_service():
     creds = await get_google_credentials()
     if not creds:
         return None
-    return build('calendar', 'v3', credentials=creds)
+    return await asyncio.to_thread(build, 'calendar', 'v3', credentials=creds)
 
 @api_router.post("/calendar/events/{event_id}/export")
 async def export_event_to_google_calendar(event_id: str):
     """Export a single event to Google Calendar"""
+    candidate = await db.events.find_one({"id": event_id})
+    if candidate and event_sync.managed(candidate):
+        return await event_sync.request(_server, candidate, "export")
     creds = await get_google_credentials()
     if not creds:
         raise HTTPException(status_code=401, detail="Google Calendar не підключений")
@@ -7982,7 +8019,7 @@ async def export_event_to_google_calendar(event_id: str):
     _require_complete_booking(event)
     
     try:
-        service = build('calendar', 'v3', credentials=creds)
+        service = await asyncio.to_thread(build, 'calendar', 'v3', credentials=creds)
         
         # Parse event date
         try:
@@ -8036,7 +8073,7 @@ async def export_event_to_google_calendar(event_id: str):
                 'timeZone': 'Europe/Kyiv'
             }
         
-        result = service.events().insert(calendarId='primary', body=calendar_event).execute()
+        result = await asyncio.to_thread(service.events().insert(calendarId='primary', body=calendar_event).execute)
         
         # Save Google Calendar event ID
         await db.events.update_one(
@@ -8057,6 +8094,15 @@ async def export_event_to_google_calendar(event_id: str):
 @api_router.post("/calendar/export-all")
 async def export_all_events_to_google_calendar():
     """Export all future events to Google Calendar"""
+    if event_sync.managed() or await db.events.find_one({"sync_queue": {"$exists": True}}, {"id": 1}):
+        queued = []
+        async for item in db.events.find({"cancelled": {"$ne": True}, "booking_details_pending": {"$ne": True},
+                                          "date": {"$gte": datetime.now(timezone.utc).date().isoformat()}}):
+            if not _google_calendar_event_id(item):
+                await event_sync.request(_server, item, "export")
+                queued.append(item["title"])
+        return {"success": True, "exported_count": 0, "queued_count": len(queued),
+                "events": queued, "sync_status": "pending"}
     creds = await get_google_credentials()
     if not creds:
         raise HTTPException(status_code=401, detail="Google Calendar не підключений")
@@ -8075,7 +8121,7 @@ async def export_all_events_to_google_calendar():
         return {"success": True, "exported_count": 0, "message": "No future events to export"}
     
     try:
-        service = build('calendar', 'v3', credentials=creds)
+        service = await asyncio.to_thread(build, 'calendar', 'v3', credentials=creds)
         exported = []
         
         for event in future_events:
@@ -8133,7 +8179,7 @@ async def export_all_events_to_google_calendar():
                     'timeZone': 'Europe/Kyiv'
                 }
             
-            result = service.events().insert(calendarId='primary', body=calendar_event).execute()
+            result = await asyncio.to_thread(service.events().insert(calendarId='primary', body=calendar_event).execute)
             
             await db.events.update_one(
                 {"id": event["id"]},
@@ -8333,7 +8379,7 @@ class AltegioClient:
             response = await client.get(url, headers=self.get_v2_headers(), params=params)
             if response.status_code == 200:
                 data = response.json()
-                return {"ok": True, "status_code": 200, "data": data.get("data") or []}
+                return {"ok": True, "body": data, "status_code": 200, "data": data.get("data") or []}
             logging.error(f"Altegio records error: {response.status_code} - {response.text[:300]}")
             return {"ok": False, "status_code": response.status_code, "data": [], "body": response.text[:1000]}
     
@@ -8997,12 +9043,20 @@ async def sync_from_altegio():
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@api_router.post("/events/{event_id}/retry-sync", response_model=Event)
+async def retry_event_sync(event_id: str):
+    return await event_sync.retry(_server, event_id)
+
+
+
 @api_router.post("/altegio/event/{event_id}/push")
 async def push_single_event_to_altegio(event_id: str):
     """Push a local event to Altegio and return the exact Altegio result."""
     event = await db.events.find_one({"id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Event not found")
+    if event_sync.managed(event):
+        return await event_sync.request(_server, event, "push")
     _require_complete_booking(event)
     if event.get("cancelled") or event.get("archived"):
         raise HTTPException(status_code=409, detail="подія скасована — в Altegio її не відправляємо")
@@ -9176,7 +9230,10 @@ async def get_event_bookings_from_altegio(event_id: str):
             }
             if paid_count is not None:
                 updates["altegio_paid_count"] = paid_count
-            await db.events.update_one({"id": event_id}, {"$set": updates})
+            await db.events.update_one(({"id": event_id, "version": event.get("version"),
+                                         "altegio_id": event.get("altegio_id"),
+                                         "altegio_activity_id": event.get("altegio_activity_id")}
+                                        if event_sync.managed(event) else {"id": event_id}), {"$set": updates})
 
             return {
                 "event_id": event_id,
@@ -9283,6 +9340,8 @@ async def sync_single_event_from_altegio(event_id: str, publish_description: boo
         event = await db.events.find_one({"id": event_id})
         if not event:
             raise HTTPException(status_code=404, detail="Event not found")
+        if event_sync.managed(event):
+            return await event_sync.request(_server, event, "sync", publish_description)
         _require_complete_booking(event)
 
         if publish_description and (event.get("cancelled") or event.get("archived")):
@@ -9513,10 +9572,22 @@ async def sync_single_event_from_altegio(event_id: str, publish_description: boo
 async def link_event_to_altegio(event_id: str, altegio_id: str):
     """Manually link a local event to an Altegio activity"""
     try:
-        event = await db.events.find_one({"id": event_id}, {"booking_details_pending": 1})
+        event = await db.events.find_one({"id": event_id})
         if not event:
             raise HTTPException(status_code=404, detail="Event not found")
         _require_complete_booking(event)
+        if event_sync.managed(event):
+            if event.get("cancelled") or event.get("archived"):
+                raise HTTPException(409, "ця подія неактивна")
+            if event.get("sync_queue") or event_sync.aid(event) not in ("", str(altegio_id)):
+                raise HTTPException(409, "спочатку звір чинну привʼязку")
+            try:
+                row = await event_sync.lookup(_server, event)
+                if not row or str(row["id"]) != str(altegio_id):
+                    raise HTTPException(409, "запис не відповідає цій події")
+            except (event_sync.Action, event_sync.Retry):
+                raise HTTPException(409, event_sync.RECHECK)
+            return await event_sync.save(_server, event, event_sync.links(str(altegio_id)), "link", [])
         result = await db.events.update_one(
             {"id": event_id, "booking_details_pending": {"$ne": True}},
             {"$set": {"altegio_id": altegio_id, "altegio_activity_id": altegio_id}}
@@ -11614,7 +11685,7 @@ async def _telegram_ads_reply(update, context) -> bool:
             async with executor.writing():
                 if not await db.task_runs.find_one(_ads_draft_filter(run), {"_id": 1}):
                     raise meta_ads.AdsError("план змінився. скористайся кнопками під останнім планом", 409)
-                await db.events.update_one({"id": run["event_id"]}, {"$set": {"booking_url": text}})
+                await db.events.update_one({"id": run["event_id"]}, {"$set": {"booking_url": text}, "$inc": {"version": 1}})
         elif pending == "photo" and ("ads_revision" not in run or not text):
             await _ask_for_ad_input(message, run, "photo", "надішли фото у відповідь на це повідомлення")
             return True
