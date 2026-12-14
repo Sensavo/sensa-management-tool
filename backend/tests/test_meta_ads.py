@@ -1620,3 +1620,28 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             "$set": {"status": "failed", "meta.ad_ids": []},
             "$push": {"ops": {"op": "create", "error": "Meta відхилила публікацію. " + reason}}})
         self.assertEqual(await self.server._ads_rejected_reels(True), set())
+
+    async def test_interests_missing_in_catalog_get_the_closest_real_one(self):
+        catalog = {
+            "Meditation": ["Meditations (philosophy)", "Opera (music)"],
+            "Contemporary dance": ["Contemporary dance (dance)", "Ballet (dance)"],
+            "Massage": ["Stone massage (massage therapy)", "Spas (personal care)"],
+            "Stone massage": ["Stone massage (massage therapy)"],
+            "Spa": ["Spas (personal care)", "Spa, Belgium (place)", "Spain (place)"],
+            "масаж": ["Massachusetts"],
+        }
+
+        async def call(method, path, args):
+            return {"data": [{"type": "interests", "id": name, "name": name} for name in catalog.get(args["q"], [])]}
+
+        audience = {"interests": ["усвідомленість", "контактна імпровізація", "масаж", "спа", "вигадка"],
+                    "interest_queries": {
+                        "усвідомленість": {"english": "Mindfulness", "alternative": "Yoga"},
+                        "контактна імпровізація": {"english": "Contact improvisation", "alternative": "Dance"},
+                        "масаж": {"english": "Massage", "alternative": "Spa"}, "спа": {"english": "Spa"}}}
+        found, missing, report = await meta_ads.resolve_interests(call, "act_1", audience, {})
+        self.assertEqual([item["name"] for item in found], [
+            "Meditations (philosophy)", "Contemporary dance (dance)", "Stone massage (massage therapy)",
+            "Spas (personal care)"])
+        self.assertEqual(missing, ["вигадка"])
+        self.assertIn("усвідомленість → Meditations (philosophy)", report)

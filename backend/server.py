@@ -4713,6 +4713,9 @@ async def _generate_campaign_plan(
   в exclude_audiences. Обидва поля — списки назв; коли поле не потрібне, став [].
   Для холодної групи обовʼязково підбери інтереси й для кожного заповни
   interest_queries: англійська назва і запасний інтерес, який пасує саме цій події.
+  Бери 3–5 інтересів насамперед із перевірених у каталозі Meta: {", ".join(meta_ads.CATALOG_INTERESTS)}.
+  У списку interests пиши їх українською. Інтересів mindfulness, contact improvisation, massage,
+  shibari, somatics і bodywork у каталозі немає, не став їх.
   Для теплої групи без інтересів став interest_queries: {{}}.
 — вік: усі групи від {meta_ads.AGE_MIN} до {meta_ads.AGE_MAX} років, це стандарт Во. Інший вік став лише тоді,
   коли його прямо названо в блоці «попередній план відхилено» нижче: тоді додай групі "age_custom": true.
@@ -11676,6 +11679,7 @@ ADS_AUDIENCE_EDIT_RULES = (
     "interests і custom_audiences давай повним новим списком: чинні значення з урахуванням доданих і прибраних. "
     "Для кожного нового інтересу заповни interest_queries: "
     '{"назва":{"english":"назва в каталозі Meta","alternative":"запасний інтерес англійською"}}. '
+    "У каталозі точно є: " + ", ".join(meta_ads.CATALOG_INTERESTS) + ". "
     "Теплі аудиторії лише з переліку: " + ", ".join(meta_ads.WARM_CUSTOM_AUDIENCES) + ". "
     "remove—список index груп, add—нові групи з name та interests або custom_audiences. "
     "Порожні update, remove чи add пропускай. "

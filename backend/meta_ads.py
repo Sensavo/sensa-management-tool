@@ -166,6 +166,21 @@ INTEREST_NAMES = {
     "сучасне мистецтво": "Contemporary art", "психологія": "Psychology",
     "стосунки": "Interpersonal relationship",
 }
+# Чого в каталозі кабінету немає і що там найближче (перевірено за відповідями Meta 14.12.2026).
+INTEREST_SUBSTITUTES = {
+    **dict.fromkeys(("усвідомленість", "mindfulness", "медитація"), "Meditation"),
+    **dict.fromkeys(("контактна імпровізація", "contact improvisation"), "Contemporary dance"),
+    **dict.fromkeys(("масаж", "massage"), "Stone massage"),
+    **dict.fromkeys(("шибарі", "shibari", "японська культура", "japanese culture"), "Japanese art"),
+    **dict.fromkeys(("тілесні практики", "somatics", "bodywork"), "Yoga"),
+}
+# Інтереси, які в каталозі точно є. Їх радимо моделі, щоб план збігався з тим, що піде в Meta.
+CATALOG_INTERESTS = (
+    "Psychology", "Self-knowledge", "Developmental psychology", "Interpersonal relationship", "Meditation",
+    "Yoga", "Hatha yoga", "Yin yoga", "Kundalini yoga", "Stone massage", "Spa", "Day spa", "Dance",
+    "Contemporary dance", "Social dance", "Dance studio", "Ballet", "Performance art", "Contemporary art",
+    "Contemporary art gallery", "Performing arts", "Theatre", "Japanese art",
+)
 
 
 def viewer_hook(value, operator_note=""):
@@ -193,8 +208,11 @@ async def resolve_interests(call, account, audience, cache):
         hints = queries.get(name)
         hints = hints if isinstance(hints, dict) else {}
         primary = [INTEREST_NAMES.get(name.casefold()), hints.get("english"), name]
+        english = hints.get("english")
+        substitute = INTEREST_SUBSTITUTES.get(name.casefold()) or (
+            INTEREST_SUBSTITUTES.get(english.strip().casefold()) if isinstance(english, str) else None)
         attempted = []
-        for query in [*primary, hints.get("alternative")]:
+        for query in [*primary, substitute, hints.get("alternative")]:
             if not isinstance(query, str) or not query.strip():
                 continue
             query = query.strip()
@@ -210,10 +228,12 @@ async def resolve_interests(call, account, audience, cache):
                 matches = [item for item in result["data"] if item.get("type") == "interests"
                            and item.get("id") and isinstance(item.get("name"), str)]
                 match = next((item for item in matches if item["name"].casefold() == key), None)
-                if not match:
-                    base_matches = [item for item in matches
-                                    if re.sub(r" \([^()]+\)$", "", item["name"]).casefold() == key]
-                    match = base_matches[0] if len(base_matches) == 1 else None
+                # «Yoga (fitness)» за запитом Yoga, далі множина: «Spas (personal care)» за запитом Spa.
+                for wanted in (key, key + "s"):
+                    if not match:
+                        base_matches = [item for item in matches
+                                        if re.sub(r" \([^()]+\)$", "", item["name"]).casefold() == wanted]
+                        match = base_matches[0] if len(base_matches) == 1 else None
                 cache[key] = {"id": match["id"], "name": match["name"]} if match else None
             match = cache[key]
             if match:
