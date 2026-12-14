@@ -12113,7 +12113,8 @@ async def telegram_ads_callback(update, context):
         return
     parts = (query.data or "").split(":", 2)
     operations = {
-        "start": ("activate", "рекламу запущено"),
+        "start": ("activate", "рекламу увімкнено. Meta ще перевіряє оголошення й готує показ, "
+                              "зазвичай це кілька годин. напишу, коли підуть перші покази"),
         "redo": ("stop_campaign", ""),
         "cancel": ("stop_campaign", "кампанію скасовано"),
         "pause": ("pause_campaign", "кампанію призупинено"),
@@ -12696,12 +12697,104 @@ async def _ads_review_for_task(event_id: str, kind: str):
     return {"campaign_id": row["id"], "output": html.unescape(review["message"])}
 
 
+ADS_WATCH_EVERY = timedelta(minutes=15)
+ADS_WATCH_LATE = timedelta(hours=12)
+# Решта станів кабінету показу не заважає.
+ADS_ACCOUNT_TROUBLES = {
+    2: "рекламний кабінет вимкнено", 3: "у кабінеті є неоплачений борг",
+    7: "Meta перевіряє кабінет на ризики", 8: "Meta чекає на оплату", 9: "у кабінеті є прострочений платіж",
+    100: "кабінет закривається", 101: "кабінет закрито",
+}
+
+
+async def _ads_delivery_watch():
+    """Після запуску повідомляє про перші покази, відмову Meta або 12 годин без показів."""
+    executor = await _ads_executor()
+    if executor.graph.dry or not telegram_app:
+        return
+
+    async def check():
+        now = executor.clock()
+        query = {"dry_run": False, "status": "active", "delivery_watch.since": {"$exists": True},
+                 "delivery_watch.done": {"$ne": True}}
+        async for row in db.ad_campaigns.find(query, {"_id": 0, "ops": 0, "plan": 0}):
+            checked = row["delivery_watch"].get("checked_at")
+            if checked and now - datetime.fromisoformat(checked) < ADS_WATCH_EVERY:
+                continue
+            try:
+                await _ads_watch_campaign(executor, row, now)
+            except Exception:
+                logging.exception("Ads delivery watch failed for %s", row["id"])
+
+    await _run_with_job_lock("ads_delivery_watch", 10 * 60, check)
+
+
+async def _ads_watch_campaign(executor, row: dict, now: datetime):
+    cid, watch = row["id"], row["delivery_watch"]
+
+    async def save(fields):
+        # since у фільтрі: пауза й нове ввімкнення під час перевірки починають відлік заново.
+        await db.ad_campaigns.update_one(
+            {"id": cid, "delivery_watch.since": watch["since"]},
+            {"$set": {f"delivery_watch.{key}": value for key, value in fields.items()}})
+
+    # Позначаємо до запиту: якщо Meta не відповідає, не питаємо її щохвилини.
+    await save({"checked_at": now.isoformat()})
+    if now >= datetime.fromisoformat(row["ends_at"]):
+        await save({"done": True})
+        return
+    event = await executor.event(row["event_id"])
+    name = f"реклама для «{_html_escape(event.get('title') or event['id'])}»"
+    state = await executor.delivery(row)
+    paused = set(row.get("paused_targets") or [])
+    ads = [ad for ad in state["ads"] if ad["id"] not in paused]
+    rejected = [ad for ad in ads if ad["status"] in ("DISAPPROVED", "WITH_ISSUES")]
+
+    known = set(watch.get("rejected") or [])
+    fresh = [ad for ad in rejected if ad["id"] not in known]
+    if fresh:
+        lines = [f"{name}: Meta не показує оголошення"]
+        for ad in fresh:
+            lines.append(f"{_html_escape(ad['group'] or 'оголошення')}: "
+                         f"{_html_escape(ad['reason'] or 'причину Meta не назвала')}")
+        if len(rejected) < len(ads):
+            lines.append("решта оголошень лишається ввімкненою")
+        if await send_telegram("marketer", "\n".join(lines)):
+            known.update(ad["id"] for ad in fresh)
+            await save({"rejected": sorted(known)})
+
+    if state["impressions"] > 0:
+        if not watch.get("started") and await send_telegram("marketer", f"{name}: покази пішли"):
+            watch["started"] = True
+            await save({"started": True})
+        # Частина оголошень може ще бути на перевірці, тому чекаємо рішення щодо всіх.
+        waiting = any(ad["status"] in ("PENDING_REVIEW", "IN_PROCESS") for ad in ads)
+        if watch.get("started") and not waiting and all(ad["id"] in known for ad in rejected):
+            await save({"done": True})
+        return
+
+    if watch.get("late") or now - datetime.fromisoformat(watch["since"]) < ADS_WATCH_LATE:
+        return
+    if ads and len(rejected) == len(ads):
+        return
+    try:
+        trouble = ADS_ACCOUNT_TROUBLES.get(await executor.account_status())
+    except (meta_ads.AdsError, asyncio.TimeoutError):
+        trouble = None
+    if not trouble:
+        trouble = ("Meta досі перевіряє оголошення" if any(ad["status"] == "PENDING_REVIEW" for ad in ads)
+                   else "причини Meta не назвала")
+    if await send_telegram("marketer", f"{name}: за 12 годин жодного показу. {trouble}"):
+        await save({"late": True})
+
+
 async def ads_autostop_loop():
     while True:
-        try:
-            await _ads_autostop()
-        except Exception:
-            logging.exception("Ads auto-stop loop failed")
+        for step in (_ads_autostop, _ads_delivery_watch):
+            try:
+                await step()
+            except Exception:
+                logging.exception("Ads loop step %s failed", step.__name__)
         await asyncio.sleep(60)
 
 
@@ -12745,6 +12838,15 @@ async def ads_detail(campaign_id: str, report_date: Annotated[Optional[date], Qu
     row = await executor.get(campaign_id)
     report = await executor.card_stats(row, report_date)
     return {**await executor.get(campaign_id), **report}
+
+
+@api_router.get("/ads/{campaign_id}/delivery")
+async def ads_delivery(campaign_id: str):
+    """Що Meta зараз каже про показ: покази, стан кожного оголошення й кабінету."""
+    executor = await _ads_executor()
+    row = await executor.get(campaign_id)
+    return {**await executor.delivery(row), "account_status": await executor.account_status(),
+            "watch": row.get("delivery_watch")}
 
 
 @api_router.post("/ads/{campaign_id}/ops")

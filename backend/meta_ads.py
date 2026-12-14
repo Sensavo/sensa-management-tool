@@ -415,6 +415,27 @@ def plan_destination(plan):
     return destination
 
 
+def review_reason(ad):
+    """Причина відмови словами Meta; структура ad_review_feedback залежить від майданчика."""
+    found = []
+
+    def collect(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if isinstance(item, str):
+                    found.append(item.strip() or key)
+                else:
+                    collect(item)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
+
+    collect(ad.get("ad_review_feedback") or {})
+    for issue in ad.get("issues_info") or []:
+        found.append(str(issue.get("error_summary") or issue.get("error_message") or "").strip())
+    return "; ".join(dict.fromkeys(item for item in found if item))[:500]
+
+
 def campaign_destination(row):
     # Кампанії, створені до появи destination, вели на сторінку запису.
     return row.get("destination", "link")
@@ -941,6 +962,29 @@ class Executor:
                 "spent_total": float(money(stats["maximum"].get("spend", 0))),
                 "spent_by_month." + month: float(money(stats["this_month"].get("spend", 0)))}})
         return stats
+
+    async def delivery(self, row):
+        """Чи пішли покази й що Meta каже про оголошення. Без журналу ops: опитуємо часто."""
+        campaign = row["meta"]["campaign_id"]
+
+        async def get(path, args):
+            try:
+                return await asyncio.wait_for(self.graph.request("GET", path, args), timeout=30)
+            except asyncio.TimeoutError:
+                raise AdsError("Час очікування відповіді Meta минув", 502) from None
+
+        total = next(iter((await get(campaign + "/insights", {
+            "fields": "impressions", "date_preset": "maximum"})).get("data", [])), {})
+        ads = (await get(campaign + "/ads", {
+            "fields": "id,effective_status,ad_review_feedback,issues_info,adset{name}", "limit": 100})).get("data", [])
+        return {"impressions": int(total.get("impressions", 0)), "ads": [
+            {"id": ad["id"], "group": (ad.get("adset") or {}).get("name") or "",
+             "status": ad.get("effective_status") or "", "reason": review_reason(ad)} for ad in ads]}
+
+    async def account_status(self):
+        data = await asyncio.wait_for(
+            self.graph.request("GET", self.graph.account, {"fields": "account_status"}), timeout=30)
+        return data.get("account_status")
 
     async def card_stats(self, row, report_date=None):
         stamp = self.clock()
@@ -1525,8 +1569,13 @@ class Executor:
                     activation["pending_ops"] = []
                 await self.rows.update_one({"id": cid}, {"$set": activation})
                 await call("POST", meta["campaign_id"], {"status": "ACTIVE"})
-                await self.rows.update_one({"id": cid}, {"$set": {"activated_at": self.clock().isoformat(),
-                                                                  "activation_pending": False}})
+                stamp = self.clock().isoformat()
+                activated = {"activated_at": stamp, "activation_pending": False}
+                watch = row.get("delivery_watch")
+                # Після паузи до перших показів 12 годин рахуємо заново.
+                if not row.get("activated_at") or watch and not watch.get("done"):
+                    activated["delivery_watch"] = {"since": stamp, "rejected": (watch or {}).get("rejected", [])}
+                await self.rows.update_one({"id": cid}, {"$set": activated})
                 status = "active"
         elif op in ("stop_campaign", "pause_campaign"):
             status = "stopped" if op == "stop_campaign" else "paused"

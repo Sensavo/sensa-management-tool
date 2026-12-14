@@ -1301,6 +1301,97 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(expected, saved["message"])
                 self.assertIn("додалося броней 2", saved["message"])
 
+    async def watch(self, hours, impressions=0, ads=(), account=1, delivered=True, status=None):
+        """Одна перевірка показу через hours годин після запуску; повертає надіслані тексти."""
+        async def request(method, path, args):
+            self.assertEqual(method, "GET")
+            if isinstance(status, Exception):
+                raise status
+            if path.endswith("/insights"):
+                return {"data": [{"impressions": str(impressions)}] if impressions else []}
+            if path.endswith("/ads"):
+                return {"data": list(ads)}
+            return {"account_status": account}
+
+        executor = self.server.meta_ads.Executor(
+            self.db, await self.server.get_settings(), None, self.server._ads_fill_state,
+            clock=lambda: self.fixed + timedelta(hours=hours))
+        executor.graph = SimpleNamespace(dry=False, account="act_1", request=AsyncMock(side_effect=request))
+        deliver = AsyncMock(return_value=delivered)
+        with patch.object(self.server, "_ads_executor", AsyncMock(return_value=executor)), \
+             patch.object(self.server, "telegram_app", object()), \
+             patch.object(self.server, "send_telegram", deliver):
+            await self.server._ads_delivery_watch()
+        self.requests = executor.graph.request.await_count
+        return [call.args[1] for call in deliver.await_args_list]
+
+    async def watched_campaign(self):
+        response, row = await self.submit(destination="direct")
+        self.assertEqual(response.status_code, 200, response.text)
+        await self.executor.operate(row["id"], {"op": "activate"}, by="vo", trusted=True)
+        state = (await self.api.get(f"/api/ads/{row['id']}/delivery")).json()
+        self.assertEqual((state["impressions"], state["ads"]), (0, []))
+        self.assertEqual(state["watch"]["since"], self.fixed.isoformat())
+        await self.db.ad_campaigns.update_one({"id": row["id"]}, {"$set": {"dry_run": False}})
+        return row["id"]
+
+    async def watch_state(self, cid):
+        return (await self.db.ad_campaigns.find_one({"id": cid}))["delivery_watch"]
+
+    async def test_delivery_watch_reports_first_impressions_once(self):
+        cid = await self.watched_campaign()
+        review = [{"id": "a1", "effective_status": "PENDING_REVIEW"}, {"id": "a2", "effective_status": "ACTIVE"}]
+        self.assertEqual(await self.watch(1, ads=review), [])
+        # Частіше ніж раз на 15 хвилин Meta не питаємо.
+        self.assertEqual(await self.watch(1.1, impressions=3, ads=review), [])
+        self.assertEqual(self.requests, 0)
+        # Телеграм не прийняв: повідомлення повториться.
+        self.assertEqual(len(await self.watch(2, impressions=3, ads=review, delivered=False)), 1)
+        sent = await self.watch(3, impressions=3, ads=review)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("покази пішли", sent[0])
+        # Друге оголошення ще на перевірці: стежимо, але про покази не повторюємо.
+        self.assertFalse((await self.watch_state(cid)).get("done"))
+        rejected = [{**review[0], "effective_status": "DISAPPROVED", "adset": {"name": "нові"},
+                     "ad_review_feedback": {"global": {"Adult <content>": "Причина <1>"}}}, review[1]]
+        sent = await self.watch(4, impressions=9, ads=rejected)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("нові: Причина &lt;1&gt;", sent[0])
+        self.assertIn("решта оголошень", sent[0])
+        self.assertTrue((await self.watch_state(cid))["done"])
+        self.assertEqual(await self.watch(30, impressions=0), [])
+        self.assertEqual(self.requests, 0)
+
+    async def test_delivery_watch_warns_after_twelve_hours_and_survives_meta_errors(self):
+        cid = await self.watched_campaign()
+        active = [{"id": "a1", "effective_status": "ACTIVE"}]
+        self.assertEqual(await self.watch(11.5, ads=active), [])
+        self.assertEqual(await self.watch(12, ads=active, status=meta_ads.AdsError("немає звʼязку", 502)), [])
+        sent = await self.watch(12.5, ads=active, account=3)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("за 12 годин жодного показу. у кабінеті є неоплачений борг", sent[0])
+        self.assertEqual(await self.watch(14, ads=active), [])
+        # Запізнілі покази теж повідомляємо.
+        self.assertIn("покази пішли", (await self.watch(15, impressions=1, ads=active))[0])
+        self.assertTrue((await self.watch_state(cid))["done"])
+
+    async def test_delivery_watch_ignores_paused_and_old_campaigns(self):
+        cid = await self.watched_campaign()
+        await self.db.ad_campaigns.update_one({"id": cid}, {"$set": {"status": "paused"}})
+        self.assertEqual(await self.watch(13), [])
+        self.assertEqual(self.requests, 0)
+        await self.db.ad_campaigns.update_one({"id": cid}, {"$set": {"status": "active"}, "$unset": {"delivery_watch": ""}})
+        self.assertEqual(await self.watch(13), [])
+        self.assertEqual(self.requests, 0)
+
+    async def test_delivery_watch_says_rejection_instead_of_late_warning(self):
+        await self.watched_campaign()
+        ads = [{"id": "a1", "effective_status": "DISAPPROVED"}]
+        sent = await self.watch(13, ads=ads)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("причину Meta не назвала", sent[0])
+        self.assertEqual(await self.watch(14, ads=ads), [])
+
     async def launch_setup(self):
         """КАДЛ поруч із тестовою подією; сьогодні 07.12 і для Meta, і для списку подій."""
         today = patch.object(self.server, "_today_kyiv", return_value="2026-12-07")
@@ -1374,7 +1465,8 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         start = chat.sends[-1][2].inline_keyboard[0][0]
         self.assertEqual(start.text, "запустити")
         await self.press(chat, start)
-        self.assertEqual(chat.sends[-1][1], "рекламу запущено")
+        self.assertIn("рекламу увімкнено", chat.sends[-1][1])
+        self.assertIn("напишу, коли підуть перші покази", chat.sends[-1][1])
         self.assertEqual((await self.db.ad_campaigns.find_one({"id": row["id"]}))["status"], "active")
 
         await self.say(chat, "запусти рекламу на кадл", llm)
