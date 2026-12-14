@@ -77,6 +77,35 @@ async def test_release_only_without_payment(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_covered_by_deposit_is_not_announced_again(monkeypatch):
+    """Форма запису з проду 15.12: paid_amount немає, прапорці передоплати булеві."""
+    now = datetime.now(timezone.utc)
+    row = dict(id=1, online=True, bookform_id=8, client={"id": 1}, services=[{"cost": 900}],
+               create_date=(now - timedelta(hours=2)).isoformat(), paid_full=0, payment_status=0,
+               prepaid=True, prepaid_confirmed=True)
+    assert server._record_payment_state(row) == "partial"
+    assert server._record_payment_state({**row, "paid_full": 1, "payment_status": 1}) == "full"
+    monkeypatch.setattr(server.altegio_client, "get_records_result", AsyncMock(return_value={"ok": True, "data": [row]}))
+    monkeypatch.setattr(server, "_altegio_client_credit", AsyncMock(return_value={"1": 900}))
+    monkeypatch.setattr(server, "get_settings", AsyncMock(return_value=SimpleNamespace(unpaid_release_minutes=60)))
+    db = SimpleNamespace(app_state=AsyncMock(), altegio_unpaid_log=AsyncMock())
+    db.app_state.find_one.return_value = {"started_at": (now - timedelta(days=1)).isoformat()}
+    monkeypatch.setattr(server, "db", db)
+    release, notify = AsyncMock(return_value=True), Mock()
+    monkeypatch.setattr(server, "_release_unpaid_record", release)
+    monkeypatch.setattr(server, "TEAM_USERS", ["manager"])
+    monkeypatch.setattr(server, "enqueue_telegram", notify)
+    # Сповіщення зі старої версії ще не мають payment_state.
+    db.altegio_unpaid_log.find_one.return_value = {"notified": True, "deposit_credit": 900, "covered_by_deposit": True}
+    await server._check_unpaid_bookings()
+    assert notify.call_count == 0
+    db.altegio_unpaid_log.find_one.return_value = None
+    await server._check_unpaid_bookings()
+    assert "не проведена у візиті" in notify.call_args.args[1]
+    assert release.await_count == 0
+
+
+@pytest.mark.anyio
 async def test_shapes(monkeypatch):
     row = dict(id=98765, client={"id": 45678, "name": "Імʼя", "phone": "380999999999"},
                paid_full=0, payment_status="380999999999", paid_amount=12345, prepaid=1, prepaid_confirmed=1)

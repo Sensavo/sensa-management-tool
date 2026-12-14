@@ -4206,10 +4206,12 @@ async def _check_unpaid_bookings() -> dict:
                 for user_id in TEAM_USERS:
                     enqueue_telegram(user_id, text)
             continue
+        # Покрито депозитом — стан самого візиту вже нічого не додає до повідомлення.
         if (known and known.get("notified")
-                and known.get("payment_state", "none") == entry["payment_state"]
-                and bool(known.get("deposit_credit")) == bool(entry.get("deposit_credit"))
-                and bool(known.get("covered_by_deposit")) == entry["covered_by_deposit"]):
+                and bool(known.get("covered_by_deposit")) == entry["covered_by_deposit"]
+                and (entry["covered_by_deposit"]
+                     or known.get("payment_state", "none") == entry["payment_state"]
+                     and bool(known.get("deposit_credit")) == bool(entry.get("deposit_credit")))):
             continue
         await db.altegio_unpaid_log.update_one(
             {"record_id": entry.get("record_id")},
@@ -4217,8 +4219,8 @@ async def _check_unpaid_bookings() -> dict:
             upsert=True,
         )
         notified.append(entry)
-        if entry.get("payment_state") in ("partial", "unknown") or (
-                entry.get("deposit_credit") and not entry.get("covered_by_deposit")):
+        if not entry.get("covered_by_deposit") and (
+                entry.get("payment_state") in ("partial", "unknown") or entry.get("deposit_credit")):
             reason = {"partial": "часткова оплата", "unknown": "стан оплати невідомий"}.get(
                 entry.get("payment_state"), "є внесок на депозиті")
             text = (
