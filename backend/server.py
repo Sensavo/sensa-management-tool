@@ -741,6 +741,7 @@ async def lifespan(app: FastAPI):
     asyncio.create_task(ai_executor_loop())
     ads_task = asyncio.create_task(ads_autostop_loop())
     ads_review_task = asyncio.create_task(ads_daily_review_loop())
+    ads_reconcile_task = asyncio.create_task(ads_reconcile_loop())
 
     sync_worker = asyncio.create_task(event_sync.worker(_server))
     yield
@@ -750,8 +751,10 @@ async def lifespan(app: FastAPI):
     recurring_task.cancel()
     ads_task.cancel()
     ads_review_task.cancel()
+    ads_reconcile_task.cancel()
     access_health_task.cancel()
-    await asyncio.gather(recurring_task, ads_task, ads_review_task, access_health_task, return_exceptions=True)
+    await asyncio.gather(recurring_task, ads_task, ads_review_task, ads_reconcile_task,
+                         access_health_task, return_exceptions=True)
 
     # Shutdown: Cancel background task
     if altegio_sync_task:
@@ -12556,10 +12559,11 @@ def _ads_review_summary(event, state, row, stats, yesterday_fill):
     return "\n".join(lines)
 
 
-async def _ads_review_budget(executor, cid, operation, *, retry=False):
+async def _ads_review_budget(executor, cid, operation, version, *, retry=False):
     # Читаємо поточну суму й змінюємо її під одним блокуванням виконавця.
     async with executor.writing():
         row = await executor.get(cid)
+        executor.check_review(row, version, operation)
         daily = meta_ads.money(operation["daily_budget"])
         current = meta_ads.money(row["daily_budget"])
         if retry and not (row.get("budget_pending") == operation["daily_budget"] and daily < current):
@@ -12570,7 +12574,7 @@ async def _ads_review_budget(executor, cid, operation, *, retry=False):
             else:
                 if daily < current:
                     await executor.limits(row, await executor.event(row["event_id"]), daily, "auto")
-                result = await executor.change(row, operation, "auto", trusted=retry)
+                result = await executor.change(row, operation, "auto", trusted=retry, review_version=version)
         except meta_ads.AdsError as exc:
             await executor.record(cid, "auto", operation["op"], operation, error=str(exc))
             raise
@@ -12578,14 +12582,14 @@ async def _ads_review_budget(executor, cid, operation, *, retry=False):
         return result
 
 
-async def _ads_apply_review_budget(executor, cid, operation, prior_error):
+async def _ads_apply_review_budget(executor, cid, operation, prior_error, version):
     if not prior_error:
         try:
-            return await _ads_review_budget(executor, cid, operation)
+            return await _ads_review_budget(executor, cid, operation, version)
         except meta_ads.AdsError as exc:
             prior_error = exc
     # Повторюємо лише ту саму вже зарезервовану нижчу суму, без шансу підвищити бюджет.
-    result = await _ads_review_budget(executor, cid, operation, retry=True)
+    result = await _ads_review_budget(executor, cid, operation, version, retry=True)
     if result is None:
         raise prior_error
     return result
@@ -12593,6 +12597,7 @@ async def _ads_apply_review_budget(executor, cid, operation, prior_error):
 
 async def _ads_apply_review(executor, cid, review, row):
     lines, approvals = [], []
+    version = review.get("control_version", -1)
     for index, operation in enumerate(review["operations"]):
         key = f"{review['day']}:{index}"
         op = operation["op"]
@@ -12616,11 +12621,11 @@ async def _ads_apply_review(executor, cid, review, row):
             elif entry and not prior_error:
                 result = entry["result"]
             elif op == "set_daily_budget":
-                result = await _ads_apply_review_budget(executor, cid, operation, prior_error)
+                result = await _ads_apply_review_budget(executor, cid, operation, prior_error, version)
             elif prior_error:
                 raise prior_error
             else:
-                result = await executor.operate(cid, operation, by=by)
+                result = await executor.operate(cid, operation, by=by, review_version=version)
             if result["status"] == "pending":
                 approvals.append({"id": result["request_id"], "label": details})
             outcome = ("чекає погодження" if result["status"] == "pending"
@@ -12659,6 +12664,7 @@ async def _ads_review_campaign(executor, cid: str, today: date, *, task_kind="",
                 executor, row, event, state, stats, yesterday_fill, task_kind,
             )
             review = {
+                "control_version": row.get("control_version", 0),
                 "day": day, "fill": state["fill_percent"], "operations": proposed, "rejected": rejected,
                 "summary": _ads_review_summary(event, state, row, stats, yesterday_fill),
             }
@@ -12828,6 +12834,70 @@ async def _ads_watch_campaign(executor, row: dict, now: datetime):
                    else "причини Meta не назвала")
     if await send_telegram("marketer", f"{name}: за 12 годин жодного показу. {trouble}"):
         await save({"late": True})
+
+
+async def _ads_reconcile(executor):
+    """Спостереження без записів у Meta. Час перевірки спільний для всіх процесів."""
+    now = executor.clock()
+    query = {"dry_run": executor.graph.dry, "status": {"$in": ["paused", "active"]},
+             "$or": [{"reconciled_at": {"$exists": False}}, {"reconciled_at": {"$lte": now - timedelta(hours=1)}}]}
+    async for row in db.ad_campaigns.find(query, {"ops": 0, "plan": 0}):
+        try:
+            claimed = await db.ad_campaigns.update_one({**query, "_id": row["_id"]},
+                                                       {"$set": {"reconciled_at": now}})
+            if claimed.modified_count:
+                await _ads_compare_campaign(executor, row)
+        except Exception:
+            logging.exception("Ads comparison failed for %s", row.get("id"))
+
+
+async def _ads_compare_campaign(executor, row):
+    campaign = row["meta"]["campaign_id"]
+    request = executor.graph.request
+    remote = await request("GET", campaign, {"fields": "status"})
+    status = remote.get("status")
+    groups = await request("GET", campaign + "/adsets", {"fields": "id,daily_budget", "limit": 100})
+    if not status or not isinstance(groups.get("data"), list) or (groups.get("paging") or {}).get("next"):
+        raise meta_ads.AdsError("Meta не повернула повний стан кампанії", 502)
+    cents = {group["id"]: int(group["daily_budget"]) for group in groups["data"]}
+    actual = sum(cents.values()) / 100
+    local = row["status"]
+    expected = row["daily_budget"]
+    # Відкидаємо застаріле порівняння, якщо під час читання була місцева правка.
+    guard = {"_id": row["_id"], "status": local, "daily_budget": expected,
+             "control_version": row.get("control_version")}
+    if not await db.ad_campaigns.find_one(guard, {"_id": 1}):
+        return
+    differences = []
+    if status != local.upper():
+        labels = {"PAUSED": "на паузі", "ACTIVE": "активна"}
+        differences.append(f"у боті {labels[local.upper()]}, у Meta {_html_escape(labels.get(status, status))}")
+    if actual != expected:
+        differences.append(f"на день у боті {expected:g} ₴, у Meta {actual:g} ₴")
+    if set(cents) != set(row["meta"]["adset_ids"]):
+        differences.append("відрізняється перелік груп")
+    if not differences:
+        if row.get("reconcile_alert"):
+            await db.ad_campaigns.update_one(guard, {"$unset": {"reconcile_alert": ""}})
+        return
+    summary = " · ".join(differences)
+    if summary == row.get("reconcile_alert"):
+        return
+    event = await db.events.find_one({"id": row["event_id"]}, {"title": 1})
+    title = _html_escape((event or {}).get("title") or row["event_id"])
+    text = f"перевір рекламу «{title}» в Ads Manager · {_html_escape(campaign)}. {summary}. нічого не змінював."
+    if await send_telegram("marketer", text):
+        await db.ad_campaigns.update_one(guard, {"$set": {"reconcile_alert": summary}})
+
+
+async def ads_reconcile_loop():
+    while True:
+        try:
+            if telegram_app and not meta_ads.Graph().dry:
+                await _ads_reconcile(await _ads_executor())
+        except Exception:
+            logging.exception("Ads hourly comparison failed")
+        await asyncio.sleep(60)
 
 
 async def ads_autostop_loop():

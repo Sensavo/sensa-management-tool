@@ -1944,3 +1944,143 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             {"status": "PAUSED"}, {"success": True}])) as graph:
             await self.executor.operate(row["id"], {"op": "activate"}, trusted=True)
             self.assertEqual([c.args[:2] for c in graph.await_args_list], [("GET", target), ("POST", target)])
+
+    async def test_ad017_sync_api_closed_plan(self):
+        row = await self.ad017_campaign(active=False)
+        for status in ("superseded", "approved", "declined", "rejected", "done"):
+            with self.subTest(status=status):
+                await self.db.task_runs.update_one({"id": row["run_id"]}, {"$set": {"status": status}})
+                with patch.object(meta_ads.Graph, "request", AsyncMock(return_value={"success": True})) as graph:
+                    reply = await self.api.post(f"/api/ads/{row['id']}/ops", json={"op": "activate", "approve": True})
+                    self.assertEqual(reply.status_code, 409)
+                    graph.assert_not_awaited()
+        self.assertEqual((await self.executor.get(row["id"]))["status"], "paused")
+
+    async def test_ad017_sync_daily_changed_while_waiting(self):
+        row = await self.ad017_campaign()
+        cid = row["id"]
+        async def manual(*args):
+            await self.executor.operate(cid, {"op": "set_daily_budget", "daily_budget": 450}, by="vo", trusted=True)
+            return [{"op": "set_daily_budget", "daily_budget": 350, "why": "тест"},
+                    {"op": "pause_ad", "ad_id": row["meta"]["ad_ids"][0], "why": "тест"}], []
+        with patch.object(self.server, "_ads_review_proposal", side_effect=manual):
+            result = await self.server._ads_review_campaign(self.executor, cid, self.fixed.date(), send_report=False)
+        current = await self.executor.get(cid)
+        self.assertEqual(current["daily_budget"], 450)
+        self.assertFalse(current.get("paused_targets"))
+        self.assertIn("кампанію змінено", result["message"])
+
+    async def test_ad017_sync_review_approval_after_manual_change(self):
+        row = await self.ad017_campaign()
+        cid = row["id"]
+        proposal = [{"op": "set_daily_budget", "daily_budget": 550, "why": "тест"}]
+        with patch.object(self.server, "_ads_review_proposal", AsyncMock(return_value=(proposal, []))):
+            review = await self.server._ads_review_campaign(self.executor, cid, self.fixed.date(), send_report=False)
+        approval = review["approvals"][0]["id"]
+        self.assertIn("500", review["message"])
+        self.assertIn("550", review["message"])
+        await self.executor.operate(cid, {"op": "pause_ad", "ad_id": row["meta"]["ad_ids"][0]}, trusted=True)
+        with self.assertRaises(meta_ads.AdsError):
+            await self.executor.operate(cid, {}, by="vo", trusted=True, approval_id=approval)
+        self.assertEqual((await self.executor.get(cid))["daily_budget"], 500)
+
+    async def test_ad017_sync_extra_ad_after_lost_reply(self):
+        for reels in (False, True):
+            with self.subTest(reels=reels):
+                row = await self.reels_campaign() if reels else await self.ad017_campaign(days=1)
+                cid, group = row["id"], row["meta"]["adset_ids"][0]
+                if reels:
+                    await self.executor.operate(cid, {"op": "activate"}, trusted=True)
+                data = {"media_id": "dry_reel_2"} if reels else {"creative": self.plan["creatives"][0]}
+                op = {"op": "new_ad", "adset_id": group, **data}
+                approval = (await self.executor.operate(cid, op))["request_id"]
+                ads, reads = [], []
+                async def remote(method, path, args):
+                    if method == "POST" and path.endswith("/ads"):
+                        ads.append({"id": "created", "name": args["name"], "adset_id": group})
+                        raise meta_ads.AdsError("обрив", 502)
+                    if method == "GET" and path == group + "/ads":
+                        reads.append(path)
+                        return {"data": [{"id": "other", "name": "інше"}, *ads]}
+                    return self.executor.graph.simulate(method, path, args)
+                with patch.object(meta_ads.Graph, "request", AsyncMock(side_effect=remote)):
+                    with self.assertRaises(meta_ads.AdsError):
+                        await self.executor.operate(cid, {}, trusted=True, approval_id=approval)
+                    restarted = await self.server._ads_executor()
+                    await restarted.operate(cid, {}, trusted=True, approval_id=approval)
+                self.assertEqual((len(ads), len(reads)), (1, 1))
+                current = await self.executor.get(cid)
+                self.assertEqual(current["meta"]["ad_ids"].count("created"), 1)
+                self.assertEqual(current["meta"]["ads"][-1]["adset_id"], group)
+                self.assertFalse(current["pending_ops"])
+
+    async def test_ad017_sync_unknown_extra_ad_no_duplicate(self):
+        row = await self.ad017_campaign()
+        group = row["meta"]["adset_ids"][0]
+        data = {"op": "new_ad", "adset_id": group, "creative": self.plan["creatives"][0]}
+        async def remote(method, path, args):
+            if path.endswith("/ads"):
+                return {"data": []} if method == "GET" else {}
+            return self.executor.graph.simulate(method, path, args)
+        with patch.object(self.executor.graph, "request", side_effect=remote) as graph:
+            for _ in range(2):
+                with self.assertRaises(meta_ads.AdsError):
+                    await self.executor.operate(row["id"], data, trusted=True)
+            posts = [c for c in graph.await_args_list if c.args[0] == "POST"]
+            self.assertEqual(len(posts), 1)
+            self.assertIn(("GET", group + "/ads"), [c.args[:2] for c in graph.await_args_list])
+
+    async def test_ad017_sync_hourly_read_only_once(self):
+        active = await self.ad017_campaign(days=1)
+        paused = await self.ad017_campaign(active=False, days=1)
+        rows = {r["meta"]["campaign_id"]: r for r in (active, paused)}
+        mismatch = True
+        async def remote(method, path, args):
+            self.assertEqual(method, "GET")
+            row = rows[path.split("/")[0]]
+            if path.endswith("/adsets"):
+                cents = 35000 if mismatch and row == active else 25000
+                return {"data": [{"id": aid, "daily_budget": str(cents)} for aid in row["meta"]["adset_ids"]]}
+            return {"status": "ACTIVE" if mismatch and row == paused else row["status"].upper()}
+        graph = AsyncMock(side_effect=remote)
+        send = AsyncMock(return_value=True)
+        with patch.object(self.executor.graph, "request", graph), patch.object(self.server, "send_telegram", send):
+            for minute, count in ((0, 2), (30, 2), (60, 2), (120, 2), (180, 4)):
+                mismatch = minute != 120
+                with patch.object(self.executor, "clock", return_value=self.fixed + timedelta(minutes=minute)):
+                    await self.server._ads_reconcile(self.executor)
+                self.assertEqual(send.await_count, count)
+                if minute == 30:
+                    self.assertEqual(graph.await_count, 4)
+        self.assertTrue(all(c.args[0] == "GET" for c in graph.await_args_list))
+        self.assertEqual(graph.await_count, 16)
+        messages = " ".join(c.args[1] for c in send.await_args_list)
+        for part in ("500", "700", "Ads Manager", "пауз"):
+            self.assertIn(part, messages)
+        for row in rows.values():
+            saved = await self.executor.get(row["id"])
+            self.assertEqual((saved["status"], saved["daily_budget"]), (row["status"], 500))
+
+    async def test_ad017_sync_prior_day_after_automatic_change(self):
+        row = await self.ad017_campaign()
+        cid = row["id"]
+        day1 = [{"op": "set_daily_budget", "daily_budget": 550, "why": "тест"}]
+        day2 = [{"op": "pause_ad", "ad_id": aid, "why": "тест"} for aid in row["meta"]["ad_ids"]]
+        with patch.object(self.server, "_ads_review_proposal", AsyncMock(side_effect=[(day1, []), (day2, [])])):
+            first = await self.server._ads_review_campaign(self.executor, cid, self.fixed.date(), send_report=False)
+            await self.server._ads_review_campaign(self.executor, cid, self.fixed.date() + timedelta(days=1),
+                                                  send_report=False)
+        current = await self.executor.get(cid)
+        self.assertEqual(current["paused_targets"], row["meta"]["ad_ids"])
+        with self.assertRaises(meta_ads.AdsError):
+            await self.executor.operate(cid, {}, trusted=True, approval_id=first["approvals"][0]["id"])
+        self.assertEqual((await self.executor.get(cid))["daily_budget"], 500)
+
+    async def test_ad017_sync_legacy_review_approval(self):
+        row = await self.ad017_campaign()
+        old = {"id": "old", "operation": {"op": "set_daily_budget", "daily_budget": 550,
+                                          "review_id": "2026-12-06:0"}}
+        await self.db.ad_campaigns.update_one({"id": row["id"]}, {"$push": {"pending_ops": old}})
+        with self.assertRaises(meta_ads.AdsError):
+            await self.executor.operate(row["id"], {}, trusted=True, approval_id="old")
+        self.assertEqual((await self.executor.get(row["id"]))["daily_budget"], 500)
