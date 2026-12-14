@@ -591,8 +591,8 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         prompt = llm.await_args.args[1]
         # Вік зводиться до меж Во: тепла група 18–40, нові люди 21–37.
         self.assertEqual(plan["audiences"], [
-            {**draft["audiences"][0], "age_max": 40},
-            {**draft["audiences"][1], "age_min": 21, "age_max": 37, "interest_queries": {}},
+            {**draft["audiences"][0], "age_min": 19, "age_max": 37},
+            {**draft["audiences"][1], "age_min": 19, "age_max": 37, "interest_queries": {}},
         ])
         for name in ("SENSA_IG_ENG_30D", "SENSA_IG_ENG_180D", "SENSA_IG_DM_365D", "SENSA_IG_SAVED_365D",
                      "VO_IG_ENG_180D", "custom_audiences", "exclude_audiences"):
@@ -647,9 +647,9 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         targets = [op["args"]["body"]["targeting"] for op in row["ops"]
                    if op["op"] == "graph" and op["args"]["path"].endswith("/adsets")]
-        # Модель віддала «усі статі» і ширший вік—код звів холодну групу до жінок 21–37.
+        # Модель віддала «усі статі» і ширший вік—код звів холодну групу до жінок 19–37.
         self.assertEqual([(t["age_min"], t["age_max"], t.get("genders")) for t in targets],
-                         [(18, 40, None), (21, 37, [2])])
+                         [(19, 37, None), (19, 37, [2])])
         self.assertEqual([a["genders"] for a in row["prepared_audiences"]], ["all", "women"])
 
     async def test_women_group_is_not_forced_without_male_performer(self):
@@ -675,18 +675,18 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
               patch.object(self.server, "_event_brief", new=AsyncMock(return_value="Подія"))):
             plan = await self.server._generate_campaign_plan(event, "start")
         self.assertEqual([(a["age_min"], a["age_max"], a["genders"]) for a in plan["audiences"]],
-                         [(18, 40, "all"), (21, 37, "women")])
+                         [(19, 37, "all"), (19, 37, "women")])
         self.assertIn("перформер", llm.await_args.args[1])
 
     def test_audience_age_and_needs_women_group(self):
         warm = {"custom_audiences": ["SENSA_IG_DM_365D"]}
-        self.assertEqual(meta_ads.audience_age(warm), (18, 40))
-        self.assertEqual(meta_ads.audience_age({}), (21, 37))
-        self.assertEqual(meta_ads.audience_age({"custom_audiences": ["Lookalike"]}), (21, 37))
-        self.assertEqual(meta_ads.audience_age({**warm, "age_min": 26, "age_max": 33}), (26, 33))
-        for invalid in ({"age_min": 42}, {"age_max": 18}, {"age_min": True}, {"age_min": 32, "age_max": 30}):
+        for standard in (warm, {}, {"custom_audiences": ["Lookalike"]}, {"age_min": 18, "age_max": 45},
+                         {**warm, "age_min": 26, "age_max": 33}):
+            self.assertEqual(meta_ads.audience_age(standard), (19, 37))
+        self.assertEqual(meta_ads.audience_age({"age_custom": True, "age_min": 25, "age_max": 45}), (25, 45))
+        for invalid in ((17, 37), (19, 70), (True, 30), (32, 30), (None, 30)):
             with self.assertRaises(meta_ads.AdsError):
-                meta_ads.audience_age(invalid)
+                meta_ads.audience_age({"age_custom": True, "age_min": invalid[0], "age_max": invalid[1]})
         man = {"performers": [{"role": "перформер", "gender": "man"}]}
         self.assertTrue(meta_ads.needs_women_group(man, {}))
         self.assertTrue(meta_ads.needs_women_group({}, {"has_male_performer": True}))
@@ -822,8 +822,8 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(media["why"], original[1])
         self.assertIn(media["why"], run["output"])
         await chat.click("змінити план")
-        self.assertEqual([button.text for button in chat.sends[-1][2].inline_keyboard[0]],
-                         ["денний бюджет", "скільки днів", "інший Reels"])
+        self.assertEqual([[button.text for button in row] for row in chat.sends[-1][2].inline_keyboard],
+                         [["денний бюджет", "скільки днів"], ["аудиторії", "інший Reels"]])
         await chat.click("денний бюджет")
         llm = await chat.say("450", reply=chat.sends[-1][0], change={"kind": "daily_budget", "value": 450})
         self.assertEqual(json.loads(llm.await_args.args[1])["requested_field"], "daily_budget")
@@ -1447,3 +1447,78 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(read('ось правка: {"kind": "days", "value": 5}.'), {"kind": "days", "value": 5})
         for broken in (None, "", "немає", "{зламано"):
             self.assertIsNone(read(broken))
+
+    async def test_bot_changes_audiences_and_they_reach_meta(self):
+        await self.db.events.update_one({"id": self.eid}, {"$set": {
+            "performers": [{"role": "перформер", "gender": "man"}]}})
+        self.event["performers"] = [{"role": "перформер", "gender": "man"}]
+        base = self.plan["audiences"][0]
+        self.plan["audiences"] = [
+            {**base, "name": "Тепла", "interests": [], "custom_audiences": ["SENSA_IG_DM_365D"]},
+            {**base, "name": "Нові люди", "exclude_audiences": ["SENSA_IG_DM_365D"]},
+        ]
+        chat = self.reels_chat()
+        run = await self.reels_draft()
+        self.assertEqual([(a["age_min"], a["age_max"], a["genders"]) for a in run["plan"]["audiences"]],
+                         [(19, 37, "all"), (19, 37, "women")])
+        await self.notify_reels_draft(run, chat)
+
+        async def audiences():
+            return (await self.db.task_runs.find_one({"id": run["id"]}))["plan"]["audiences"]
+
+        await chat.click("змінити план")
+        await chat.click("аудиторії")
+        self.assertIn("1. Тепла: 19–37, усі", chat.sends[-1][1])
+        llm = await chat.say("вік 25–45, радіус 25", reply=chat.sends[-1][0], change={"kind": "audiences", "value": {
+            "update": [{"index": i, "age_min": 25, "age_max": 45, "radius_km": 25} for i in (0, 1)]}})
+        sent = json.loads(llm.await_args.args[1])
+        self.assertEqual((sent["requested_field"], [a["warm"] for a in sent["audiences"]]), ("audiences", [True, False]))
+        self.assertEqual([(a["age_min"], a["age_max"], a["geo"]) for a in await audiences()],
+                         [(25, 45, "Львів + 25 км")] * 2)
+        self.assertIn("25–45", chat.sends[-1][1])
+
+        # Пряме прохання про стать головніше за правило жіночої групи; вік із попередньої правки лишається.
+        await chat.say("нові люди всі, і додай танці", change={"kind": "audiences", "value": {"update": [{
+            "index": 1, "genders": "all", "interests": ["йога", "танці"],
+            "interest_queries": {"танці": {"english": "Dance", "alternative": "Contemporary dance"}}}]}})
+        await chat.say("додай саму теплу за збереженнями", change={"kind": "audiences", "value": {
+            "add": [{"name": "Зберігали", "custom_audiences": ["SENSA_IG_SAVED_365D"]}]}})
+        groups = await audiences()
+        self.assertEqual((groups[1]["genders"], groups[1]["interests"]), ("all", ["йога", "танці"]))
+        self.assertEqual(groups[1]["exclude_audiences"], ["SENSA_IG_DM_365D", "SENSA_IG_SAVED_365D"])
+        self.assertEqual((groups[2]["age_min"], groups[2]["age_max"]), (19, 37))
+        latest = chat.sends[-1]
+
+        for value, refusal in (
+            ({"update": [{"index": 0, "age_min": 12}]}, "18–65"),
+            ({"update": [{"index": 9, "genders": "men"}]}, "такої групи"),
+            ({"update": [{"index": 1, "interests": []}]}, "потрібен хоча б один інтерес"),
+            ({"update": [{"index": 0, "radius_km": 80}]}, "30 км"),
+            ({"update": [{"index": 0, "custom_audiences": ["ALL_UKRAINE"]}]}, "Невідомі теплі"),
+            ({"update": [{"index": 0, "budget": 5}]}, "можна змінити вік"),
+            ({"remove": [0, 1, 2]}, "від 1 до 4"),
+            ({"remove": 1}, "не зрозумів"),
+        ):
+            await chat.say("правка", reply=latest[0], change={"kind": "audiences", "value": value})
+            self.assertIn(refusal, chat.sends[-1][1])
+        self.assertEqual(await audiences(), groups)
+
+        await chat.say("прибери останню", change={"kind": "audiences", "value": {"remove": [2]}})
+        await chat.click("запустити рекламу")
+        row = await self.db.ad_campaigns.find_one({"run_id": run["id"]})
+        self.assertEqual(row["status"], "paused", chat.sends[-1][1])
+        targets = [op["args"]["body"]["targeting"] for op in row["ops"]
+                   if op["op"] == "graph" and op["args"]["path"].endswith("/adsets")]
+        self.assertEqual([(t["age_min"], t["age_max"], t.get("genders")) for t in targets], [(25, 45, None)] * 2)
+        self.assertEqual(targets[0]["geo_locations"]["cities"][0]["radius"], 25)
+        self.assertEqual(len(targets[1]["flexible_spec"][0]["interests"]), 2)
+        self.assertEqual(len(targets[1]["excluded_custom_audiences"]), 1)
+
+    def test_edit_without_reply_goes_to_named_or_latest_plan(self):
+        drafts = [{"event_title": "КАДЛ", "ads_plan_message": {"message_id": 5}},
+                  {"event_title": "ЧАЮВАННЯ + НІДРА", "ads_plan_message": {"message_id": 9}}]
+        pick = self.server._ads_current_draft
+        self.assertEqual(pick(drafts, "вік 19–37")[0]["event_title"], "ЧАЮВАННЯ + НІДРА")
+        self.assertEqual(pick(drafts, "для кадлу вік 25–35")[0]["event_title"], "КАДЛ")
+        drafts[0]["ads_prompt"] = {"message_id": 12}
+        self.assertEqual(pick(drafts, "вік 19–37")[0]["event_title"], "КАДЛ")

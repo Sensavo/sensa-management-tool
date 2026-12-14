@@ -224,9 +224,10 @@ async def resolve_interests(call, account, audience, cache):
 
 
 MIN_CITY_RADIUS_KM = 17.0
-AGE_MIN, AGE_MAX = 18, 40
-# Межі Во: тепла група 18–40, нові люди 21–37. Звужувати можна, розширювати—ні.
-WARM_AGE, COLD_AGE = (AGE_MIN, AGE_MAX), (21, 37)
+# Стандарт Во для всіх груп (14.12.2026). Інший вік—лише на його пряме прохання.
+AGE_MIN, AGE_MAX = 19, 37
+META_AGE_MIN, META_AGE_MAX = 18, 65
+MAX_GROUPS, MAX_INTERESTS = 4, 12
 
 
 def geo_radius(geo, city):
@@ -259,22 +260,100 @@ def custom_audience_names(audience, field):
     return [name.strip() for name in names]
 
 
-def is_warm_group(audience):
-    """Тепла група—та, що включає лише підтверджені теплі аудиторії кабінету."""
-    includes = custom_audience_names(audience, "custom_audiences")
-    return bool(includes) and all(name.upper() in WARM_CUSTOM_AUDIENCES for name in includes)
-
-
 def audience_age(audience):
-    """Вік групи в межах Во. Хай би що віддала модель, ширше не показуємо."""
-    low, high = WARM_AGE if is_warm_group(audience) else COLD_AGE
-    lo, hi = audience.get("age_min", low), audience.get("age_max", high)
+    """Вік групи: стандарт або той, який Во назвав сам (age_custom). Вік від моделі не беремо."""
+    if audience.get("age_custom") is not True:
+        return AGE_MIN, AGE_MAX
+    lo, hi = audience.get("age_min"), audience.get("age_max")
     if type(lo) is not int or type(hi) is not int:
         raise AdsError("Вікові межі мають бути цілими числами")
-    lo, hi = max(lo, low), min(hi, high)
-    if lo > hi:
-        raise AdsError(f"Вік аудиторії не перетинається з межами Во {low}–{high}")
+    if not META_AGE_MIN <= lo <= hi <= META_AGE_MAX:
+        raise AdsError(f"Вік має бути в межах {META_AGE_MIN}–{META_AGE_MAX}")
     return lo, hi
+
+
+def _edit_group(group, change, city):
+    """Одна правка групи від Во. Невідоме поле чи значення—відмова, а не здогад."""
+    known = {"index", "name", "age_min", "age_max", "genders", "radius_km", "interests", "interest_queries",
+             "custom_audiences"}
+    if not isinstance(change, dict) or set(change) - known:
+        raise AdsError("у групі можна змінити вік, стать, радіус, інтереси, теплі аудиторії або назву")
+    group = dict(group)
+    if "name" in change:
+        if not isinstance(change["name"], str) or not change["name"].strip():
+            raise AdsError("Група потребує назви")
+        group["name"] = " ".join(change["name"].split())[:80]
+    if "age_min" in change or "age_max" in change:
+        group.update({key: change[key] for key in ("age_min", "age_max") if key in change}, age_custom=True)
+    if "genders" in change:
+        if change["genders"] not in ("all", "men", "women"):
+            raise AdsError("Невідома стать аудиторії")
+        group["genders"] = change["genders"]
+    if "radius_km" in change:
+        radius = change["radius_km"]
+        if type(radius) not in (int, float) or radius < 0:
+            raise AdsError("Радіус має бути числом кілометрів")
+        # Показуємо той радіус, з яким група справді піде в Meta.
+        radius = geo_radius(f"{city} + {radius:g} км", city)
+        group["geo"] = f"{city} + {radius:g} км" if radius else city
+    if "interests" in change:
+        names = list(dict.fromkeys(custom_audience_names(change, "interests")))
+        if len(names) > MAX_INTERESTS or any(len(name) > 80 for name in names):
+            raise AdsError(f"У групі може бути до {MAX_INTERESTS} інтересів")
+        hints = {}
+        for source in (group.get("interest_queries"), change.get("interest_queries")):
+            hints.update(source if isinstance(source, dict) else {})
+        group["interests"] = names
+        group["interest_queries"] = {name: hints[name] for name in names if isinstance(hints.get(name), dict)}
+    if "custom_audiences" in change:
+        names = [name.upper() for name in custom_audience_names(change, "custom_audiences")]
+        unknown = [name for name in names if name not in WARM_CUSTOM_AUDIENCES]
+        if unknown:
+            raise AdsError("Невідомі теплі аудиторії: " + ", ".join(unknown))
+        group["custom_audiences"] = list(dict.fromkeys(names))
+    # Пояснення моделі стосувалося попереднього складу групи.
+    group.pop("why", None)
+    return group
+
+
+def edit_audiences(audiences, change, city):
+    """Застосовує правку Во до груп плану і повертає новий список."""
+    if not isinstance(change, dict) or not change or set(change) - {"update", "remove", "add"} or any(
+            not isinstance(value, list) for value in change.values()):
+        raise AdsError("не зрозумів, що змінити в аудиторіях")
+    groups = dict(enumerate(audiences))
+
+    def index_of(value):
+        if type(value) is not int or value not in groups:
+            raise AdsError("такої групи в плані немає")
+        return value
+
+    for item in change.get("update", []):
+        index = index_of(item.get("index") if isinstance(item, dict) else None)
+        groups[index] = _edit_group(groups[index], item, city)
+    for value in change.get("remove", []):
+        del groups[index_of(value)]
+    result = list(groups.values())
+    for item in change.get("add", []):
+        if not isinstance(item, dict) or not item.get("name"):
+            raise AdsError("Нова група потребує назви")
+        blank = {"geo": f"{city} + {MIN_CITY_RADIUS_KM:g} км", "genders": "all", "interests": [],
+                 "interest_queries": {}, "custom_audiences": [], "exclude_audiences": []}
+        result.append(_edit_group(blank, item, city))
+    if not 1 <= len(result) <= MAX_GROUPS:
+        raise AdsError(f"У плані має бути від 1 до {MAX_GROUPS} груп")
+    warm = list(dict.fromkeys(name for group in result for name in custom_audience_names(group, "custom_audiences")))
+    if {name.upper() for name in warm} >= set(SENSA_ENGAGEMENT_WINDOWS):
+        raise AdsError("Для взаємодії з @sensa_people можна взяти лише одне вікно: 30 або 180 днів")
+    for group in result:
+        if group.get("custom_audiences"):
+            continue
+        if not group.get("interests"):
+            raise AdsError(f"У групі «{group['name']}» потрібен хоча б один інтерес або тепла аудиторія")
+        # Нові люди не мають перетинатися з теплими. Без теплої групи лишаємо попередні виключення.
+        if warm:
+            group["exclude_audiences"] = warm
+    return result
 
 
 def needs_women_group(event, plan):
@@ -282,7 +361,10 @@ def needs_women_group(event, plan):
 
     Склад виконавців події головніший за рішення моделі: поле has_male_performer
     лишаємо як підказку плану для подій, де виконавців ще не внесли.
+    Стать, яку Во сам назвав у правці плану, правило не перебиває.
     """
+    if plan.get("genders_custom") is True:
+        return False
     performers = event.get("performers") or []
     return plan.get("has_male_performer") is True or any(
         isinstance(person, dict) and person.get("gender") == "man" for person in performers
@@ -1078,7 +1160,7 @@ class Executor:
             location = {"key": city_key}
             if radius:
                 location.update(radius=radius, distance_unit="kilometer")
-            # Вік уже зведений до меж Во в apply_audience_rules.
+            # Вік уже зведений до стандарту або прохання Во в apply_audience_rules.
             lo, hi = a["age_min"], a["age_max"]
             # Meta вимагає явного рішення щодо Advantage audience. Вимикаємо:
             # інакше вона розширює набір поза теплі аудиторії та виключення.
