@@ -1533,3 +1533,51 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
                 plan = await self.server._generate_campaign_plan(self.event, "start")
             self.assertEqual(llm.await_count, calls)
             self.assertEqual(bool(plan), replies[-1] == good)
+
+    async def test_rejected_reel_offers_other_videos_and_is_not_chosen_again(self):
+        simulate = meta_ads.Graph.simulate
+        reason = "Дописи в Instagram, які містять подію, не можна використовувати для реклами."
+
+        def reject_event_reel(graph, method, path, args):
+            if path.endswith("/ads") and args["creative"].get("source_instagram_media_id") == "dry_reel_1":
+                raise meta_ads.GraphRejected("Meta відхилила запит", 502, reason, code=100)
+            return simulate(graph, method, path, args)
+
+        chat = self.reels_chat()
+        run = await self.reels_draft()
+        await self.notify_reels_draft(run, chat)
+        with patch.object(meta_ads.Graph, "simulate", reject_event_reel):
+            await chat.click("запустити рекламу")
+            _, text, markup = chat.sends[-1]
+            self.assertIn("містять подію", text)
+            self.assertIn("https://www.instagram.com/reel/dry_run_2/", text)
+            self.assertNotIn("dry_run_1", text)
+            self.assertEqual(len(markup.inline_keyboard), 1)
+            label = markup.inline_keyboard[0][0].text
+            self.assertIn("Практика уваги і руху", label)
+            await chat.click(label)
+            self.assertIn("dry_run_2", chat.sends[-1][1])
+            await chat.click("запустити рекламу")
+        self.assertIn("кампанія на паузі", chat.sends[-1][1])
+
+        self.assertEqual(await self.server._ads_rejected_reels(True), {"dry_run_1"})
+        again = await self.reels_draft()
+        self.assertEqual([item["media_id"] for item in again["ads_media_candidates"]], ["dry_reel_2"])
+        self.assertNotIn("creative_media", again["plan"])
+
+    async def test_reel_choice_puts_event_videos_first_and_accepts_link_without_reply(self):
+        chat = self.reels_chat()
+        run = await self.reels_draft()
+        stamp = self.fixed.isoformat()
+        run["ads_media_candidates"] = [
+            {"media_id": "1", "permalink": "https://www.instagram.com/reel/A/", "timestamp": stamp, "caption": "шибарі"},
+            {"media_id": "2", "permalink": "https://www.instagram.com/reel/B/", "timestamp": stamp, "caption": "кадл—вечір обіймів"},
+        ]
+        message = await chat.send("план")
+        await self.server._ask_for_ad_reel(message, run, "КАДЛ", "причина")
+        first = chat.sends[-1][2].inline_keyboard[0][0]
+        self.assertIn("кадл", first.text)
+        self.assertTrue(first.callback_data.startswith("run:pick1-"))
+        llm = await chat.say("https://www.instagram.com/reel/DQA_7-a/")
+        llm.assert_not_awaited()
+        self.assertIn("кампанія на паузі", chat.sends[-1][1])

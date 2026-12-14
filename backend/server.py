@@ -4430,6 +4430,18 @@ async def _notify_task_run(run: dict, event: dict, task_def: dict) -> None:
         asyncio.create_task(send_telegram(owner, text, reply_markup=_task_run_keyboard(run["id"])))
 
 
+async def _ads_rejected_reels(dry: bool) -> set:
+    """Відео, які Meta вже не взяла в рекламу, наприклад через прикріплену подію Instagram."""
+    since = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
+    field = "plan.creative_media.permalink"
+    rejected = await db.ad_campaigns.distinct(field, {
+        "dry_run": dry, "status": "failed", "created_at": {"$gte": since},
+        "ops.error": {"$regex": "^Meta (відхилила (публікацію|імпорт публікації)|не змогла обробити відео)"},
+    })
+    accepted = await db.ad_campaigns.distinct(field, {"dry_run": dry, "meta.ad_ids.0": {"$exists": True}})
+    return {meta_ads.reel_shortcode(link) for link in rejected} - {meta_ads.reel_shortcode(link) for link in accepted}
+
+
 async def _create_task_run(event: dict, column: str, task_id: str, task_def: dict, feedback: str = "") -> Optional[dict]:
     plan = None
     ads_context = {}
@@ -4437,7 +4449,11 @@ async def _create_task_run(event: dict, column: str, task_id: str, task_def: dic
     targeting_kind = TARGETING_TASK_KINDS.get(task_id)
     if targeting_kind == "start":
         try:
-            videos = await meta_ads.Graph().recent_videos()
+            graph = meta_ads.Graph()
+            videos = await graph.recent_videos()
+            if videos:
+                rejected = await _ads_rejected_reels(graph.dry)
+                videos = [item for item in videos if meta_ads.reel_shortcode(item["permalink"]) not in rejected]
             reason = "у профілі немає придатного відео за останні 90 днів" if not videos else ""
         except meta_ads.AdsError as exc:
             videos = []
@@ -11369,10 +11385,28 @@ def _ad_reel_request_reason(run):
 
 
 async def _ask_for_ad_reel(message, run, title, reason):
-    await _ask_for_ad_input(
-        message, run, "reel_url",
-        f"{reason.rstrip('.')}. Надішли посилання на Reels для «{title}» у відповідь на це повідомлення",
+    reason = reason.rstrip(".")
+    link = f"надішли посилання на Reels для «{title}» у відповідь на це повідомлення"
+    candidates = list(enumerate(run.get("ads_media_candidates") or []))[:8]
+    if not candidates:
+        await _ask_for_ad_input(message, run, "reel_url", f"{reason}. {link[0].upper()}{link[1:]}")
+        return
+    # Першими йдуть відео, у підписі яких є назва події.
+    matching = [item[1] for item in _ads_match_events(
+        title, [{"title": item["caption"], 1: index} for index, item in candidates])]
+    candidates.sort(key=lambda entry: entry[0] not in matching)
+    links, rows = [], []
+    for number, (index, item) in enumerate(candidates, 1):
+        day = datetime.fromisoformat(item["timestamp"]).astimezone(meta_ads.KYIV)
+        caption = " ".join((item.get("caption") or "без підпису").split())
+        links.append(f"{number}. {item['permalink']}")
+        rows.extend(_reels_keyboard(run, (f"{number} · {day:%d.%m} · {caption[:40]}", f"pick{index}")).inline_keyboard)
+    prompt = await message.reply_text(
+        f"{reason}.\n\nОбери інше відео або {link}\n\n" + "\n".join(links),
+        reply_markup=InlineKeyboardMarkup(rows),
     )
+    await db.task_runs.update_one(_ads_draft_filter(run), {"$set": {"ads_prompt": {
+        "chat_id": prompt.chat_id, "message_id": prompt.message_id, "kind": "reel_url"}}})
 
 
 def _ads_llm_json(raw: Optional[str]):
@@ -11939,7 +11973,8 @@ async def _telegram_ads_reply(update, context) -> bool:
     prompt = run.get("ads_prompt") or {}
     pending = prompt.get("kind")
     if (reply and reply.message_id != prompt.get("message_id")
-            or not reply and pending not in ("daily_budget", "days")):
+            or not reply and pending not in ("daily_budget", "days")
+            and not (pending == "reel_url" and meta_ads.reel_from_url(text))):
         pending = None
     try:
         executor = await _ads_executor()
