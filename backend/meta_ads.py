@@ -958,9 +958,14 @@ class Executor:
                                    {"fields": "spend,clicks,cpc,impressions," + route_fields, "date_preset": preset})
             stats[preset] = next(iter(data["data"]), {})
         if not self.graph.dry:
-            await self.rows.update_one({"id": row["id"]}, {"$set": {
-                "spent_total": float(money(stats["maximum"].get("spend", 0))),
-                "spent_by_month." + month: float(money(stats["this_month"].get("spend", 0)))}})
+            # Неповна або запізніла статистика не звільняє вже витрачені гроші.
+            amounts = {}
+            for period, field in (("maximum", "spent_total"), ("this_month", "spent_by_month." + month)):
+                value = stats[period].get("spend")
+                if value not in (None, ""):
+                    amounts[field] = float(money(value))
+            if amounts:
+                await self.rows.update_one({"id": row["id"]}, {"$max": amounts})
         return stats
 
     async def delivery(self, row):
@@ -1363,13 +1368,64 @@ class Executor:
                 for creative in creatives:
                     await self.add_ad(row, adset, creative, url, image, "vo", "PAUSED")
 
-    async def add_ad(self, row, group, creative, url, image, by, status):
+    async def extra_ad(self, row, info, by, submit, identity, prepare=None):
+        # Стабільна позначка в назві Meta відрізняє спробу від однойменних оголошень.
+        group, cid = info["adset_id"], row["id"]
+        raw = json.dumps([cid, group, identity], sort_keys=True, ensure_ascii=False)
+        key = hashlib.sha256(raw.encode()).hexdigest()[:20]
+        field = "ad_attempts." + key
+        if any(item.get("attempt") == key for item in row["meta"].get("ads") or []):
+            return
+        name = (row.get("ad_attempts") or {}).get(key)
+        if name:
+            # Навіть після перезапуску не дублюємо POST із невідомим результатом.
+            args = {"fields": "id,name,adset_id", "limit": 100}
+            seen = set()
+            while True:
+                page = await self.call(cid, by, "GET", group + "/ads", args)
+                matches = [item["id"] for item in page.get("data") or []
+                           if item.get("id") and item.get("name") == name and item.get("adset_id", group) == group]
+                if len(matches) == 1:
+                    aid = matches[0]
+                    break
+                paging = page.get("paging") or {}
+                after = (paging.get("cursors") or {}).get("after")
+                if matches or not paging.get("next") or not after or after in seen:
+                    raise AdsError("Результат додавання невідомий. Перевір оголошення в Ads Manager", 409)
+                seen.add(after)
+                args["after"] = after
+        else:
+            if prepare:
+                await prepare()
+            suffix = " · " + key
+            name = info["name"][:AD_NAME_LIMIT - len(suffix)] + suffix
+            await self.renew()
+            await self.rows.update_one({"id": cid}, {"$set": {field: name}})
+            try:
+                result = await submit(name)
+            except GraphRejected as exc:
+                if exc.http_status < 500 and not exc.transient:
+                    await self.rows.update_one({"id": cid}, {"$unset": {field: ""}})
+                raise
+            aid = result.get("id")
+            if not aid:
+                raise AdsError("Meta не підтвердила додавання оголошення", 502)
+        await self.rows.update_one({"id": cid, "meta.ad_ids": {"$ne": aid}}, {
+            "$push": {"meta.ad_ids": aid, "meta.ads": {**info, "id": aid, "attempt": key}},
+            "$unset": {field: ""}, "$inc": {"control_version": 1},
+        })
+
+    async def add_ad(self, row, group, creative, url, image, by, status, *, extra=False):
         data = creative_data(creative, url, image)
         story = {"page_id": self.graph.page, "instagram_user_id": self.graph.instagram, "link_data": data}
         name = ad_name(creative["headline"])
-        result = await self.call(row["id"], by, "POST", self.graph.account + "/ads",
-                                 {"name": name, "adset_id": group, "status": status,
-                                  "creative": {"object_story_spec": story}})
+        async def submit(label):
+            return await self.call(row["id"], by, "POST", self.graph.account + "/ads",
+                                   {"name": label, "adset_id": group, "status": status,
+                                    "creative": {"object_story_spec": story}})
+        if extra:
+            return await self.extra_ad(row, {"adset_id": group, "name": name}, by, submit, creative)
+        result = await submit(name)
         await self.rows.update_one({"id": row["id"]}, {"$push": {
             "meta.ad_ids": result["id"],
             "meta.ads": {"id": result["id"], "adset_id": group, "name": name},
@@ -1380,21 +1436,19 @@ class Executor:
         cid = row["id"]
         async def call(method, path, args):
             return await self.call(cid, by, method, path, args)
-        await self.prepare_reel_video(call, creative)
         name = reel_ad_name(viewer_hook(row["plan"].get("hook"), row["plan"].get("operator_note")) or title,
                             media["permalink"])
+        info = {"adset_id": group, "name": name, "media_id": media.get("media_id"), "permalink": media["permalink"]}
+        async def submit(label):
+            return await self.post_reel_ad(
+                call, {"name": label, "adset_id": group, "status": status}, creative, title)
         try:
-            result = await self.post_reel_ad(
-                call, {"name": name, "adset_id": group, "status": status}, creative, title)
+            await self.extra_ad(row, info, by, submit, media["permalink"],
+                                prepare=lambda: self.prepare_reel_video(call, creative))
         except GraphRejected as exc:
             if exc.is_access_or_temporary():
                 raise
             raise ReelsRejected(f"Meta відхилила публікацію. {exc.reason or str(exc)}", exc.status) from exc
-        await self.rows.update_one({"id": cid}, {"$push": {
-            "meta.ad_ids": result["id"],
-            "meta.ads": {"id": result["id"], "adset_id": group, "name": name,
-                         "media_id": media.get("media_id"), "permalink": media.get("permalink")},
-        }})
 
     async def backfill_ads(self, row):
         """Кампанії до AD-011 не знають, у якій групі стоїть оголошення.
@@ -1452,7 +1506,16 @@ class Executor:
             )
             return bool(result.modified_count)
 
-    async def operate(self, cid, operation, *, by="claude", trusted=False, approval_id=None):
+    @staticmethod
+    def check_review(row, version, operation):
+        if version is None:
+            return
+        day = str(operation.get("review_id") or "").split(":")[0]
+        if (row["status"] != "active" or row.get("control_version", 0) != version
+                or row.get("last_auto_review", "") > day):
+            raise AdsError("кампанію змінено після початку перевірки", 409)
+
+    async def operate(self, cid, operation, *, by="claude", trusted=False, approval_id=None, review_version=None):
         """Бот після перевірки ролі передає approval_id або trusted для керування кампанією."""
         async with self.writing():
             row = await self.get(cid)
@@ -1468,18 +1531,51 @@ class Executor:
                 operation = pending.get("operation")
                 if not isinstance(operation, dict):
                     raise AdsError("Недозволена операція")
+                if operation.get("review_id"):
+                    # У давніх погоджень немає доказу, що стан кампанії досі той самий.
+                    self.check_review(row, pending.get("review_version", -1), operation)
             op = operation.get("op")
             try:
-                result = await self.change(row, operation, by, trusted)
+                result = await self.change(row, operation, by, trusted, review_version=review_version)
             except AdsError as exc:
                 await self.record(cid, by, str(op), operation, error=str(exc))
                 raise
             if approval_id:
                 await self.rows.update_one({"id": cid}, {"$pull": {"pending_ops": {"id": approval_id}}})
+                if operation.get("review_id"):
+                    # Погоджений крок огляду не закриває решту запитів того самого огляду.
+                    current = await self.get(cid)
+                    await self.rows.update_one(
+                        {"id": cid}, {"$set": {"pending_ops.$[same].review_version": current.get("control_version", 0)}},
+                        array_filters=[{"same.review_version": pending["review_version"],
+                                        "same.operation.review_id": {
+                                            "$regex": "^" + operation["review_id"].split(":")[0] + ":"}}])
             await self.record(cid, by, op, operation, result)
             return result
 
-    async def change(self, row, operation, by, trusted):
+    async def set_status(self, call, target, status):
+        try:
+            result = await call("POST", target, {"status": status})
+        except GraphRejected:
+            raise
+        except AdsError as exc:
+            if exc.status != 502:
+                raise
+        else:
+            if result.get("success") is True:
+                return
+        current = await call("GET", target, {"fields": "status"})
+        if current.get("status") != status:
+            raise AdsError("Meta не підтвердила зміну статусу", 502)
+
+    async def check_launch_plan(self, row):
+        if not row.get("activated_at") and not await self.db.task_runs.find_one(
+            {"id": row.get("run_id"), "event_id": row["event_id"], "status": "draft"}, {"_id": 1}
+        ):
+            raise AdsError("план уже закрито або замінено", 409)
+
+    async def change(self, row, operation, by, trusted, *, review_version=None):
+        self.check_review(row, review_version, operation)
         op, cid, meta = operation.get("op"), row["id"], row["meta"]
         allowed = {"pause_ad", "pause_adset", "set_daily_budget", "extend", "new_ad", "stop_campaign", "nothing"}
         if trusted:
@@ -1488,7 +1584,12 @@ class Executor:
             raise AdsError("Недозволена операція")
         if row["status"] not in ("active", "paused"):
             raise AdsError("Кампанія недоступна для змін", 409)
-        event = await self.event(row["event_id"])
+        stopping = op in ("pause_campaign", "stop_campaign")
+        event = None if stopping and trusted else await self.event(row["event_id"])
+        if op == "activate" and event.get("cancelled"):
+            raise AdsError("подію скасовано", 409)
+        if op == "activate":
+            await self.check_launch_plan(row)
         if op == "nothing":
             return {"status": row["status"]}
         if row.get("budget_pending") is not None:
@@ -1531,8 +1632,10 @@ class Executor:
                 operation = {**operation, "creative_media": media}
             else:
                 creative_data(operation.get("creative"), url, meta["image_hash"])
-        state = self.fill_state(event)
-        safe_stop = state["fill_percent"] >= 80 or state["days_left"] == 1
+        safe_stop = False
+        if op == "stop_campaign" and not trusted:
+            state = self.fill_state(event)
+            safe_stop = state["fill_percent"] >= 80 or state["days_left"] == 1
         if not trusted and (increasing or op in ("extend", "new_ad") or (op == "stop_campaign" and not safe_stop)):
             if row["status"] != "active":
                 raise AdsError("Погодження можна запитати лише для активної кампанії", 409)
@@ -1540,12 +1643,16 @@ class Executor:
                 operation = {**operation, "ends_at": ends_at}
             # op пройшов перевірку на початку change, зберігаємо його явно.
             pending = {"id": uuid.uuid4().hex, "operation": {**operation, "op": op}}
+            if review_version is not None:
+                pending["review_version"] = review_version
             await self.rows.update_one({"id": cid}, {"$push": {"pending_ops": pending}})
             result = {"status": "pending", "request_id": pending["id"]}
             if op == "extend":
                 return {**result, "ends_at": ends_at}
             title = html.escape(event.get("title") or event["id"])
             ask = APPROVAL_ASKS.get(op, "погодити правку реклами для «{title}»?").format(title=title)
+            if op == "set_daily_budget":
+                ask = f"підняти денний бюджет реклами «{title}» з {row['daily_budget']:g} до {daily:g} ₴?"
             why = html.escape(str(operation.get("why", "")))
             message = ask + ("\n" + why if why else "")
             if not self.graph.dry:
@@ -1554,55 +1661,83 @@ class Executor:
             return result
         async def call(method, path, args):
             return await self.call(cid, by, method, path, args)
+        # Ручна зміна скасовує весь огляд. Автоматична скасовує лише старші огляди,
+        # щоб усі кроки одного дня могли завершитися під тим самим погодженням.
+        revision = {"$inc": {"control_version": 1}} if review_version is None else {}
+        auto_day = ({"last_auto_review": operation["review_id"].split(":")[0]}
+                    if review_version is not None else {})
         status = row["status"]
         if op == "activate":
-            if status != "active" or row.get("activation_pending"):
-                await self.limits(row, event, row["daily_budget"], by)
-                if not row.get("activated_at"):
-                    for target in meta["adset_ids"] + meta["ad_ids"]:
-                        if target not in row.get("paused_targets", []):
-                            await call("POST", target, {"status": "ACTIVE"})
-                # Резервуємо до останнього запиту: його відповідь може загубитися.
-                await self.renew()
+            retry = row.get("activation_pending")
+            if status != "active" or retry:
+                current = "PAUSED"
+                if retry:
+                    current = (await call("GET", meta["campaign_id"], {"fields": "status"})).get("status")
+                    if current not in ("ACTIVE", "PAUSED"):
+                        raise AdsError("Meta не підтвердила стан кампанії. Запуск не повторюю", 502)
+                watch = row.get("delivery_watch") or {}
                 activation = {"status": "active", "activation_pending": True}
-                if status == "paused":
+                if not retry:
                     activation["pending_ops"] = []
-                await self.rows.update_one({"id": cid}, {"$set": activation})
-                await call("POST", meta["campaign_id"], {"status": "ACTIVE"})
-                stamp = self.clock().isoformat()
-                activated = {"activated_at": stamp, "activation_pending": False}
-                watch = row.get("delivery_watch")
-                # Після паузи до перших показів 12 годин рахуємо заново.
-                if not row.get("activated_at") or watch and not watch.get("done"):
-                    activated["delivery_watch"] = {"since": stamp, "rejected": (watch or {}).get("rejected", [])}
-                await self.rows.update_one({"id": cid}, {"$set": activated})
+                if not watch or (not retry and not watch.get("done")):
+                    activation["delivery_watch"] = {"since": self.clock().isoformat(),
+                                                    "rejected": watch.get("rejected", [])}
+                if current == "PAUSED":
+                    await self.limits(row, event, row["daily_budget"], by)
+                    if not retry and not row.get("activated_at"):
+                        for target in meta["adset_ids"] + meta["ad_ids"]:
+                            if target not in row.get("paused_targets", []):
+                                await self.set_status(call, target, "ACTIVE")
+                    await self.renew()
+                    if (await self.event(row["event_id"])).get("cancelled"):
+                        raise AdsError("подію скасовано", 409)
+                    await self.check_launch_plan(row)
+                    # До останнього запиту зберігаємо і резерв, і нагляд на випадок обриву.
+                    await self.rows.update_one({"id": cid}, {"$set": activation, **revision})
+                    await self.set_status(call, meta["campaign_id"], "ACTIVE")
+                else:
+                    # Відновлюємо нагляд і для незавершених запусків зі старої версії.
+                    if not watch:
+                        await self.rows.update_one({"id": cid}, {"$set": activation})
+                await self.rows.update_one({"id": cid}, {"$set": {
+                    "activated_at": self.clock().isoformat(), "activation_pending": False}})
                 status = "active"
         elif op in ("stop_campaign", "pause_campaign"):
             status = "stopped" if op == "stop_campaign" else "paused"
             try:
-                await call("POST", meta["campaign_id"], {"status": "PAUSED"})
+                await self.set_status(call, meta["campaign_id"], "PAUSED")
             except GraphRejected as exc:
                 if exc.subcode != META_ARCHIVED_SUBCODE:
                     raise
                 status = "stopped"
-            await self.rows.update_one({"id": cid}, {
-                "$set": {"status": status, "activation_pending": False, "pending_ops": []},
-            })
+            fields = {"status": status, "activation_pending": False, "pending_ops": [], **auto_day}
+            if status == "stopped" and (by == "auto" or (row.get("auto_stop") or {}).get("warned")):
+                fields["auto_stop.confirmed"] = True
+            await self.rows.update_one({"id": cid}, {"$set": fields, **revision})
         elif op in ("pause_ad", "pause_adset"):
             key = "ad_id" if op == "pause_ad" else "adset_id"
             target = operation.get(key)
             if target not in meta[key + "s"]:
                 raise AdsError("Оголошення або група не належить кампанії")
-            await call("POST", target, {"status": "PAUSED"})
-            await self.rows.update_one({"id": cid}, {"$addToSet": {"paused_targets": target}})
+            await self.set_status(call, target, "PAUSED")
+            await self.rows.update_one({"id": cid}, {
+                "$addToSet": {"paused_targets": target}, **({"$set": auto_day} if auto_day else revision),
+            })
         elif op == "set_daily_budget":
             amounts = split_budget(daily, len(meta["adset_ids"]))
-            update = {"daily_budget": float(daily)}
+            update = {"daily_budget": float(daily), **auto_day}
             await self.renew()
             await self.rows.update_one({"id": cid}, {"$set": {"budget_pending": float(daily)}})
             for target, amount in zip(meta["adset_ids"], amounts):
-                await call("POST", target, {"daily_budget": amount})
-            await self.rows.update_one({"id": cid}, {"$set": update, "$unset": {"budget_pending": ""}})
+                result = await call("POST", target, {"daily_budget": amount})
+                if result.get("success") is not True:
+                    actual = await call("GET", target, {"fields": "daily_budget"})
+                    if str(actual.get("daily_budget")) != str(amount):
+                        raise AdsError("Meta не підтвердила бюджет групи", 502)
+            await self.rows.update_one({"id": cid}, {
+                "$set": update, "$unset": {"budget_pending": ""}, **revision,
+                "$pull": {"pending_ops": {"operation.op": "set_daily_budget"}},
+            })
         elif op == "extend":
             # До підтвердження всіх груп зберігаємо найдальшу дату, яку Meta могла прийняти.
             reserved_end = max(end, datetime.fromisoformat(row.get("ends_at_pending") or row["ends_at"]))
@@ -1614,7 +1749,7 @@ class Executor:
                     raise AdsError("Meta не підтвердила зміну дати завершення", 502)
             await self.rows.update_one({"id": cid}, {
                 "$set": {"ends_at": ends_at},
-                "$unset": {"ends_at_pending": ""},
+                "$unset": {"ends_at_pending": ""}, **revision,
                 "$pull": {"pending_ops": {"operation.op": "extend", "operation.ends_at": ends_at}},
             })
             return {"status": status, "op": op, "ends_at": ends_at}
@@ -1627,7 +1762,7 @@ class Executor:
                                        by, ad_status, event.get("title") or event["id"])
             else:
                 await self.add_ad(row, operation["adset_id"], operation["creative"], url,
-                                  meta["image_hash"], by, ad_status)
+                                  meta["image_hash"], by, ad_status, extra=True)
         if op in ("pause_ad", "pause_adset") and not trusted:
             message = f"реклама для «{html.escape(event.get('title') or event['id'])}»: {op}. " + html.escape(str(operation.get("why", "")))
             delivered = False if self.graph.dry else await self.notify("marketer", message)
