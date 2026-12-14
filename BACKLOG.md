@@ -814,10 +814,22 @@ Meta для однієї групи. Перевірка лімітів бюдж�
 
 ## OPS-003 · порядок у Railway · [CODEX]
 
-**Status:** 🟡 in-progress · чат: OPS-003 · порядок у Railway
+**Status:** 🔵 in-review · `9290f0a` · чат: OPS-003 · порядок у Railway
 
-За дорученням Володимира від 14.12 перевірити залежності назв і стан обох адрес. Лише за відсутності залежностей перейменувати проєкт і сервіси з перевіркою після кожного кроку. Зʼясувати походження й використання poriadok-dot-qa-dec11. Не видаляти.
-Початкові назви для повернення за даними Володимира—triumphant-charm (production), daring-smile (app.sensa.events), sensa-management-tool (sensa-management-tool-production.up.railway.app).
+14.12 за дорученням Володимира. Зупинено на перевірці залежностей. У Railway нічого не змінено й не видалено.
+
+**Було → стало** (production, без змін)
+- triumphant-charm → triumphant-charm (заплановано poriadok)
+- daring-smile → daring-smile (заплановано poriadok-app)
+- sensa-management-tool → sensa-management-tool (заплановано poriadok-api)
+
+**Перевірив:** у Chrome в Railway обидва сервіси Online, пропозиції застосувати зміни не бачив. https://app.sensa.events відкрив екран «сьогодні», https://sensa-management-tool-production.up.railway.app відповів «Not Found» на кореневий запит ще до будь-яких змін.
+
+У коді dee7588 немає прямих звернень до RAILWAY_SERVICE_NAME, RAILWAY_PROJECT_NAME, *.railway.internal чи посилань на змінні за назвами цих сервісів. backend/server.py:7884 містить резервну публічну адресу. У Railway 0 спільних змінних. REACT_APP_BACKEND_URL та FRONTEND_URL використовуються в коді. Без розкриття значень виключити посилання між сервісами не вдалося. Значення не відкривав.
+
+У налаштуваннях підтверджено daring-smile.railway.internal і sensa-management-tool.railway.internal. За [документацією Railway](https://docs.railway.com/networking/domains/working-with-domains) перейменування сервісу змінює внутрішню адресу. Це суперечить забороні змінювати адреси. За умовою зупинив усі три перейменування. Використання цих адрес застосунком не підтверджено.
+
+**Тестовий проєкт** poriadok-dot-qa-dec11 / qa / dot-read-api. Railway показує зміни від облікового запису artlvivua@gmail.com у просторі sensavo, окремо автора створення проєкту не підтверджено. Опис запуску «Isolated Dot QA synthetic snapshot» вказує на ізольовану перевірку Dot на штучних даних. Сервіс зупинився з помилкою три дні тому. За останній місяць видно 6 запитів, статистика неповна. Хто звертався й чи потрібна копія зараз, невідомо. Залишити до підтвердження Володимира.
 
 ---
 
