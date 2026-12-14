@@ -1536,7 +1536,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
 
     async def test_rejected_reel_offers_other_videos_and_is_not_chosen_again(self):
         simulate = meta_ads.Graph.simulate
-        reason = "Дописи в Instagram, які містять подію, не можна використовувати для реклами."
+        reason = "Допис містить захищену музику."
 
         def reject_event_reel(graph, method, path, args):
             if path.endswith("/ads") and args["creative"].get("source_instagram_media_id") == "dry_reel_1":
@@ -1549,7 +1549,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         with patch.object(meta_ads.Graph, "simulate", reject_event_reel):
             await chat.click("запустити рекламу")
             _, text, markup = chat.sends[-1]
-            self.assertIn("містять подію", text)
+            self.assertIn("захищену музику", text)
             self.assertIn("https://www.instagram.com/reel/dry_run_2/", text)
             self.assertNotIn("dry_run_1", text)
             self.assertEqual(len(markup.inline_keyboard), 1)
@@ -1581,3 +1581,42 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         llm = await chat.say("https://www.instagram.com/reel/DQA_7-a/")
         llm.assert_not_awaited()
         self.assertIn("кампанія на паузі", chat.sends[-1][1])
+
+    async def test_reel_with_event_runs_as_separate_ad_with_the_same_video(self):
+        simulate = meta_ads.Graph.simulate
+        reason = "Дописи в Instagram, які містять подію, не можна використовувати для реклами. Виберіть інший допис."
+
+        def reject_event_reel(graph, method, path, args):
+            if path.endswith("/ads") and "source_instagram_media_id" in args["creative"]:
+                raise meta_ads.GraphRejected("Meta відхилила запит", 502, reason, code=100)
+            if args.get("fields") == "caption":
+                return {"caption": "текст допису"}
+            return simulate(graph, method, path, args)
+
+        self.plan["audiences"] = [dict(self.plan["audiences"][0], name=name) for name in ("Перша", "Друга")]
+        chat = self.reels_chat()
+        run = await self.reels_draft()
+        await self.notify_reels_draft(run, chat)
+        with patch.object(meta_ads.Graph, "simulate", reject_event_reel):
+            await chat.click("запустити рекламу")
+        self.assertIn("кампанія на паузі", chat.sends[-1][1])
+        self.assertIn("dry_run_1", chat.sends[-1][1])
+        row = await self.db.ad_campaigns.find_one({"run_id": run["id"]})
+        self.assertEqual((row["status"], len(row["meta"]["ad_ids"])), ("paused", 2))
+        calls = [op for op in row["ops"] if op["op"] == "graph"]
+        video = next(op["result"]["id"] for op in calls if op["args"]["path"].endswith("/advideos"))
+        ads = [op["args"]["body"]["creative"] for op in calls if op["args"]["path"].endswith("/ads")]
+        # Перша спроба—сам допис, далі обидві групи беруть окреме оголошення.
+        self.assertIn("source_instagram_media_id", ads.pop(0))
+        self.assertEqual(len(ads), 2)
+        for creative in ads:
+            data = creative["object_story_spec"]["video_data"]
+            self.assertEqual((data["video_id"], data["message"]), (video, "текст допису"))
+            self.assertEqual(data["call_to_action"]["type"], "INSTAGRAM_MESSAGE")
+        self.assertFalse(any(op["args"]["method"] == "DELETE" for op in calls))
+
+        # Попередня відмова через подію не виключає відео з наступних планів.
+        await self.db.ad_campaigns.update_one({"id": row["id"]}, {
+            "$set": {"status": "failed", "meta.ad_ids": []},
+            "$push": {"ops": {"op": "create", "error": "Meta відхилила публікацію. " + reason}}})
+        self.assertEqual(await self.server._ads_rejected_reels(True), set())

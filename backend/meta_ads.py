@@ -22,6 +22,7 @@ from pymongo.errors import DuplicateKeyError
 KYIV = ZoneInfo("Europe/Kyiv")
 DAY = timedelta(days=1)
 MEDIA_FIELDS = "id,media_type,media_product_type,caption,permalink,timestamp,thumbnail_url"
+VIDEO_COVER_FIELDS = "picture,thumbnails{uri,is_preferred}"
 MEDIA_WINDOW = 90 * DAY
 MEDIA_LIMIT = 8
 CONVERSATION_STARTED = "onsite_conversion.messaging_conversation_started_7d"
@@ -60,6 +61,10 @@ class GraphRejected(AdsError):
 
 class ReelsRejected(AdsError):
     """Meta відхилила оголошення з публікації. Спробу безпечно завершено."""
+
+
+# Допис із прикріпленою подією Instagram Meta не просуває, але саме відео рекламувати можна.
+EVENT_REEL_REASON = re.compile(r"\bподі[яюїєй]|\bevents?\b", re.IGNORECASE)
 
 
 class BudgetExceeded(AdsError):
@@ -625,6 +630,8 @@ class Graph:
         key = "dry_" + hashlib.sha256(json.dumps([path, args], sort_keys=True).encode()).hexdigest()[:18]
         if path == "me/adaccounts":
             return {"data": [{"id": self.account or "dry_account", "name": "dry-run", "currency": "UAH"}]}
+        if method == "GET" and args.get("fields") == VIDEO_COVER_FIELDS:
+            return {"thumbnails": {"data": [{"uri": "https://example.com/cover.jpg", "is_preferred": True}]}}
         if method == "GET" and args.get("fields") == "status":
             return {"status": {"video_status": "ready"}}
         if args.get("fields") == "username":
@@ -1092,6 +1099,33 @@ class Executor:
             raise ReelsRejected("Meta не змогла обробити відео для реклами", 502)
         reel["video_id"] = video_id
 
+    async def post_reel_ad(self, call, args, reel, text):
+        """Оголошення з допису. Якщо заважає прикріплена подія—те саме відео окремим оголошенням."""
+        path = self.graph.account + "/ads"
+        try:
+            return await call("POST", path, {**args, "creative": reel})
+        except GraphRejected as exc:
+            if (exc.is_access_or_temporary() or not reel.get("video_id")
+                    or not EVENT_REEL_REASON.search(exc.reason or "")):
+                raise
+        caption = (await call("GET", reel["source_instagram_media_id"], {"fields": "caption"})).get("caption")
+        video = await call("GET", reel["video_id"], {"fields": VIDEO_COVER_FIELDS})
+        covers = (video.get("thumbnails") or {}).get("data") or []
+        cover = next((item for item in covers if item.get("is_preferred")), covers[0] if covers else {})
+        cover = cover.get("uri") or video.get("picture")
+        if not cover:
+            raise GraphRejected("Meta не віддала обкладинку відео", 502, "Meta не віддала обкладинку відео")
+        separate = {"object_story_spec": {
+            "page_id": reel["object_id"], "instagram_user_id": reel["instagram_user_id"],
+            "video_data": {"video_id": reel["video_id"], "image_url": cover, "message": (caption or text)[:2200],
+                           "call_to_action": reel["call_to_action"]},
+        }}
+        result = await call("POST", path, {**args, "creative": separate})
+        # Решта груп кампанії одразу беруть цей самий варіант.
+        reel.clear()
+        reel.update(separate)
+        return result
+
     async def build(self, row, event, image_bytes):
         cid, plan, graph = row["id"], row["plan"], self.graph
         async def call(method, path, args):
@@ -1238,10 +1272,9 @@ class Executor:
             if uses_reels:
                 ad_title = ad_name(viewer_hook(plan.get("hook"), plan.get("operator_note")) or title)
                 try:
-                    result = await call("POST", graph.account + "/ads", {
+                    result = await self.post_reel_ad(call, {
                         "name": ad_title, "adset_id": adset, "status": "PAUSED",
-                        "creative": reel,
-                    })
+                    }, reel, plan.get("hook") or title)
                 except GraphRejected as exc:
                     if exc.is_access_or_temporary():
                         raise
@@ -1287,8 +1320,8 @@ class Executor:
         name = reel_ad_name(viewer_hook(row["plan"].get("hook"), row["plan"].get("operator_note")) or title,
                             media["permalink"])
         try:
-            result = await call("POST", self.graph.account + "/ads",
-                                {"name": name, "adset_id": group, "status": status, "creative": creative})
+            result = await self.post_reel_ad(
+                call, {"name": name, "adset_id": group, "status": status}, creative, title)
         except GraphRejected as exc:
             if exc.is_access_or_temporary():
                 raise

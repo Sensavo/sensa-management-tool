@@ -4431,15 +4431,20 @@ async def _notify_task_run(run: dict, event: dict, task_def: dict) -> None:
 
 
 async def _ads_rejected_reels(dry: bool) -> set:
-    """Відео, які Meta вже не взяла в рекламу, наприклад через прикріплену подію Instagram."""
+    """Відео, які Meta вже не взяла в рекламу, наприклад через музику. Прикріплена подія
+    не рахується: таке відео йде окремим оголошенням."""
     since = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
-    field = "plan.creative_media.permalink"
-    rejected = await db.ad_campaigns.distinct(field, {
-        "dry_run": dry, "status": "failed", "created_at": {"$gte": since},
-        "ops.error": {"$regex": "^Meta (відхилила (публікацію|імпорт публікації)|не змогла обробити відео)"},
-    })
-    accepted = await db.ad_campaigns.distinct(field, {"dry_run": dry, "meta.ad_ids.0": {"$exists": True}})
-    return {meta_ads.reel_shortcode(link) for link in rejected} - {meta_ads.reel_shortcode(link) for link in accepted}
+    refusal = re.compile(r"Meta (?:відхилила (?:публікацію|імпорт публікації)|не змогла обробити відео)")
+    rejected = set()
+    async for row in db.ad_campaigns.find({
+        "dry_run": dry, "status": "failed", "created_at": {"$gte": since}, "plan.creative_media": {"$exists": True},
+    }, {"ops.error": 1, "plan.creative_media.permalink": 1}):
+        errors = [op.get("error") or "" for op in row.get("ops") or []]
+        if any(refusal.match(error) and not meta_ads.EVENT_REEL_REASON.search(error) for error in errors):
+            rejected.add(meta_ads.reel_shortcode(row["plan"]["creative_media"].get("permalink")))
+    accepted = await db.ad_campaigns.distinct(
+        "plan.creative_media.permalink", {"dry_run": dry, "meta.ad_ids.0": {"$exists": True}})
+    return rejected - {meta_ads.reel_shortcode(link) for link in accepted}
 
 
 async def _create_task_run(event: dict, column: str, task_id: str, task_def: dict, feedback: str = "") -> Optional[dict]:
