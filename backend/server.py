@@ -4734,28 +4734,18 @@ async def _generate_campaign_plan(
           "без markdown, без пояснень до або після. Голос sensa стосується "
           "лише текстів усередині полів hook, primary_text і headline."
     )
-    raw = await _llm_text(plan_system, "\n".join(parts), max_tokens=6000, claude_only=videos is not None)
-    if not raw:
-        return None
-
-    text = raw.strip()
-    if text.startswith("```"):
-        lines = text.split("\n")
-        text = "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:])
-    try:
-        plan = json.loads(text)
-    except json.JSONDecodeError:
-        start, end = text.find("{"), text.rfind("}")
-        if start < 0 or end <= start:
-            _LAST_LLM_PROVIDER["error"] = f"у відповіді немає JSON: {text[:300]}"
-            logging.error(f"Campaign plan is not JSON: {text[:200]}")
+    # Думання моделі йде з того самого бюджету токенів, тому лишаємо запас.
+    # Зіпсований чи обірваний JSON трапляється зрідка: другої спроби досить.
+    plan = None
+    for attempt in range(2):
+        raw = await _llm_text(plan_system, "\n".join(parts), max_tokens=10000, claude_only=videos is not None)
+        if not raw:
             return None
-        try:
-            plan = json.loads(text[start:end + 1])
-        except json.JSONDecodeError:
-            _LAST_LLM_PROVIDER["error"] = f"план не JSON: {text[:300]}"
-            logging.error(f"Campaign plan is not JSON: {text[:200]}")
-            return None
+        plan = _ads_llm_json(raw)
+        if isinstance(plan, dict):
+            break
+        _LAST_LLM_PROVIDER["error"] = f"план не JSON: {raw[:300]}"
+        logging.error("Campaign plan is not JSON, attempt %s, length %s: …%s", attempt + 1, len(raw), raw[-200:])
 
     if not isinstance(plan, dict):
         return None

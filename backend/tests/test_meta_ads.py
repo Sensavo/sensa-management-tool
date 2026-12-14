@@ -1522,3 +1522,14 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pick(drafts, "для кадлу вік 25–35")[0]["event_title"], "КАДЛ")
         drafts[0]["ads_prompt"] = {"message_id": 12}
         self.assertEqual(pick(drafts, "вік 19–37")[0]["event_title"], "КАДЛ")
+
+    async def test_broken_plan_json_is_requested_once_more(self):
+        good = json.dumps(self.plan, ensure_ascii=False)
+        for replies, calls in (([good[:200], good], 2), ([good[:200], "немає"], 2), ([good], 1)):
+            llm = AsyncMock(side_effect=replies)
+            with patch.object(self.server, "_llm_text", llm), patch.object(
+                self.server, "_event_brief", AsyncMock(return_value="Подія"),
+            ):
+                plan = await self.server._generate_campaign_plan(self.event, "start")
+            self.assertEqual(llm.await_count, calls)
+            self.assertEqual(bool(plan), replies[-1] == good)
