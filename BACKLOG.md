@@ -812,6 +812,15 @@ Meta для однієї групи. Перевірка лімітів бюдж�
 
 ---
 
+## OPS-003 · порядок у Railway · [CODEX]
+
+**Status:** 🟡 in-progress · чат: OPS-003 · порядок у Railway
+
+За дорученням Володимира від 14.12 перевірити залежності назв і стан обох адрес. Лише за відсутності залежностей перейменувати проєкт і сервіси з перевіркою після кожного кроку. Зʼясувати походження й використання poriadok-dot-qa-dec11. Не видаляти.
+Початкові назви для повернення за даними Володимира—triumphant-charm (production), daring-smile (app.sensa.events), sensa-management-tool (sensa-management-tool-production.up.railway.app).
+
+---
+
 ## OPS-002 · куди писати, коли помер сам телеграм-бот · [CODEX]
 
 **Status:** 🔵 in-review · `dbf8fe6` · чат: OPS-002
