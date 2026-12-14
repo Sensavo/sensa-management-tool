@@ -2076,6 +2076,26 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             await self.executor.operate(cid, {}, trusted=True, approval_id=first["approvals"][0]["id"])
         self.assertEqual((await self.executor.get(cid))["daily_budget"], 500)
 
+    async def test_ad017_sync_two_approvals_of_one_review(self):
+        for first, second in ((0, 1), (1, 0)):
+            row = await self.ad017_campaign()
+            cid = row["id"]
+            proposal = [
+                {"op": "set_daily_budget", "daily_budget": 550, "why": "тест"},
+                {"op": "new_ad", "adset_id": row["meta"]["adset_ids"][0], "creative": self.plan["creatives"][0],
+                 "why": "тест"},
+            ]
+            with patch.object(self.server, "_ads_review_proposal", AsyncMock(return_value=(proposal, []))):
+                review = await self.server._ads_review_campaign(self.executor, cid, self.fixed.date(), send_report=False)
+            ids = [approval["id"] for approval in review["approvals"]]
+            self.assertEqual(len(ids), 2)
+            for index in (first, second):
+                await self.executor.operate(cid, {}, by="vo", trusted=True, approval_id=ids[index])
+            current = await self.executor.get(cid)
+            self.assertEqual(current["daily_budget"], 550)
+            self.assertEqual(len(current["meta"]["ad_ids"]), len(row["meta"]["ad_ids"]) + 1)
+            await self.executor.operate(cid, {"op": "stop_campaign"}, by="vo", trusted=True)
+
     async def test_ad017_sync_legacy_review_approval(self):
         row = await self.ad017_campaign()
         old = {"id": "old", "operation": {"op": "set_daily_budget", "daily_budget": 550,

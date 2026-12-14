@@ -1542,6 +1542,14 @@ class Executor:
                 raise
             if approval_id:
                 await self.rows.update_one({"id": cid}, {"$pull": {"pending_ops": {"id": approval_id}}})
+                if operation.get("review_id"):
+                    # Погоджений крок огляду не закриває решту запитів того самого огляду.
+                    current = await self.get(cid)
+                    await self.rows.update_one(
+                        {"id": cid}, {"$set": {"pending_ops.$[same].review_version": current.get("control_version", 0)}},
+                        array_filters=[{"same.review_version": pending["review_version"],
+                                        "same.operation.review_id": {
+                                            "$regex": "^" + operation["review_id"].split(":")[0] + ":"}}])
             await self.record(cid, by, op, operation, result)
             return result
 
