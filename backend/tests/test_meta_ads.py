@@ -1301,3 +1301,149 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(expected, saved["message"])
                 self.assertIn("додалося броней 2", saved["message"])
 
+    async def launch_setup(self):
+        """КАДЛ поруч із тестовою подією; сьогодні 07.12 і для Meta, і для списку подій."""
+        today = patch.object(self.server, "_today_kyiv", return_value="2026-12-07")
+        today.start()
+        self.addCleanup(today.stop)
+        kadl = {"id": self.eid + "-other", "date": "2026-12-19", "price": 1500, "spots": 16, "title": "КАДЛ",
+                "altegio_booked_count": 6}
+        await self.db.events.insert_one(dict(kadl))
+        self.addAsyncCleanup(self.db.events.delete_many, {"id": kadl["id"]})
+        await self.db.ad_campaigns.delete_many({"event_id": kadl["id"]})
+        await self.db.events.update_one({"id": self.eid}, {"$set": {"title": "ЧАЮВАННЯ + НІДРА"}})
+        return kadl, self.reels_chat()
+
+    def launch_llm(self, **overrides):
+        plan = {**self.plan, "destination": "direct", "hook": "Обійми без поспіху", "daily_budget": 300,
+                "creative_media": {"media_id": "dry_reel_1", "permalink": "x", "why": "Про цю практику."},
+                "photo_creatives": self.plan["creatives"], **overrides}
+        plan.pop("creatives")
+        return AsyncMock(return_value="```json\n" + json.dumps(plan, ensure_ascii=False) + "\n```")
+
+    async def say(self, chat, text, llm, reply=None):
+        message = SimpleNamespace(chat_id=42, text=text, photo=None, reply_to_message=reply, reply_text=chat.send)
+        user = SimpleNamespace(id=42)
+        with patch.object(self.server, "_llm_text", llm), patch.object(
+            self.server, "_event_brief", AsyncMock(return_value="Подія"),
+        ):
+            await self.server.telegram_text_command(SimpleNamespace(
+                message=message, effective_user=user, effective_chat=SimpleNamespace(id=42, type="private"),
+            ), None)
+
+    async def press(self, chat, button, llm=None):
+        query = SimpleNamespace(data=button.callback_data, answer=AsyncMock(), edit_message_reply_markup=AsyncMock(),
+                                message=SimpleNamespace(chat_id=42, message_id=1, reply_text=chat.send, reply_markup=None))
+        update = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=42),
+                                 effective_chat=SimpleNamespace(id=42, type="private"))
+        handler = (self.server.telegram_ads_callback if button.callback_data.startswith("ad:")
+                   else self.server.telegram_task_run_callback)
+        with patch.object(self.server, "_llm_text", llm or AsyncMock(side_effect=AssertionError("зайвий виклик"))), \
+             patch.object(self.server, "_event_brief", AsyncMock(return_value="Подія")):
+            await handler(update, None)
+
+    async def test_launch_text_builds_a_plan_for_the_named_event_and_reaches_meta(self):
+        kadl, chat = await self.launch_setup()
+        # Два старі плани іншої події раніше перехоплювали це прохання як правку.
+        for number in (1, 2):
+            run = await self.draft({**self.plan, "destination": "direct"})
+            await self.db.task_runs.update_one({"id": run["id"]}, {"$set": {
+                "ads_revision": 0, "ads_plan_message": {"chat_id": 42, "message_id": 900 + number}}})
+        stale = await self.draft({**self.plan, "destination": "direct", "days": 30})
+        await self.db.task_runs.update_one({"id": stale["id"]}, {"$set": {
+            "ads_revision": 0, "event_id": kadl["id"], "created_at": self.fixed.isoformat()}})
+
+        llm = self.launch_llm()
+        await self.say(chat, "запусти рекламу на кадл", llm)
+        llm.assert_awaited_once()
+        self.assertIn("складаю план", chat.sends[0][1])
+        _, text, markup = chat.sends[-1]
+        self.assertIn("«КАДЛ»", text)
+        self.assertEqual((await self.db.task_runs.find_one({"id": stale["id"]}))["status"], "superseded")
+        fresh = await self.db.task_runs.find_one({"event_id": kadl["id"], "status": "draft"})
+        await self.db.task_runs.update_one({"id": fresh["id"]}, {"$set": {"created_at": self.fixed.isoformat()}})
+
+        # Повторне прохання показує той самий план і не витрачає ще один виклик моделі.
+        await self.say(chat, "запусти рекламу на кадл", llm)
+        llm.assert_awaited_once()
+
+        await self.press(chat, chat.sends[-1][2].inline_keyboard[0][0])
+        self.assertIn("збираю кампанію", chat.sends[-2][1])
+        row = await self.db.ad_campaigns.find_one({"run_id": fresh["id"]})
+        self.assertEqual(row["status"], "paused")
+        start = chat.sends[-1][2].inline_keyboard[0][0]
+        self.assertEqual(start.text, "запустити")
+        await self.press(chat, start)
+        self.assertEqual(chat.sends[-1][1], "рекламу запущено")
+        self.assertEqual((await self.db.ad_campaigns.find_one({"id": row["id"]}))["status"], "active")
+
+        await self.say(chat, "запусти рекламу на кадл", llm)
+        self.assertIn("вже крутиться", chat.sends[-1][1])
+        llm.assert_awaited_once()
+
+    async def test_launch_passes_requested_budget_and_asks_when_event_is_unclear(self):
+        _, chat = await self.launch_setup()
+        llm = self.launch_llm()
+        await self.say(chat, "запусти рекламу", llm)
+        llm.assert_not_awaited()
+        labels = [row[0].text for row in chat.sends[-1][2].inline_keyboard]
+        self.assertEqual(labels, ["КАДЛ · 19.12 · вільно 10", "ЧАЮВАННЯ + НІДРА · 23.12 · вільно 20"])
+        self.assertTrue(all(len(row[0].callback_data.encode()) <= 64 for row in chat.sends[-1][2].inline_keyboard))
+        await self.press(chat, chat.sends[-1][2].inline_keyboard[0][0], llm)
+        self.assertIn("«КАДЛ»", chat.sends[-1][1])
+        await self.say(chat, "запусти рекламу на нідру, 300 грн на день", llm)
+        self.assertIn("300 грн на день", llm.await_args.args[1])
+        self.assertIn("«ЧАЮВАННЯ + НІДРА»", chat.sends[-1][1])
+
+    async def test_launch_text_is_not_confused_with_expenses_or_refusals(self):
+        launch = self.server._is_ads_launch_text
+        for text in ("запусти рекламу на кадл", "Запускай таргет на нідру", "зроби рекламу для кадлу", "рекламуй кадл"):
+            self.assertTrue(launch(text), text)
+        for text in ("заплатив за рекламу 500", "реклама 1200", "не запускай рекламу", "реклама",
+                     "запуск реклами 500 грн", "постав 400 на день", "запустив рекламу за 300"):
+            self.assertFalse(launch(text), text)
+
+    async def test_ads_menu_drops_past_campaigns_and_offers_upcoming_events(self):
+        _, chat = await self.launch_setup()
+        response, row = await self.submit()
+        self.assertEqual(response.status_code, 200, response.text)
+        await self.db.ad_campaigns.update_one({"id": row["id"]}, {"$set": {
+            "ends_at": (self.fixed - timedelta(days=1)).isoformat()}})
+        update = SimpleNamespace(message=SimpleNamespace(reply_text=chat.send),
+                                 effective_user=SimpleNamespace(id=42), effective_chat=SimpleNamespace(id=42, type="private"))
+        await self.server.telegram_ads_command(update, None)
+        self.assertEqual(len(chat.sends), 1)
+        self.assertIn("зараз реклама не крутиться", chat.sends[0][1])
+        self.assertEqual(len(chat.sends[0][2].inline_keyboard), 2)
+        self.assertEqual((await self.executor.get(row["id"]))["status"], "stopped")
+        self.assertEqual((await self.db.task_runs.find_one({"id": row["run_id"]}))["status"], "superseded")
+
+    async def test_outdated_plan_button_builds_a_new_plan(self):
+        kadl, chat = await self.launch_setup()
+        run = await self.draft({**self.plan, "destination": "direct", "days": 30})
+        await self.db.task_runs.update_one({"id": run["id"]}, {"$set": {
+            "ads_revision": 0, "event_id": kadl["id"], "task_id": "mktg_start_targeting"}})
+        await self.press(chat, SimpleNamespace(callback_data=f"run:ok-0:{run['id']}"), self.launch_llm())
+        self.assertIn("уже не вміщається", chat.sends[0][1])
+        self.assertIn("«КАДЛ»", chat.sends[-1][1])
+        self.assertEqual((await self.db.task_runs.find_one({"id": run["id"]}))["status"], "superseded")
+
+    async def test_archived_campaign_can_be_cancelled_and_other_refusals_are_explained(self):
+        _, chat = await self.launch_setup()
+        for subcode, status, answer in ((meta_ads.META_ARCHIVED_SUBCODE, "stopped", "кампанію скасовано"),
+                                        (33, "paused", "пояснення Meta")):
+            with self.subTest(subcode=subcode):
+                _, row = await self.submit()
+                error = meta_ads.GraphRejected("Meta відхилила запит (HTTP 400, код 100)", 502, "пояснення Meta",
+                                               code=100, subcode=subcode)
+                with patch.object(meta_ads.Graph, "request", AsyncMock(side_effect=error)):
+                    await self.press(chat, SimpleNamespace(callback_data=f"ad:cancel:{row['id']}"))
+                self.assertIn(answer, chat.sends[-1][1])
+                self.assertEqual((await self.executor.get(row["id"]))["status"], status)
+
+    async def test_model_json_is_read_inside_markdown(self):
+        read = self.server._ads_llm_json
+        self.assertEqual(read('```json\n[{"op": "nothing"}]\n```'), [{"op": "nothing"}])
+        self.assertEqual(read('ось правка: {"kind": "days", "value": 5}.'), {"kind": "days", "value": 5})
+        for broken in (None, "", "немає", "{зламано"):
+            self.assertIsNone(read(broken))

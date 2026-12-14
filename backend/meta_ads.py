@@ -43,6 +43,10 @@ class AdsError(ValueError):
         self.status = status
 
 
+# Архівну кампанію Meta вже не крутить і не дає змінити навіть на паузу.
+META_ARCHIVED_SUBCODE = 3858863
+
+
 class GraphRejected(AdsError):
     def __init__(self, message, status, reason, *, code=None, subcode=None, http_status=400, transient=False):
         super().__init__(message, status)
@@ -1390,8 +1394,13 @@ class Executor:
                                                                   "activation_pending": False}})
                 status = "active"
         elif op in ("stop_campaign", "pause_campaign"):
-            await call("POST", meta["campaign_id"], {"status": "PAUSED"})
             status = "stopped" if op == "stop_campaign" else "paused"
+            try:
+                await call("POST", meta["campaign_id"], {"status": "PAUSED"})
+            except GraphRejected as exc:
+                if exc.subcode != META_ARCHIVED_SUBCODE:
+                    raise
+                status = "stopped"
             await self.rows.update_one({"id": cid}, {
                 "$set": {"status": status, "activation_pending": False, "pending_ops": []},
             })
