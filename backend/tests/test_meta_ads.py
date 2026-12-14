@@ -1737,3 +1737,113 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             "Spas (personal care)"])
         self.assertEqual(missing, ["вигадка"])
         self.assertIn("усвідомленість → Meditations (philosophy)", report)
+
+    async def ad017_campaign(self, active=True, **options):
+        response, row = await self.submit(**options)
+        self.assertEqual(response.status_code, 200)
+        if active:
+            await self.executor.operate(row["id"], {"op": "activate"}, by="vo", trusted=True)
+        return await self.executor.get(row["id"])
+
+    async def test_ad017_stop_deleted_manual(self):
+        row = await self.ad017_campaign()
+        await self.db.events.delete_one({"id": self.eid})
+        for op, status in [("pause_campaign", "paused"), ("stop_campaign", "stopped")]:
+            result = await self.executor.operate(row["id"], {"op": op}, by="vo", trusted=True)
+            self.assertEqual(result["status"], status)
+
+    async def test_ad017_stop_deleted_and_cancelled_reports(self):
+        for deleted in (False, True):
+            with self.subTest(deleted=deleted):
+                await self.db.events.update_one({"id": self.eid}, {"$set": {"cancelled": False}})
+                row = await self.ad017_campaign(days=1)
+                if deleted:
+                    await self.db.events.delete_one({"id": self.eid})
+                else:
+                    await self.db.events.update_one({"id": self.eid}, {"$set": {"cancelled": True}})
+                await self.server._ads_stop_eligible(self.executor)
+                self.assertEqual((await self.executor.get(row["id"]))["status"], "stopped")
+                with patch.object(self.server, "send_telegram", AsyncMock(return_value=True)) as send:
+                    await self.server._ads_deliver_stop_reports(self.executor, False)
+                    self.assertIn("видалено" if deleted else "скасовано", send.await_args.args[1])
+
+    async def test_ad017_stop_cancelled_no_launch_or_resume(self):
+        _, chat = await self.launch_setup()
+        for resume in (False, True):
+            await self.db.events.update_one({"id": self.eid}, {"$set": {"cancelled": False}})
+            row = await self.ad017_campaign(active=resume)
+            cid = row["id"]
+            if resume:
+                await self.executor.operate(cid, {"op": "pause_campaign"}, trusted=True)
+            await self.db.events.update_one({"id": self.eid}, {"$set": {"cancelled": True}})
+            with patch.object(self.server, "_decide_ad_task_run", AsyncMock(return_value={"ok": True})), \
+                    patch.object(meta_ads.Graph, "request", AsyncMock(return_value={"success": True})) as request:
+                with self.subTest(resume=resume, via="bot"):
+                    await self.press(chat, SimpleNamespace(callback_data=f"ad:{'resume' if resume else 'start'}:{cid}"))
+                    self.assertIn("скасовано", chat.sends[-1][1])
+                with self.subTest(resume=resume, via="api"):
+                    result = await self.api.post(f"/api/ads/{cid}/ops", json={"op": "activate", "approve": True})
+                    self.assertEqual(result.status_code, 409)
+                request.assert_not_awaited()
+
+    async def test_ad017_stop_needs_confirmation(self):
+        row = await self.ad017_campaign()
+        for op in ("pause_campaign", "stop_campaign"):
+            for reply in ({}, {"success": False}):
+                with self.subTest(op=op, reply=reply), patch.object(
+                    self.executor.graph, "request", AsyncMock(side_effect=[reply, {"status": "ACTIVE"}])
+                ) as graph:
+                    with self.assertRaises(meta_ads.AdsError):
+                        await self.executor.operate(row["id"], {"op": op}, trusted=True)
+                    self.assertEqual(graph.await_args.args[0], "GET")
+                    self.assertEqual((await self.executor.get(row["id"]))["status"], "active")
+        await self.db.events.update_one({"id": self.eid}, {"$set": {"altegio_booked_count": 16}})
+        with patch.object(self.executor.graph, "request", AsyncMock(side_effect=[{}, {"status": "PAUSED"}])) as graph:
+            await self.server._ads_stop_eligible(self.executor)
+            self.assertEqual(graph.await_count, 2)
+        self.assertEqual((await self.executor.get(row["id"]))["status"], "stopped")
+        with patch.object(self.server, "send_telegram", AsyncMock(return_value=True)) as send:
+            await self.server._ads_deliver_stop_reports(self.executor, False)
+            send.assert_awaited_once()
+
+    async def test_ad017_stop_alert_then_recovery(self):
+        row = await self.ad017_campaign()
+        await self.db.events.update_one({"id": self.eid}, {"$set": {"altegio_booked_count": 16}})
+        with patch.object(self.server, "send_telegram", AsyncMock(return_value=True)) as send:
+            with patch.object(meta_ads.Graph, "request", AsyncMock(side_effect=meta_ads.AdsError("timeout", 502))):
+                for minute in (0, 10, 11, 12):
+                    with patch.object(meta_ads, "now", return_value=self.fixed + timedelta(minutes=minute)):
+                        await self.server._ads_stop_eligible(await self.server._ads_executor())
+                        self.assertEqual(send.await_count, int(minute > 10))
+            self.assertIn("Ads Manager", send.await_args.args[1])
+            self.assertEqual((await self.executor.get(row["id"]))["status"], "active")
+            await self.server._ads_stop_eligible(self.executor)
+            for _ in range(2):
+                await self.server._ads_deliver_stop_reports(self.executor, False)
+            self.assertEqual(send.await_count, 2)
+            self.assertIn("зупинена", send.await_args.args[1])
+
+    async def test_ad017_stop_legacy_and_bad_neighbor(self):
+        bad = await self.ad017_campaign(days=1)
+        good = await self.ad017_campaign(days=1)
+        await self.db.ad_campaigns.update_one({"id": bad["id"]}, {"$unset": {"meta.campaign_id": ""}})
+        await self.db.ad_campaigns.update_one({"id": good["id"]}, {"$unset": {
+            "fill_at_start": "", "booked_at_start": "", "spent_total": ""}})
+        await self.db.events.update_one({"id": self.eid}, {"$set": {"altegio_booked_count": 16}})
+        await self.server._ads_stop_eligible(self.executor)
+        self.assertEqual((await self.executor.get(good["id"]))["status"], "stopped")
+        with patch.object(self.server, "send_telegram", AsyncMock(return_value=True)) as send:
+            await self.server._ads_deliver_stop_reports(self.executor, False)
+            send.assert_awaited_once()
+
+    async def test_ad017_stop_cancel_during_preparation(self):
+        row = await self.ad017_campaign(active=False)
+        async def cancel_during_setup(method, path, args):
+            if path == row["meta"]["ad_ids"][-1]:
+                await self.db.events.update_one({"id": self.eid}, {"$set": {"cancelled": True}})
+            return self.executor.graph.simulate(method, path, args)
+        with patch.object(self.executor.graph, "request", side_effect=cancel_during_setup) as graph:
+            with self.assertRaisesRegex(meta_ads.AdsError, "скасовано"):
+                await self.executor.operate(row["id"], {"op": "activate"}, trusted=True)
+            self.assertNotIn(row["meta"]["campaign_id"], [call.args[1] for call in graph.await_args_list])
+        self.assertEqual((await self.executor.get(row["id"]))["status"], "paused")

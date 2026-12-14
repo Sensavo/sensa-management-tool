@@ -1479,6 +1479,21 @@ class Executor:
             await self.record(cid, by, op, operation, result)
             return result
 
+    async def set_status(self, call, target, status):
+        try:
+            result = await call("POST", target, {"status": status})
+        except GraphRejected:
+            raise
+        except AdsError as exc:
+            if exc.status != 502:
+                raise
+        else:
+            if result.get("success") is True:
+                return
+        current = await call("GET", target, {"fields": "status"})
+        if current.get("status") != status:
+            raise AdsError("Meta не підтвердила зміну статусу", 502)
+
     async def change(self, row, operation, by, trusted):
         op, cid, meta = operation.get("op"), row["id"], row["meta"]
         allowed = {"pause_ad", "pause_adset", "set_daily_budget", "extend", "new_ad", "stop_campaign", "nothing"}
@@ -1488,7 +1503,10 @@ class Executor:
             raise AdsError("Недозволена операція")
         if row["status"] not in ("active", "paused"):
             raise AdsError("Кампанія недоступна для змін", 409)
-        event = await self.event(row["event_id"])
+        stopping = op in ("pause_campaign", "stop_campaign")
+        event = None if stopping and trusted else await self.event(row["event_id"])
+        if op == "activate" and event.get("cancelled"):
+            raise AdsError("подію скасовано", 409)
         if op == "nothing":
             return {"status": row["status"]}
         if row.get("budget_pending") is not None:
@@ -1531,8 +1549,10 @@ class Executor:
                 operation = {**operation, "creative_media": media}
             else:
                 creative_data(operation.get("creative"), url, meta["image_hash"])
-        state = self.fill_state(event)
-        safe_stop = state["fill_percent"] >= 80 or state["days_left"] == 1
+        safe_stop = False
+        if op == "stop_campaign" and not trusted:
+            state = self.fill_state(event)
+            safe_stop = state["fill_percent"] >= 80 or state["days_left"] == 1
         if not trusted and (increasing or op in ("extend", "new_ad") or (op == "stop_campaign" and not safe_stop)):
             if row["status"] != "active":
                 raise AdsError("Погодження можна запитати лише для активної кампанії", 409)
@@ -1564,6 +1584,9 @@ class Executor:
                             await call("POST", target, {"status": "ACTIVE"})
                 # Резервуємо до останнього запиту: його відповідь може загубитися.
                 await self.renew()
+                # Під час підготовки груп подію могли скасувати або видалити.
+                if (await self.event(row["event_id"])).get("cancelled"):
+                    raise AdsError("подію скасовано", 409)
                 activation = {"status": "active", "activation_pending": True}
                 if status == "paused":
                     activation["pending_ops"] = []
@@ -1580,20 +1603,21 @@ class Executor:
         elif op in ("stop_campaign", "pause_campaign"):
             status = "stopped" if op == "stop_campaign" else "paused"
             try:
-                await call("POST", meta["campaign_id"], {"status": "PAUSED"})
+                await self.set_status(call, meta["campaign_id"], "PAUSED")
             except GraphRejected as exc:
                 if exc.subcode != META_ARCHIVED_SUBCODE:
                     raise
                 status = "stopped"
-            await self.rows.update_one({"id": cid}, {
-                "$set": {"status": status, "activation_pending": False, "pending_ops": []},
-            })
+            fields = {"status": status, "activation_pending": False, "pending_ops": []}
+            if status == "stopped" and (by == "auto" or (row.get("auto_stop") or {}).get("warned")):
+                fields["auto_stop.confirmed"] = True
+            await self.rows.update_one({"id": cid}, {"$set": fields})
         elif op in ("pause_ad", "pause_adset"):
             key = "ad_id" if op == "pause_ad" else "adset_id"
             target = operation.get(key)
             if target not in meta[key + "s"]:
                 raise AdsError("Оголошення або група не належить кампанії")
-            await call("POST", target, {"status": "PAUSED"})
+            await self.set_status(call, target, "PAUSED")
             await self.rows.update_one({"id": cid}, {"$addToSet": {"paused_targets": target}})
         elif op == "set_daily_budget":
             amounts = split_budget(daily, len(meta["adset_ids"]))

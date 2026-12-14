@@ -12258,8 +12258,8 @@ async def _ads_stop_eligible(executor):
     async for row in db.ad_campaigns.find(running, {"ops": 0, "plan": 0}):
         try:
             await _ads_autostop_campaign(executor, row)
-        except (meta_ads.AdsError, PyMongoError):
-            logging.exception("Ads auto-stop failed for %s", row["id"])
+        except Exception:
+            logging.exception("Ads auto-stop failed for %s", row.get("id"))
 
 
 def _ads_stop_reason(state: dict) -> str:
@@ -12272,21 +12272,41 @@ def _ads_stop_reason(state: dict) -> str:
 
 
 async def _ads_autostop_campaign(executor, row: dict):
-    event = await executor.event(row["event_id"])
-    state = _event_fill_state(event)
-    reason = _ads_stop_reason(state)
-    if not reason:
+    event = await db.events.find_one({"id": row["event_id"]}, {"_id": 0})
+    report = dict(row.get("auto_stop") or {})
+    added = None
+    if not event:
+        reason = "подію видалено"
+    elif event.get("cancelled"):
+        reason = "подію скасовано"
+    else:
+        state = _event_fill_state(event)
+        reason = _ads_stop_reason(state) or report.get("reason")
+        if not reason:
+            return
+        start = row.get("booked_at_start")
+        if start is None and isinstance(row.get("fill_at_start"), (int, float)):
+            start = round(row["fill_at_start"] * state["spots"] / 100)
+        if isinstance(start, (int, float)):
+            added = max(0, state["booked"] - start)
+    title = (event or {}).get("title") or report.get("title") or row["event_id"]
+    report.update(title=title, reason=reason, added=added)
+    now = executor.clock()
+    report.setdefault("since", now.isoformat())
+    query = {"id": row["id"], "status": row["status"]}
+    if not (await db.ad_campaigns.update_one(query, {"$set": {"auto_stop": report}})).matched_count:
         return
-
-    booked_at_start = row.get("booked_at_start")
-    if booked_at_start is None:
-        booked_at_start = round(row["fill_at_start"] * state["spots"] / 100)
-    report = {
-        "title": event.get("title") or event["id"], "reason": reason,
-        "added": max(0, state["booked"] - booked_at_start),
-    }
-    await db.ad_campaigns.update_one({"id": row["id"], "status": row["status"]}, {"$set": {"auto_stop": report}})
-    await executor.operate(row["id"], {"op": "stop_campaign", "why": reason}, by="auto", trusted=True)
+    try:
+        await executor.operate(row["id"], {"op": "stop_campaign", "why": reason}, by="auto", trusted=True)
+    except Exception:
+        if (not report.get("warned") and now - datetime.fromisoformat(report["since"]) > timedelta(minutes=10)
+                and (not executor.graph.dry or not TELEGRAM_BOT_TOKEN)
+                and await db.ad_campaigns.find_one(query, {"_id": 1})):
+            message = (f"не вдалося зупинити рекламу «{_html_escape(str(title))}» понад 10 хвилин. "
+                       f"зупини її вручну в Ads Manager · кампанія {_html_escape(str(row.get('meta', {}).get('campaign_id') or row['id']))}")
+            if await send_telegram("marketer", message):
+                await db.ad_campaigns.update_one(query, {"$set": {"auto_stop.warned": True}})
+        raise
 
 
 async def _ads_deliver_stop_reports(executor, tokenless_dry_run: bool):
@@ -12296,42 +12316,43 @@ async def _ads_deliver_stop_reports(executor, tokenless_dry_run: bool):
     }
     async for row in db.ad_campaigns.find(pending, {"plan": 0}):
         try:
-            # Executor журналює успішний POST PAUSED до запису status: stopped.
-            # Якщо ручна зупинка випередила автоматичну, підсумок не надсилаємо.
-            confirmed = any(
-                op["by"] == "auto" and op["op"] == "graph" and op["error"] is None
+            # Нові зупинки фіксують підтвердження разом зі статусом. Для старих є журнал.
+            confirmed = row["auto_stop"].get("confirmed") or any(
+                op.get("by") == "auto" and op.get("op") == "graph" and not op.get("error")
+                and (op.get("result") or {}).get("success") is True
                 and op["args"]["method"] == "POST" and op["args"]["path"] == row["meta"]["campaign_id"]
                 and op["args"]["body"].get("status") == "PAUSED"
-                for op in row["ops"]
+                for op in row.get("ops", [])
             )
             if confirmed:
                 await _ads_deliver_stop_report(executor, row, tokenless_dry_run)
             else:
                 await db.ad_campaigns.update_one({"id": row["id"]}, {"$unset": {"auto_stop": ""}})
-        except (meta_ads.AdsError, PyMongoError):
-            logging.exception("Ads stop report failed for %s", row["id"])
+        except Exception:
+            logging.exception("Ads stop report failed for %s", row.get("id"))
 
 
 async def _ads_deliver_stop_report(executor, row: dict, tokenless_dry_run: bool):
     cid, report = row["id"], row["auto_stop"]
     message = report.get("message")
     if not message:
-        spent = row["spent_total"]
+        spent = row.get("spent_total") or 0
         spent_label = "витрачено"
         insights = {}
         try:
             stats = await executor.stats(row)
             insights = stats.get("maximum", {})
             spent = float(insights.get("spend", spent))
-        except meta_ads.AdsError:
+            route_metrics = _ads_route_metrics(meta_ads.campaign_destination(row), insights)
+        except (meta_ads.AdsError, KeyError, TypeError, ValueError, AttributeError):
+            route_metrics = ""
             spent_label = "за останніми даними витрачено"
             logging.exception("Ads final statistics unavailable for %s", cid)
         added = report["added"]
         cost = f"{spent / added:.2f} ₴" if added else "—"
-        route_metrics = _ads_route_metrics(meta_ads.campaign_destination(row), insights)
-        title = _html_escape(report["title"])
+        title = _html_escape(str(report["title"]))
         message = (f"реклама для «{title}» зупинена · {report['reason']}\n"
-                   f"{spent_label} {spent:g} ₴ · додалося броней {added} · ціна броні {cost}\n"
+                   f"{spent_label} {spent:g} ₴ · додалося броней {added if added is not None else '—'} · ціна броні {cost}\n"
                    f"{route_metrics}")
         await db.ad_campaigns.update_one({"id": cid}, {"$set": {"auto_stop.message": message}})
     delivered = await send_telegram("marketer", message)
