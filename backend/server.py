@@ -3023,38 +3023,53 @@ def _record_age_minutes(record: dict) -> Optional[int]:
     return max(0, int((datetime.now(timezone.utc) - created).total_seconds() // 60))
 
 
-async def _altegio_client_credit(date_from: str, date_to: str) -> dict:
+async def _altegio_client_credit(date_from: str, date_to: str) -> Optional[dict]:
     """{client_id: сума, яку клієнт вніс} за період.
 
     Онлайн-передоплата в Altegio часто падає не у візит, а на депозит
     клієнта (sold_item_type=deposit_topup). Запис при цьому лишається
     «неоплаченим», хоча гроші надійшли тієї ж хвилини.
+
+    None—список прочитано не повністю. Порожній словник означав би, що платежів
+    немає, і робот зняв би оплачені броні.
     """
     url = f"{altegio_client.base_url}/transactions/{altegio_client.company_id}"
-    params = {"start_date": date_from, "end_date": date_to, "count": 500}
+    page_size = 500
+    seen, credit = set(), {}
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get(url, headers=altegio_client.get_v2_headers(), params=params)
-        if response.status_code != 200:
-            logging.error(f"Altegio transactions error: {response.status_code} - {response.text[:200]}")
-            return {}
-        rows = response.json().get("data") or []
+            for page in range(1, 21):
+                response = await client.get(url, headers=altegio_client.get_v2_headers(), params={
+                    "start_date": date_from, "end_date": date_to, "count": page_size, "page": page,
+                })
+                if response.status_code != 200:
+                    logging.error(f"Altegio transactions error: {response.status_code} - {response.text[:200]}")
+                    return None
+                rows = response.json().get("data")
+                if not isinstance(rows, list):
+                    logging.error("Altegio transactions: no data list in the response")
+                    return None
+                fresh = [row for row in rows if row.get("id") not in seen]
+                for row in fresh:
+                    seen.add(row.get("id"))
+                    client_id = (row.get("client") or {}).get("id")
+                    if not client_id:
+                        continue
+                    try:
+                        amount = float(row.get("amount") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if amount > 0:
+                        credit[str(client_id)] = credit.get(str(client_id), 0.0) + amount
+                if len(rows) < page_size:
+                    return credit
+                if not fresh:
+                    break
     except Exception as e:
         logging.error(f"Altegio transactions failed: {e}")
-        return {}
-
-    credit: dict = {}
-    for row in rows:
-        client_id = (row.get("client") or {}).get("id")
-        if not client_id:
-            continue
-        try:
-            amount = float(row.get("amount") or 0)
-        except (TypeError, ValueError):
-            continue
-        if amount > 0:
-            credit[str(client_id)] = credit.get(str(client_id), 0.0) + amount
-    return credit
+        return None
+    logging.error("Altegio transactions: the list is longer than we can read")
+    return None
 
 
 async def _unpaid_online_records(days_forward: int = 120) -> Optional[list]:
@@ -3077,6 +3092,8 @@ async def _unpaid_online_records(days_forward: int = 120) -> Optional[list]:
         (today - timedelta(days=days_forward)).isoformat(),
         (today + timedelta(days=days_forward)).isoformat(),
     )
+    if credit is None:
+        return None
 
     unpaid = []
     for record in result.get("data", []):
