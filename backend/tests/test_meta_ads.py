@@ -1847,3 +1847,100 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
                 await self.executor.operate(row["id"], {"op": "activate"}, trusted=True)
             self.assertNotIn(row["meta"]["campaign_id"], [call.args[1] for call in graph.await_args_list])
         self.assertEqual((await self.executor.get(row["id"]))["status"], "paused")
+
+    async def test_ad017_money_preserve_spend(self):
+        row = await self.ad017_campaign()
+        await self.db.ad_campaigns.update_one({"id": row["id"]}, {"$set": {
+            "spent_total": 123, "spent_by_month": {"2026-12": 93, "2026-11": 30}}})
+        # Ізольований двійник, жодної можливості звернутися до Meta.
+        self.executor.graph = SimpleNamespace(dry=False, request=AsyncMock(side_effect=[
+            {"data": []}, {"data": [{}]}, {"data": [{"spend": "130"}]}, {"data": []}]))
+        for expected in (123, 130):
+            with self.subTest(total=expected):
+                await self.executor.stats(row)
+                saved = await self.db.ad_campaigns.find_one({"id": row["id"]})
+                self.assertEqual(saved["spent_total"], expected)
+                self.assertEqual(saved["spent_by_month"], {"2026-12": 93, "2026-11": 30})
+
+    async def test_ad017_money_group_confirmation_and_reserve(self):
+        row = await self.ad017_campaign()
+        cid = row["id"]
+        for reply in ({"success": False}, {}):
+            with self.subTest(reply=reply), patch.object(self.executor.graph, "request", AsyncMock(
+                side_effect=[{"success": True}, reply, {"daily_budget": "25000"}])):
+                with self.assertRaises(meta_ads.AdsError):
+                    await self.executor.operate(cid, {"op": "set_daily_budget", "daily_budget": 300}, trusted=True)
+                saved = await self.executor.get(cid)
+                self.assertEqual((saved["daily_budget"], saved["budget_pending"]), (500, 300))
+                with self.assertRaises(meta_ads.BudgetExceeded):
+                    await self.executor.validate_draft_budget(self.event, {**self.plan, "daily_budget": 400})
+        with patch.object(self.executor.graph, "request", AsyncMock(
+                side_effect=[{"success": True}, {}, {"daily_budget": "15000"}])) as request:
+            await self.executor.operate(cid, {"op": "set_daily_budget", "daily_budget": 300}, trusted=True)
+            self.assertEqual(request.await_args.args[:2], ("GET", row["meta"]["adset_ids"][1]))
+        self.assertNotIn("budget_pending", await self.executor.get(cid))
+
+    async def test_ad017_money_budget_message_and_old_buttons(self):
+        row = await self.ad017_campaign()
+        cid = row["id"]
+        notify = AsyncMock(return_value=True)
+        other = {"id": "other", "operation": {"op": "stop_campaign"}}
+        await self.db.ad_campaigns.update_one({"id": cid}, {"$push": {"pending_ops": other}})
+        with patch.object(self.executor, "notify", notify), patch.object(
+            self.executor, "graph", SimpleNamespace(dry=False, request=AsyncMock())), patch.object(
+            self.executor, "limits", AsyncMock()):
+            queued = await self.executor.change(row, {"op": "set_daily_budget", "daily_budget": 550}, "claude", False)
+        for value in ("500", "550"):
+            with self.subTest(value=value):
+                self.assertIn(value, notify.await_args.args[1])
+        await self.executor.operate(cid, {"op": "set_daily_budget", "daily_budget": 300}, trusted=True)
+        self.assertEqual((await self.executor.get(cid))["pending_ops"], [other])
+        with self.assertRaises(meta_ads.AdsError):
+            await self.executor.operate(cid, {}, trusted=True, approval_id=queued["request_id"])
+
+    async def test_ad017_money_lost_activation_menu_and_retry(self):
+        _, chat = await self.launch_setup()
+        row = await self.ad017_campaign(active=False)
+        cid, target = row["id"], row["meta"]["campaign_id"]
+
+        async def lost(method, path, args):
+            if path == target:
+                raise meta_ads.AdsError("обрив", 502)
+            return self.executor.graph.simulate(method, path, args)
+
+        with patch.object(self.executor.graph, "request", side_effect=lost):
+            with self.assertRaises(meta_ads.AdsError):
+                await self.executor.operate(cid, {"op": "activate"}, trusted=True)
+        pending = await self.executor.get(cid)
+        self.assertTrue(pending["activation_pending"])
+        update = SimpleNamespace(message=SimpleNamespace(reply_text=chat.send),
+                                 effective_user=SimpleNamespace(id=42), effective_chat=SimpleNamespace(id=42, type="private"))
+        await self.server.telegram_ads_command(update, None)
+        with self.subTest(stage="menu"):
+            self.assertIn("не підтверджено", chat.sends[0][1])
+        with self.subTest(stage="watch"):
+            self.assertEqual(pending["delivery_watch"]["since"], self.fixed.isoformat())
+        with patch.object(self.executor.graph, "request", AsyncMock(return_value={"status": "ACTIVE"})) as graph:
+            await self.executor.operate(cid, {"op": "activate"}, trusted=True)
+            self.assertEqual([c.args[:2] for c in graph.await_args_list], [("GET", target)])
+        confirmed = await self.executor.get(cid)
+        self.assertFalse(confirmed["activation_pending"])
+        self.assertEqual(confirmed["delivery_watch"]["since"], self.fixed.isoformat())
+
+    async def test_ad017_money_activation_requires_ack(self):
+        row = await self.ad017_campaign(active=False)
+        target = row["meta"]["campaign_id"]
+        async def ambiguous(method, path, args):
+            if path == target:
+                return {}
+            return self.executor.graph.simulate(method, path, args)
+        with patch.object(self.executor.graph, "request", side_effect=ambiguous) as graph:
+            for _ in range(2):
+                graph.reset_mock()
+                with self.assertRaises(meta_ads.AdsError):
+                    await self.executor.operate(row["id"], {"op": "activate"}, trusted=True)
+            self.assertEqual([c.args[:2] for c in graph.await_args_list], [("GET", target)])
+        with patch.object(self.executor.graph, "request", AsyncMock(side_effect=[
+            {"status": "PAUSED"}, {"success": True}])) as graph:
+            await self.executor.operate(row["id"], {"op": "activate"}, trusted=True)
+            self.assertEqual([c.args[:2] for c in graph.await_args_list], [("GET", target), ("POST", target)])

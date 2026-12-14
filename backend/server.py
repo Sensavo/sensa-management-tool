@@ -12074,7 +12074,11 @@ async def telegram_ads_command(update, context):
         active = row["status"] == "active"
         # Кампанія, зібрана через API, ще не проходила погодження в телеграмі,
         # тому їй потрібна кнопка першого запуску, а не «відновити».
-        if not active and not row.get("activated_at"):
+        if row.get("activation_pending"):
+            status = "запуск ще не підтверджено"
+            retry = "resume" if row.get("activated_at") else "start"
+            buttons = (("звірити й повторити запуск", retry), ("зупинити", "stop"))
+        elif not active and not row.get("activated_at"):
             run = await db.task_runs.find_one({"id": row["run_id"], "status": "draft"}, {"_id": 1})
             # Попередні спроби лишаються на паузі й нічого не витрачають.
             # Показуємо лише найсвіжішу пропозицію, щоб меню не перетворилось на стрічку.
@@ -12206,7 +12210,7 @@ async def telegram_ads_callback(update, context):
                 await message.reply_text("цю пропозицію вже закрито. відкрий «реклама»")
                 return
         if (status not in ("active", "paused")
-                or action == "resume" and (status != "paused" or not launched)
+                or action == "resume" and (not launched or status != "paused" and not row.get("activation_pending"))
                 or action == "pause" and status != "active"
                 or action == "stop" and not (launched or status == "active")):
             await message.reply_text("стан кампанії змінився. відкрий «реклама»")
@@ -12594,7 +12598,7 @@ async def _ads_apply_review(executor, cid, review, row):
         op = operation["op"]
         details = _ADS_REVIEW_LABELS[op]
         if op == "set_daily_budget":
-            details += f" до {operation['daily_budget']:g} ₴"
+            details += f" з {row['daily_budget']:g} до {operation['daily_budget']:g} ₴"
         elif op in ("pause_ad", "pause_adset", "new_ad"):
             target = operation["ad_id"] if op == "pause_ad" else operation["adset_id"]
             details += f" ({target})"
