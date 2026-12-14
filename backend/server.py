@@ -962,6 +962,7 @@ class Event(BaseModel):
     altegio_service_id: Optional[int] = None  # per-event Altegio service (overrides default)
     altegio_booked_count: Optional[int] = None
     altegio_paid_count: Optional[int] = None
+    altegio_partial_paid_count: Optional[int] = None
     altegio_last_sync: Optional[str] = None
     altegio_last_error: Optional[str] = None
     altegio_last_status_code: Optional[int] = None
@@ -2005,7 +2006,7 @@ async def _refresh_event_payment_snapshot(event: dict) -> dict:
     try:
         bookings = await altegio_client.get_activity_bookings(str(altegio_id), event_date=event_date)
         if bookings is not None:
-            booked_count, paid_count = _records_seat_totals(bookings)
+            booked_count, paid_count, partial_count = _payment_seat_counts(bookings)
         else:
             result = await altegio_client.get_group_events_result(date_from=event_date, date_to=event_date)
             if not result.get("ok"):
@@ -2032,6 +2033,7 @@ async def _refresh_event_payment_snapshot(event: dict) -> dict:
     if paid_count is not None:
         event["altegio_paid_count"] = max(0, int(paid_count))
         updates["altegio_paid_count"] = event["altegio_paid_count"]
+        updates["altegio_partial_paid_count"] = event["altegio_partial_paid_count"] = partial_count
     await db.events.update_one((event_sync.version_filter(event) if event_sync.managed(event) else {"id": event.get("id")}), {"$set": updates})
     return event
 
@@ -2929,28 +2931,65 @@ def _record_seats(record: dict) -> int:
     return 1
 
 
-def _records_seat_totals(records: list) -> tuple[int, int]:
-    """(tickets booked, tickets actually paid) for a list of Altegio records.
+def _payment_flags(record: dict) -> tuple:
+    """У зведення потрапляють лише відомі значення, навіть якщо поле містить текст."""
+    def flag(key):
+        if key not in record:
+            return None
+        value = record[key]
+        if value in (0, "0"):
+            return 0
+        if value in (1, "1"):
+            return 1
+        return "invalid"
 
-    `paid_full` is the only honest «куплено» signal: with online prepayment off
-    on the service, people book without paying, so booked and paid differ.
-    """
-    booked = paid = 0
+    positive = None
+    if "paid_amount" in record:
+        try:
+            amount = float(str(record["paid_amount"]))
+            positive = amount > 0 if math.isfinite(amount) and amount >= 0 else "invalid"
+        except ValueError:
+            positive = "invalid"
+    return flag("paid_full"), flag("payment_status"), flag("prepaid"), flag("prepaid_confirmed"), positive
+
+
+def _record_payment_state(record: dict) -> str:
+    full, status, prepaid, confirmed, positive = flags = _payment_flags(record)
+    if "invalid" in flags or (confirmed and not prepaid):
+        return "unknown"
+    if full:
+        return "unknown" if status == 0 or positive is False else "full"
+    if prepaid and confirmed:
+        return "unknown" if positive is False else "partial"
+    if positive:
+        return "partial"
+    if status or prepaid:
+        return "unknown"
+    return "none" if full == 0 or status == 0 or positive is False else "unknown"
+
+
+def _payment_seat_counts(records: list) -> tuple[int, int, int]:
+    booked = paid = partial = 0
     for record in records or []:
         if record.get("deleted"):
             continue
         seats = _record_seats(record)
         booked += seats
-        try:
-            if int(record.get("paid_full") or 0) == 1:
-                paid += seats
-        except (TypeError, ValueError):
-            pass
-    return booked, paid
+        state = _record_payment_state(record)
+        if state == "full":
+            paid += seats
+        elif state == "partial":
+            partial += seats
+    return booked, paid, partial
+
+
+def _records_seat_totals(records: list) -> tuple[int, int]:
+    """Зберігаємо пару лічильників для event_sync."""
+    return _payment_seat_counts(records)[:2]
 
 
 async def _altegio_paid_map(date_from: str, date_to: str) -> Optional[dict]:
-    """{activity_id: (booked_seats, paid_seats)} for a date range, or None when
+    """{activity_id: (booked_seats, paid_seats, partial_seats)} for a date range, or None when
     Altegio could not be asked."""
     result = await altegio_client.get_records_result(date_from=date_from, date_to=date_to)
     if not result.get("ok"):
@@ -2960,7 +2999,7 @@ async def _altegio_paid_map(date_from: str, date_to: str) -> Optional[dict]:
         activity_id = str(record.get("activity_id") or "")
         if activity_id and activity_id != "0":
             grouped.setdefault(activity_id, []).append(record)
-    return {aid: _records_seat_totals(rows) for aid, rows in grouped.items()}
+    return {aid: _payment_seat_counts(rows) for aid, rows in grouped.items()}
 
 
 def _record_amount_due(record: dict) -> float:
@@ -2997,16 +3036,6 @@ def _record_is_manual(record: dict) -> bool:
         return True
 
 
-def _record_is_paid(record: dict) -> bool:
-    for key in ("paid_full", "payment_status"):
-        try:
-            if int(record.get(key) or 0) == 1:
-                return True
-        except (TypeError, ValueError):
-            continue
-    return False
-
-
 def _record_age_minutes(record: dict) -> Optional[int]:
     raw = str(record.get("create_date") or record.get("created_at") or "")
     if not raw:
@@ -3023,7 +3052,7 @@ def _record_age_minutes(record: dict) -> Optional[int]:
     return max(0, int((datetime.now(timezone.utc) - created).total_seconds() // 60))
 
 
-async def _altegio_client_credit(date_from: str, date_to: str) -> Optional[dict]:
+async def _altegio_client_credit(date_from: str, date_to: str, *, deposits_only: bool = False) -> Optional[dict]:
     """{client_id: сума, яку клієнт вніс} за період.
 
     Онлайн-передоплата в Altegio часто падає не у візит, а на депозит
@@ -3052,6 +3081,8 @@ async def _altegio_client_credit(date_from: str, date_to: str) -> Optional[dict]
                 fresh = [row for row in rows if row.get("id") not in seen]
                 for row in fresh:
                     seen.add(row.get("id"))
+                    if deposits_only and row.get("sold_item_type") != "deposit_topup":
+                        continue
                     client_id = (row.get("client") or {}).get("id")
                     if not client_id:
                         continue
@@ -3070,6 +3101,43 @@ async def _altegio_client_credit(date_from: str, date_to: str) -> Optional[dict]
         return None
     logging.error("Altegio transactions: the list is longer than we can read")
     return None
+
+
+@api_router.get("/admin/altegio/payment-shapes")
+async def altegio_payment_shapes(date_from: date, date_to: date):
+    if date_to < date_from:
+        raise HTTPException(422, "Кінець періоду передує початку")
+    start, end = date_from.isoformat(), date_to.isoformat()
+    credit = await _altegio_client_credit(start, end, deposits_only=True)
+    failure = HTTPException(502, "Не вдалося прочитати всі записи або платежі Altegio")
+    if credit is None:
+        raise failure
+    counts, seen = {}, set()
+    keys = ("paid_full", "payment_status", "prepaid", "prepaid_confirmed",
+            "paid_amount_positive", "has_deposit")
+    page = 1
+    while True:
+        try:
+            result = await altegio_client.get_records_result(start, end, count=500, page=page)
+        except (httpx.HTTPError, ValueError):
+            raise failure
+        rows = result.get("body", result).get("data") if result.get("ok") else None
+        if not isinstance(rows, list):
+            raise failure
+        for record in rows:
+            if record.get("deleted"):
+                continue
+            record_id = record.get("id")
+            if record_id is None or record_id in seen:
+                raise failure
+            seen.add(record_id)
+            client_id = str((record.get("client") or {}).get("id") or "")
+            shape = (*_payment_flags(record), credit.get(client_id, 0) > 0)
+            counts[shape] = counts.get(shape, 0) + 1
+        if len(rows) < 500:
+            break
+        page += 1
+    return {"shapes": [dict(zip(keys, shape), count=n) for shape, n in counts.items()]}
 
 
 async def _unpaid_online_records(days_forward: int = 120) -> Optional[list]:
@@ -3097,7 +3165,10 @@ async def _unpaid_online_records(days_forward: int = 120) -> Optional[list]:
 
     unpaid = []
     for record in result.get("data", []):
-        if record.get("deleted") or _record_is_paid(record) or _record_is_manual(record):
+        if record.get("deleted") or _record_is_manual(record):
+            continue
+        payment_state = _record_payment_state(record)
+        if payment_state == "full":
             continue
         due = _record_amount_due(record)
         if due <= 0:
@@ -3106,6 +3177,7 @@ async def _unpaid_online_records(days_forward: int = 120) -> Optional[list]:
         client_credit = credit.get(client_id, 0.0)
         activity_id = str(record.get("activity_id") or "")
         unpaid.append({
+            "payment_state": payment_state,
             "deposit_credit": client_credit,
             "covered_by_deposit": client_credit >= due,
             "record_id": record.get("id"),
@@ -3474,11 +3546,12 @@ async def _sync_altegio_events_to_local(altegio_events: list) -> tuple[int, list
         }
         paid_count = None
         if paid_map is not None:
-            seats, paid_seats = paid_map.get(altegio_id, (0, 0))
+            seats, paid_seats, partial_seats = paid_map.get(altegio_id, (0, 0, 0))
             paid_count = paid_seats
             # Records are the detailed truth; the aggregate counter can lag.
             updates["altegio_booked_count"] = max(booked_count, seats)
             updates["altegio_paid_count"] = paid_seats
+            updates["altegio_partial_paid_count"] = partial_seats
             booked_count = updates["altegio_booked_count"]
 
         if event_sync.managed(local_event):
@@ -3509,7 +3582,7 @@ async def _sync_altegio_events_to_local(altegio_events: list) -> tuple[int, list
     # Second pass: events whose activity is already in the past. They are gone
     # from the activity search, but their records are still readable, so their
     # final numbers keep updating instead of freezing on the event day.
-    for activity_id, (seats, paid_seats) in (paid_map or {}).items():
+    for activity_id, (seats, paid_seats, partial_seats) in (paid_map or {}).items():
         if activity_id in handled_activity_ids:
             continue
         # Older rows stored the id as a number, newer ones as a string.
@@ -3523,14 +3596,15 @@ async def _sync_altegio_events_to_local(altegio_events: list) -> tuple[int, list
                 {"altegio_id": {"$in": id_variants}},
                 {"altegio_activity_id": {"$in": id_variants}},
             ]},
-            {"_id": 0, "id": 1, "version": 1, "sync_queue": 1, "altegio_id": 1, "altegio_activity_id": 1, "title": 1, "altegio_booked_count": 1, "altegio_paid_count": 1},
+            {"_id": 0, "id": 1, "version": 1, "sync_queue": 1, "altegio_id": 1, "altegio_activity_id": 1, "title": 1, "altegio_booked_count": 1, "altegio_paid_count": 1, "altegio_partial_paid_count": 1},
         )
         if not local_event:
             continue
         if local_event.get("sync_queue"):
             continue
         if (local_event.get("altegio_booked_count") == seats
-                and local_event.get("altegio_paid_count") == paid_seats):
+                and local_event.get("altegio_paid_count") == paid_seats
+                and local_event.get("altegio_partial_paid_count") == partial_seats):
             continue
         await db.events.update_one(
             ({"id": local_event["id"], "altegio_id": local_event.get("altegio_id"),
@@ -3539,6 +3613,7 @@ async def _sync_altegio_events_to_local(altegio_events: list) -> tuple[int, list
             {"$set": {
                 "altegio_booked_count": seats,
                 "altegio_paid_count": paid_seats,
+                "altegio_partial_paid_count": partial_seats,
                 "altegio_last_sync": datetime.now(timezone.utc).isoformat(),
             }},
         )
@@ -4115,7 +4190,7 @@ async def _check_unpaid_bookings() -> dict:
         if age is not None:
             created_after_start = (datetime.now(timezone.utc) - timedelta(minutes=age)) >= sweep_start
         # Оплата на депозиті — це оплата. Такий запис тільки показуємо.
-        releasable = not entry.get("covered_by_deposit")
+        releasable = entry.get("payment_state") == "none" and entry.get("deposit_credit") == 0
         if hold_minutes > 0 and releasable and created_after_start and age >= hold_minutes:
             if await _release_unpaid_record(entry):
                 released.append(entry)
@@ -4128,7 +4203,10 @@ async def _check_unpaid_bookings() -> dict:
                 for user_id in TEAM_USERS:
                     enqueue_telegram(user_id, text)
             continue
-        if known and known.get("notified"):
+        if (known and known.get("notified")
+                and known.get("payment_state", "none") == entry["payment_state"]
+                and bool(known.get("deposit_credit")) == bool(entry.get("deposit_credit"))
+                and bool(known.get("covered_by_deposit")) == entry["covered_by_deposit"]):
             continue
         await db.altegio_unpaid_log.update_one(
             {"record_id": entry.get("record_id")},
@@ -4136,6 +4214,18 @@ async def _check_unpaid_bookings() -> dict:
             upsert=True,
         )
         notified.append(entry)
+        if entry.get("payment_state") in ("partial", "unknown") or (
+                entry.get("deposit_credit") and not entry.get("covered_by_deposit")):
+            reason = {"partial": "часткова оплата", "unknown": "стан оплати невідомий"}.get(
+                entry.get("payment_state"), "є внесок на депозиті")
+            text = (
+                f"{reason}—перевір бронь, місце збережено\n"
+                f"{_html_escape(entry.get('title'))} {_format_task_date((entry.get('date') or '')[:10])}\n"
+                f"{_html_escape(entry.get('client'))} · {entry.get('seats')} місць"
+            )
+            for user_id in TEAM_USERS:
+                enqueue_telegram(user_id, text)
+            continue
         if entry.get("covered_by_deposit"):
             text = (
                 f"оплата є, але не проведена у візиті\n"
@@ -9258,7 +9348,7 @@ async def list_event_participants(event_id: str):
             if row.get("deleted") or str(row.get("activity_id")) != str(activity):
                 continue
             participants.append({"id": row["id"], "name": (row.get("client") or {}).get("name"),
-                                 "seats": _record_seats(row), "paid": str(row.get("paid_full")) == "1"})
+                                 "seats": _record_seats(row), "paid": _record_payment_state(row) == "full"})
         if len(rows) < 200:
             return {"participants": participants}
         page += 1
@@ -9288,9 +9378,9 @@ async def get_event_bookings_from_altegio(event_id: str):
         if altegio_id:
             event_date = (event.get("date") or "")[:10] or None
             bookings = await altegio_client.get_activity_bookings(altegio_id, event_date=event_date)
-            booked_count = paid_count = None
+            booked_count = paid_count = partial_count = None
             if bookings is not None:
-                booked_count, paid_count = _records_seat_totals(bookings)
+                booked_count, paid_count, partial_count = _payment_seat_counts(bookings)
 
             if booked_count is None:
                 altegio_events = await altegio_client.get_group_events()
@@ -9312,6 +9402,7 @@ async def get_event_bookings_from_altegio(event_id: str):
             }
             if paid_count is not None:
                 updates["altegio_paid_count"] = paid_count
+                updates["altegio_partial_paid_count"] = partial_count
             await db.events.update_one(({"id": event_id, "version": event.get("version"),
                                          "altegio_id": event.get("altegio_id"),
                                          "altegio_activity_id": event.get("altegio_activity_id")}
@@ -9323,6 +9414,7 @@ async def get_event_bookings_from_altegio(event_id: str):
                 "booked_count": booked_count,
                 "paid_count": paid_count,
                 "capacity": event.get("spots") or 0,
+                "partial_paid_count": partial_count,
                 "available": (event.get("spots") or 0) - booked_count,
                 "bookings": [
                     {
@@ -9330,7 +9422,7 @@ async def get_event_bookings_from_altegio(event_id: str):
                         "client": (b.get("client") or {}).get("name"),
                         "phone": (b.get("client") or {}).get("phone"),
                         "seats": _record_seats(b),
-                        "paid": int(b.get("paid_full") or 0) == 1,
+                        "paid": _record_payment_state(b) == "full",
                         "attendance": b.get("attendance"),
                         "created": b.get("create_date"),
                     }
@@ -9487,7 +9579,7 @@ async def sync_single_event_from_altegio(event_id: str, publish_description: boo
                     paid_count = None
                     paid_map = await _altegio_paid_map(event_date, event_date) if event_date else None
                     if paid_map is not None:
-                        seats, paid_seats = paid_map.get(str(altegio_id), (0, 0))
+                        seats, paid_seats, *partial = paid_map.get(str(altegio_id), (0, 0, 0))
                         records_count = max(records_count, seats)
                         paid_count = paid_seats
                     await db.events.update_one(
@@ -9496,7 +9588,7 @@ async def sync_single_event_from_altegio(event_id: str, publish_description: boo
                             "altegio_id": str(altegio_id),
                             "altegio_activity_id": str(altegio_id),
                             "altegio_booked_count": records_count,
-                            **({"altegio_paid_count": paid_count} if paid_count is not None else {}),
+                            **({"altegio_paid_count": paid_count, "altegio_partial_paid_count": partial[0] if partial else None} if paid_count is not None else {}),
                             "spots": int(altegio_event.get("capacity") or event.get("spots") or 10),
                             "altegio_last_error": None,
                             "altegio_last_status_code": activities_result.get("status_code"),
@@ -9594,7 +9686,7 @@ async def sync_single_event_from_altegio(event_id: str, publish_description: boo
                 paid_count = None
                 paid_map = await _altegio_paid_map(event_date, event_date) if event_date else None
                 if paid_map is not None:
-                    seats, paid_seats = paid_map.get(str(altegio_id), (0, 0))
+                    seats, paid_seats, *partial = paid_map.get(str(altegio_id), (0, 0, 0))
                     records_count = max(records_count, seats)
                     paid_count = paid_seats
                 await db.events.update_one(
@@ -9603,7 +9695,7 @@ async def sync_single_event_from_altegio(event_id: str, publish_description: boo
                         "altegio_id": altegio_id,
                         "altegio_activity_id": altegio_id,
                         "altegio_booked_count": records_count,
-                        **({"altegio_paid_count": paid_count} if paid_count is not None else {}),
+                        **({"altegio_paid_count": paid_count, "altegio_partial_paid_count": partial[0] if partial else None} if paid_count is not None else {}),
                         "spots": int(altegio_event.get("capacity") or event.get("spots") or 10),
                         "altegio_last_error": None,
                         "altegio_last_status_code": activities_result.get("status_code"),
