@@ -11224,9 +11224,6 @@ const MoneyContent = ({ onClose }) => {
                 onScale={value => { setPeriod(value); setAnchor(today); }}
                 onChoose={value => setAnchor(moneyLocalDate(value))}
                 onShift={steps => setAnchor(offsetMoneyAnchor(period, anchor, steps))} />;
-  const phoneAmount = value => value == null ? "—" : value.toLocaleString("uk-UA", {
-    minimumFractionDigits: 2, maximumFractionDigits: 2,
-  });
   const phoneUpdated = date => {
     const day = MONEY_DATE_FORMAT.format(date);
     const time = date.toLocaleTimeString("uk-UA", { timeZone: "Europe/Kyiv", hour: "2-digit", minute: "2-digit" });
@@ -11251,7 +11248,7 @@ const MoneyContent = ({ onClose }) => {
             {periodPicker}{entryActions}
           </DesktopScreenHeader>}
           {isPhone ? <div className="mobile-profit">
-            <span>прибуток</span><strong className="n"><span className="cur">₴</span>{phoneAmount(current?.profit)}</strong>
+            <span>прибуток</span><strong className="n"><span className="cur">₴</span>{formatMoney(current?.profit)}</strong>
           </div> : <dl className="score-strip totals">
             {[
               ["надходження", current?.income, "", current?.previousIncome != null && `${current.previousLabel}: ${formatMoney(current.previousIncome)}`],
@@ -11268,7 +11265,7 @@ const MoneyContent = ({ onClose }) => {
             {Object.entries({out:"витрати", in:"надходження"}).map(([direction,label]) =>
               <button type="button" key={direction} className={`ledger-${direction}`} aria-pressed={ledger === direction}
                 onClick={() => setLedger(direction)}>
-                <span>{label}</span><strong className="n"><span className="cur">₴</span>{phoneAmount(direction === "in" ? current?.income : current?.expense)}</strong>
+                <span>{label}</span><strong className="n"><span className="cur">₴</span>{formatMoney(direction === "in" ? current?.income : current?.expense)}</strong>
               </button>)}
           </div>}
           {(!current?.error || current.entries) && <div className="books" data-direction={ledger}>
