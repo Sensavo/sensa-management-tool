@@ -109,7 +109,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             self.assertIn("15000", x["args"]["message"])
             self.assertFalse(x["result"]["delivered"])
 
-    async def test_adset_stats_shared_by_api_and_telegram(self):
+    async def test_adset_stats_api_cache_and_telegram_totals(self):
         day = "2026-12-08"
         stamp = datetime.fromisoformat(day).replace(hour=12, tzinfo=meta_ads.KYIV)
         cid = uuid.uuid4().hex
@@ -146,12 +146,18 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
                              [("cold", "Холодна", 4, 95.46), ("warm", "Тепла", 3, 126.72)])
             self.assertEqual(graph.await_count, 4)
             self.assertEqual(graph.await_args_list[-1].args[2]["time_range"], {"since": day, "until": day})
-            await self.server.telegram_ads_command(update, None)
+            async def telegram_stats(*args):
+                return {"campaign": {"total": {}, "yesterday": {}}, "ads": {}, "adsets": {
+                    key: {"total": {"error": "недоступна"} if g.get("error") else
+                          response("GET", key + "/insights", {"fields": "spend,impressions,reach,clicks,actions,cost_per_action_type",
+                                                             "time_range": {"since": day, "until": day}})["data"][0]}
+                    for key, g in zip(("cold", "warm"), report["adset_stats"])}}
+            with patch.object(self.server, "_ads_review_stats", telegram_stats):
+                await self.server.telegram_ads_command(update, None)
             card = update.message.reply_text.await_args.args[0]
-            self.assertIn("Групи за 08.12.2026", card)
-            self.assertIn("Холодна\nВитрати 381,84 ₴ · покази 108 · охоплення 85 · кліки 17\n"
-                          "Розпочаті розмови 4 · ціна розмови 95,46 ₴", card)
-            self.assertIn("Розпочаті розмови 3 · ціна розмови 126,72 ₴", card)
+            self.assertRegex(card, r"Холодна +381,84 +4 +95,46")
+            self.assertRegex(card, r"Тепла +380,16 +3 +126,72")
+
             self.assertEqual(graph.await_count, 4)
             clock.return_value += meta_ads.STATS_TTL
             await self.api.get(url)
@@ -170,10 +176,12 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(cold["spend"])
             self.assertIn("недоступна", cold["error"])
             self.assertEqual(warm["conversations"], 3)
-            await self.server.telegram_ads_command(update, None)
+            with patch.object(self.server, "_ads_review_stats", telegram_stats):
+                await self.server.telegram_ads_command(update, None)
             card = update.message.reply_text.await_args.args[0]
-            self.assertIn("Холодна\nСтатистика групи тимчасово недоступна.", card)
-            self.assertIn("Розпочаті розмови 3 · ціна розмови 126,72 ₴", card)
+            self.assertRegex(card, r"Холодна +— +— +—")
+            self.assertRegex(card, r"Тепла +380,16 +3 +126,72")
+
             graph.side_effect = response
             clock.return_value += timedelta(seconds=30)
             self.assertEqual((await self.api.get(url)).json()["adset_stats"][0]["conversations"], 4)
@@ -749,7 +757,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
     def reels_chat(self):
         sends = []
 
-        async def send(text, reply_markup=None):
+        async def send(text, reply_markup=None, parse_mode=None):
             message = SimpleNamespace(chat_id=42, message_id=len(sends) + 1, reply_text=send)
             sends.append((message, text, reply_markup))
             return message
@@ -1505,8 +1513,9 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
                                  effective_user=SimpleNamespace(id=42), effective_chat=SimpleNamespace(id=42, type="private"))
         await self.server.telegram_ads_command(update, None)
         self.assertEqual(len(chat.sends), 1)
-        self.assertIn("зараз реклама не крутиться", chat.sends[0][1])
-        self.assertEqual(len(chat.sends[0][2].inline_keyboard), 2)
+        self.assertIn("Зараз реклама не крутиться", chat.sends[0][1])
+        self.assertIn("6 з 16", chat.sends[0][1])
+        self.assertEqual(sum(map(len, chat.sends[0][2].inline_keyboard)), 2)
         self.assertEqual((await self.executor.get(row["id"]))["status"], "stopped")
         self.assertEqual((await self.db.task_runs.find_one({"id": row["run_id"]}))["status"], "superseded")
 
@@ -1737,6 +1746,182 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             "Spas (personal care)"])
         self.assertEqual(missing, ["вигадка"])
         self.assertIn("усвідомленість → Meditations (philosophy)", report)
+
+    def ad018_button(self, chat, label):
+        return next(b for line in chat.sends[-1][2].inline_keyboard for b in line if b.text == label)
+
+    async def test_ad018_report(self):
+        from xml.etree import ElementTree
+        row = await self.ad017_campaign()
+        row["prepared_audiences"] = [{"name": "жінки 19–37"}, {"name": "загальна"}]
+        row["destination"] = "direct"
+        row["meta"]["ads"][0]["name"] = "Reels «Обійми»"
+        row["meta"]["ads"][1]["name"] = "Reels з події"
+        await self.db.events.update_one({"id": self.eid}, {"$set": {"title": "КАДЛ", "altegio_booked_count": 6}})
+        def data(spend, count):
+            return {"spend": str(spend), "actions": [{"action_type": meta_ads.CONVERSATION_STARTED,
+                                                     "value": str(count)}]}
+        stats = {"campaign": {"total": data(420, 15), "yesterday": data(120, 4)}}
+        for key, ids in (("adsets", row["meta"]["adset_ids"]), ("ads", row["meta"]["ad_ids"])):
+            stats[key] = {gid: {"total": entry} for gid, entry in zip(ids, [data(180, 10), data(240, 5)])}
+        suggestion = [{"op": "set_daily_budget", "daily_budget": 200, "adset_id": row["meta"]["adset_ids"][1],
+                       "why": "У жіночій групі розмова коштує 18 ₴, у загальній—48 ₴. Пропоную зменшити бюджет загальної групи до 200 ₴ на день."}]
+        message = SimpleNamespace(reply_text=AsyncMock())
+        with patch.object(self.server, "_ads_review_stats", AsyncMock(return_value=stats)), patch.object(
+                self.server, "_llm_text", AsyncMock(return_value=json.dumps(suggestion))) as llm:
+            await self.server._ads_show_report(message, self.executor, row)
+            call = message.reply_text.await_args
+            self.assertEqual(call.kwargs["parse_mode"], "HTML")
+            report = call.args[0]
+            print(report)
+            self.assertIn("ціна розмови 28 ₴", report)
+            self.assertIn("броні 6 з 20 місць · 30%", report)
+            self.assertIn("<blockquote expandable>", report)
+            self.assertIn("Головне.", report)
+            self.assertIn("застосувати пропозицію", str(call.kwargs["reply_markup"]))
+            stats["ads"].update({str(i): {"total": data(20, 1)} for i in range(250)})
+            row = await self.executor.get(row["id"])
+            row["meta"]["ads"].extend({"id": str(i), "name": f"{i} <&> 🎥"} for i in range(250))
+            pages, _, _ = await self.server._ads_campaign_report(self.executor, row)
+            self.assertGreater(len(pages), 1)
+            for page in [report] + pages:
+                self.assertLessEqual(len(page), 4096)
+                root = ElementTree.fromstring("<root>" + page.replace(" expandable>", ' expandable="">') + "</root>")
+                self.assertTrue(all(e.tag in ("root", "b", "i", "pre", "blockquote") for e in root.iter()))
+                for table in root.iter("pre"):
+                    self.assertLessEqual(max(map(len, table.text.splitlines())), 34)
+            self.assertIn("249 &lt;&amp;&gt;", pages[-1])
+            llm.assert_awaited_once()
+            row["report_review"]["at"] = (self.fixed - timedelta(hours=12)).isoformat()
+            llm.return_value = None
+            pages, buttons, _ = await self.server._ads_campaign_report(self.executor, row)
+            self.assertEqual(llm.await_count, 2)
+            self.assertNotIn("Головне", pages[0])
+            self.assertNotIn("пропозицію", str(buttons))
+
+    async def test_ad018_change(self):
+        row = await self.ad017_campaign()
+        chat = self.reels_chat()
+        first, second = row["meta"]["adset_ids"]
+        edits = [{"op": "set_daily_budget", "daily_budget": 200, "adset_id": first},
+                 {"op": "pause_adset", "adset_id": second}]
+        with patch.object(meta_ads.Graph, "request", AsyncMock(return_value={"success": True})) as graph:
+            await self.press(chat, SimpleNamespace(callback_data="ad:edit:" + row["id"]))
+            self.assertEqual(len(chat.sends[-1][2].inline_keyboard), 3)
+            await chat.say("жінкам 200, загальну вимкни", reply=chat.sends[-1][0], change=edits)
+            self.assertIn("250 → 200", chat.sends[-1][1])
+            self.assertIn("500 → 200", chat.sends[-1][1])
+            self.assertIn("вимкнено", chat.sends[-1][1])
+            apply = self.ad018_button(chat, "застосувати")
+            with patch.object(self.server, "_telegram_is_marketer", AsyncMock(return_value=False)):
+                await self.press(chat, apply)
+            graph.assert_not_awaited()
+            await self.press(chat, apply)
+            self.assertIn("Готово. Meta прийняла зміни о 12:00", chat.sends[-1][1])
+            await self.press(chat, apply)
+            self.assertEqual([c.args for c in graph.await_args_list],
+                             [("POST", second, {"status": "PAUSED"}), ("POST", first, {"daily_budget": 20000})])
+        current = await self.executor.get(row["id"])
+        self.assertEqual(current["adset_cents"], [20000, 25000])
+        self.assertEqual(current["paused_targets"], [second])
+
+    async def test_ad018_suggestion_voice_and_cancel(self):
+        row = await self.ad017_campaign()
+        chat = self.reels_chat()
+        proposal = [{"op": "set_daily_budget", "daily_budget": 400, "why": "Зменшити до 400 ₴."}]
+        with patch.object(self.server, "_ads_review_proposal", AsyncMock(return_value=(proposal, []))):
+            await self.server._ads_daily_reviews(self.fixed.replace(hour=21))
+            self.assertNotIn("daily_review", await self.executor.get(row["id"]))
+            await self.server._ads_daily_reviews(self.fixed.replace(hour=22))
+        current = await self.executor.get(row["id"])
+        self.assertIn("ціна кліку", current["daily_review"]["message"])
+        self.assertEqual(current["daily_budget"], 500)
+        with patch.object(meta_ads.Graph, "request", AsyncMock()) as graph:
+            await self.press(chat, SimpleNamespace(callback_data="ad:suggest:" + current["report_review"]["id"]))
+            self.assertIn("500 → 400", chat.sends[-1][1])
+            old = self.ad018_button(chat, "застосувати")
+            await self.press(chat, self.ad018_button(chat, "ще змінити"))
+            file = SimpleNamespace(download_as_bytearray=AsyncMock(return_value=b"qa"))
+            message = SimpleNamespace(chat_id=42, voice=SimpleNamespace(get_file=AsyncMock(return_value=file)),
+                                      reply_to_message=chat.sends[-1][0], reply_text=chat.send)
+            update = SimpleNamespace(message=message, effective_user=SimpleNamespace(id=42),
+                                     effective_chat=SimpleNamespace(id=42, type="private"))
+            with patch.object(self.server, "_transcribe_audio", AsyncMock(return_value="бюджет 350")), patch.object(
+                    self.server, "_llm_text", AsyncMock(return_value='[{"op":"set_daily_budget","daily_budget":350}]')):
+                await self.server.telegram_voice_entry(update, None)
+            self.assertIn("500 → 350", chat.sends[-1][1])
+            await self.press(chat, self.ad018_button(chat, "скасувати"))
+            await self.press(chat, old)
+            graph.assert_not_awaited()
+        for item in ({"op": "set_daily_budget", "daily_budget": 50000},
+                     {"op": "set_daily_budget", "daily_budget": 350, "age_min": 18},
+                     {"op": "pause_adset", "adset_id": "other"}):
+            with self.assertRaises(meta_ads.AdsError):
+                await self.server._ads_preview(message, self.executor, current, [item])
+
+    async def test_ad018_retry_requires_same_split(self):
+        row = await self.ad017_campaign()
+        cid = row["id"]
+        chat = self.reels_chat()
+        first, second = row["meta"]["adset_ids"]
+        message = SimpleNamespace(reply_text=chat.send)
+
+        async def confirm(a, b):
+            ops = [{"op": "set_daily_budget", "adset_id": group, "daily_budget": amount}
+                   for group, amount in ((first, a), (second, b))]
+            await self.server._ads_preview(message, self.executor, await self.executor.get(cid), ops)
+            await self.press(chat, self.ad018_button(chat, "застосувати"))
+
+        with patch.object(meta_ads.Graph, "request", AsyncMock(side_effect=[
+            {"success": True}, meta_ads.AdsError("Втрачена відповідь Meta", 502),
+            {"success": True}, {"success": True},
+        ])) as graph:
+            await confirm(300, 200)
+            self.assertIn("Втрачена відповідь Meta", chat.sends[-1][1])
+            self.assertEqual(graph.await_args_list[0].args, ("POST", second, {"daily_budget": 20000}))
+            await confirm(200, 300)
+            self.assertIn("повтор погодженого розподілу", chat.sends[-1][1])
+            with self.assertRaises(meta_ads.AdsError):
+                await self.executor.operate(cid, {"op": "set_daily_budget", "daily_budget": 500}, trusted=True)
+            self.assertEqual(graph.await_count, 2)
+            await confirm(300, 200)
+            self.assertEqual(graph.await_count, 4)
+        current = await self.executor.get(cid)
+        self.assertNotIn("budget_pending", current)
+        self.assertNotIn("budget_pending_cents", current)
+        self.assertEqual(current["adset_cents"], [30000, 20000])
+
+    async def test_ad018_fields_and_stale_confirmation(self):
+        row = await self.ad017_campaign()
+        chat = self.reels_chat()
+        cid = row["id"]
+        group = row["meta"]["adset_ids"][0]
+        for field, text, change, expected in (
+            ("budget", "350", {"op": "set_daily_budget", "daily_budget": 350}, "500 → 350"),
+            ("disable", "першу", {"op": "pause_adset", "adset_id": group}, "вимкнено"),
+            ("dates", "до 11.12", {"op": "extend", "ends_at": "2026-12-11T21:00:00+02:00"}, "11.12 21:00"),
+            ("media", "новий текст", {"op": "new_ad", "adset_id": group, "creative": {
+                "hook": "Вечір", "headline": "Сад", "primary_text": "Тут & зараз", "cta": "забронювати"}},
+             "Тут &amp; зараз"),
+            ("audience", "першій 290", {"op": "set_daily_budget", "daily_budget": 290, "adset_id": group}, "250 → 290"),
+        ):
+            await self.press(chat, SimpleNamespace(callback_data=f"ad:{field}:{cid}"))
+            await chat.say(text, change=[change])
+            self.assertIn(expected, chat.sends[-1][1])
+        apply = self.ad018_button(chat, "застосувати")
+        await self.executor.operate(cid, {"op": "pause_campaign"}, trusted=True)
+        with patch.object(meta_ads.Graph, "request", AsyncMock()) as graph:
+            await self.press(chat, apply)
+            self.assertIn("Онови звіт", chat.sends[-1][1])
+            graph.assert_not_awaited()
+
+
+    async def legacy_review(self, row, proposal, day):
+        # Старі погодження AD-003 досі доступні з надісланих раніше повідомлень.
+        return [await self.executor.operate(row["id"], {**op, "review_id": f"{day}:{i}"},
+                                            review_version=row.get("control_version", 0))
+                for i, op in enumerate(proposal)]
+
 
     async def ad017_campaign(self, active=True, **options):
         response, row = await self.submit(**options)
@@ -1974,11 +2159,8 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         row = await self.ad017_campaign()
         cid = row["id"]
         proposal = [{"op": "set_daily_budget", "daily_budget": 550, "why": "тест"}]
-        with patch.object(self.server, "_ads_review_proposal", AsyncMock(return_value=(proposal, []))):
-            review = await self.server._ads_review_campaign(self.executor, cid, self.fixed.date(), send_report=False)
-        approval = review["approvals"][0]["id"]
-        self.assertIn("500", review["message"])
-        self.assertIn("550", review["message"])
+        approval = (await self.legacy_review(row, proposal, self.fixed.date()))[0]["request_id"]
+
         await self.executor.operate(cid, {"op": "pause_ad", "ad_id": row["meta"]["ad_ids"][0]}, trusted=True)
         with self.assertRaises(meta_ads.AdsError):
             await self.executor.operate(cid, {}, by="vo", trusted=True, approval_id=approval)
@@ -2066,14 +2248,13 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         cid = row["id"]
         day1 = [{"op": "set_daily_budget", "daily_budget": 550, "why": "тест"}]
         day2 = [{"op": "pause_ad", "ad_id": aid, "why": "тест"} for aid in row["meta"]["ad_ids"]]
-        with patch.object(self.server, "_ads_review_proposal", AsyncMock(side_effect=[(day1, []), (day2, [])])):
-            first = await self.server._ads_review_campaign(self.executor, cid, self.fixed.date(), send_report=False)
-            await self.server._ads_review_campaign(self.executor, cid, self.fixed.date() + timedelta(days=1),
-                                                  send_report=False)
+        first = await self.legacy_review(row, day1, self.fixed.date())
+        await self.legacy_review(row, day2, self.fixed.date() + timedelta(days=1))
+
         current = await self.executor.get(cid)
         self.assertEqual(current["paused_targets"], row["meta"]["ad_ids"])
         with self.assertRaises(meta_ads.AdsError):
-            await self.executor.operate(cid, {}, trusted=True, approval_id=first["approvals"][0]["id"])
+            await self.executor.operate(cid, {}, trusted=True, approval_id=first[0]["request_id"])
         self.assertEqual((await self.executor.get(cid))["daily_budget"], 500)
 
     async def test_ad017_sync_two_approvals_of_one_review(self):
@@ -2085,9 +2266,8 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
                 {"op": "new_ad", "adset_id": row["meta"]["adset_ids"][0], "creative": self.plan["creatives"][0],
                  "why": "тест"},
             ]
-            with patch.object(self.server, "_ads_review_proposal", AsyncMock(return_value=(proposal, []))):
-                review = await self.server._ads_review_campaign(self.executor, cid, self.fixed.date(), send_report=False)
-            ids = [approval["id"] for approval in review["approvals"]]
+            ids = [op["request_id"] for op in await self.legacy_review(row, proposal, self.fixed.date())]
+
             self.assertEqual(len(ids), 2)
             for index in (first, second):
                 await self.executor.operate(cid, {}, by="vo", trusted=True, approval_id=ids[index])

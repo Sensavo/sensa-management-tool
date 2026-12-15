@@ -11342,6 +11342,8 @@ async def telegram_voice_entry(update, context):
         await update.message.reply_text("не розчув. скажи ще раз або напиши текстом")
         return
 
+    if await _ads_edit_reply(update, text):
+        return
     if _is_ads_launch_text(text) and await _telegram_is_marketer(update):
         try:
             await _telegram_ads_launch_text(update.message, text)
@@ -12132,6 +12134,8 @@ async def _telegram_ads_reply(update, context) -> bool:
     message = update.message
     reply = getattr(message, "reply_to_message", None) if message else None
     text = (getattr(message, "text", None) or "").strip() if message else ""
+    if await _ads_edit_reply(update, text):
+        return True
     launch = _is_ads_launch_text(text)
     if not reply and not launch and (not text or text.lower() in TELEGRAM_TEXT_ACTIONS or (text.isdigit() and len(text) == 6)):
         return False
@@ -12273,8 +12277,12 @@ async def telegram_ads_command(update, context):
             status = "запуск ще не підтверджено"
             buttons = (("запустити", "start"), ("скасувати", "cancel"))
         else:
-            status = "активна" if active else "на паузі"
-            buttons = (("пауза", "pause") if active else ("відновити", "resume"), ("зупинити", "stop"))
+            shown.add(row["event_id"])
+            try:
+                await _ads_show_report(update.message, executor, await executor.get(row["id"]))
+            except meta_ads.AdsError as exc:
+                await update.message.reply_text(_ads_error_text(exc))
+            continue
         shown.add(row["event_id"])
         parts = [f"«{title}» · {status} · {row['daily_budget']:g} ₴/день"]
         try:
@@ -12304,12 +12312,23 @@ async def telegram_ads_command(update, context):
         for offset in range(0, len(card), 3800):
             await update.message.reply_text(card[offset:offset + 3800], reply_markup=(
                 _ad_keyboard(row["id"], *buttons) if offset + 3800 >= len(card) else None))
-    events = [event for event in await _ads_launchable_events() if event["id"] not in shown]
+    if shown:
+        return
+    events = await _ads_launchable_events()
     if events:
-        await _ads_pick_event(update.message, events, "запустити рекламу ще для:" if shown
-                              else "зараз реклама не крутиться. для якої події запустити?")
-    elif not shown:
-        await update.message.reply_text("активних або призупинених кампаній немає")
+        lines, buttons = [], []
+        for event in events[:8]:
+            state = _ads_fill_state(event)
+            name = " ".join((event.get("title") or "подія").split())
+            day = date.fromisoformat(event["date"][:10])
+            lines.append(f"{name[:15]:15} {day:%d.%m}  {state['booked']} з {state['spots']}")
+            buttons.append(InlineKeyboardButton(name[:40], callback_data=f"ad:new:{event['id']}"))
+        table = _html_escape("\n".join(lines))
+        await update.message.reply_text(f"Зараз реклама не крутиться.\nНайближчі події\n<pre>{table}</pre>\nДля якої запустити?",
+                                        parse_mode="HTML", reply_markup=InlineKeyboardMarkup(
+                                            [buttons[i:i+2] for i in range(0, len(buttons), 2)]))
+    else:
+        await update.message.reply_text("Зараз реклама не крутиться. Немає найближчих подій для запуску.")
 
 
 async def telegram_ads_callback(update, context):
@@ -12327,7 +12346,8 @@ async def telegram_ads_callback(update, context):
         "resume": ("activate", "показ відновлено"),
         "stop": ("stop_campaign", "кампанію зупинено"),
     }
-    if len(parts) != 3 or (parts[1] not in operations and parts[1] not in ("new", "extend", "do", "drop")) or not parts[2]:
+    editing = {"edit", "refresh", "suggest", "apply", "dismiss", "again", *_ADS_EDIT_FIELDS}
+    if len(parts) != 3 or parts[1] not in (operations.keys() | editing | {"new", "extend", "do", "drop"}) or not parts[2]:
         await query.answer("невідома дія")
         return
     _, action, target = parts
@@ -12350,6 +12370,8 @@ async def telegram_ads_callback(update, context):
                 await message.reply_text("подію не знайдено")
             return
         executor = await _ads_executor()
+        if action in editing:
+            return await _ads_edit_callback(message, executor, action, target)
         if action in ("do", "drop"):
             # Правка чекає погодження: кнопка знає тільки її id, кампанію шукаємо за ним.
             row = await db.ad_campaigns.find_one({
@@ -12582,6 +12604,7 @@ class _AdsReviewPauseGroup(_AdsReviewOp):
 
 
 class _AdsReviewBudget(_AdsReviewOp):
+    adset_id: Optional[str] = None
     op: Literal["set_daily_budget"]
     daily_budget: Annotated[float, Field(gt=0, allow_inf_nan=False)]
 
@@ -12616,11 +12639,6 @@ _ADS_REVIEW_JSON_SCHEMA = {
     "items": _ADS_REVIEW_OP.json_schema(),
 }
 _ADS_REVIEW_JSON_SCHEMA["$defs"] = _ADS_REVIEW_JSON_SCHEMA["items"].pop("$defs")
-_ADS_REVIEW_LABELS = {
-    "pause_ad": "призупинити оголошення", "pause_adset": "призупинити групу",
-    "set_daily_budget": "змінити денний бюджет", "new_ad": "додати оголошення",
-    "stop_campaign": "зупинити кампанію", "nothing": "лишити як є",
-}
 
 
 async def _ads_review_stats(executor, row: dict, yesterday: date) -> dict:
@@ -12652,7 +12670,7 @@ async def _ads_review_stats(executor, row: dict, yesterday: date) -> dict:
     return {
         "campaign": {"total": total, "yesterday": await insights(meta["campaign_id"], daily_range)},
         "adsets": await target_stats(meta["adset_ids"]),
-        "ads": await target_stats(meta["ad_ids"]),
+        "ads": await target_stats(meta.get("ad_ids", [])),
     }
 
 
@@ -12660,19 +12678,20 @@ async def _ads_review_proposal(executor, row, event, state, stats, yesterday_fil
     settings = executor.settings
     fill_change = None if yesterday_fill is None else state["fill_percent"] - yesterday_fill
     context = {
-        "trigger": task_kind or "morning",
+        "trigger": task_kind or "report",
+        "groups": _ads_groups(row),
         "event": {key: str(event.get(key) or "")[:1200] for key in ("title", "date", "description")},
         "creatives": [
             {key: str(item.get(key) or "")[:350] for key in ("hook", "primary_text", "headline")}
-            for item in (row["plan"].get("creatives") or [])[:4] if isinstance(item, dict)
+            for item in (row.get("plan", {}).get("creatives") or [])[:4] if isinstance(item, dict)
         ],
         "destination": meta_ads.campaign_destination(row),
         "daily_budget_uah": row["daily_budget"],
-        "ends_at": row["ends_at"],
+        "ends_at": row.get("ends_at"),
         "fill": {key: state[key] for key in ("spots", "booked", "days_left", "fill_percent")},
         "fill_change_pp": fill_change,
         "paused_targets": row.get("paused_targets", []),
-        "can_reuse_image": bool(row["meta"].get("image_hash")) and "creative_media" not in row["plan"],
+        "can_reuse_image": bool(row["meta"].get("image_hash")) and "creative_media" not in row.get("plan", {}),
         "limits": {
             "daily_uah": settings.targeting_daily_budget_max,
             "event_uah": min(settings.targeting_event_cap,
@@ -12686,14 +12705,14 @@ async def _ads_review_proposal(executor, row, event, state, stats, yesterday_fil
     }
     prompt = (
         "Оціни одну кампанію в Meta. Відповідай лише JSON-масивом за схемою. "
-        "Кожна правка має одне коротке речення why українською. Обирай лише ID зі статистики. "
+        "У першому why напиши один абзац українською: що працює, що ні та одну конкретну "
+        "пропозицію з числом. Обирай лише ID зі статистики. Бюджети груп у контексті в копійках. "
         "Для Direct оцінюй розпочаті розмови і їхню ціну, для link — кліки за посиланням і їхню ціну. "
         "Порожня статистика не дає підстав змінювати рекламу. Не пропонуй повторно призупинити "
-        "paused_targets. За раз пропонуй лише одну зміну бюджету, у гривнях за добу. "
+        "paused_targets. Для перерозподілу дай set_daily_budget для кожної зміненої групи з adset_id, у гривнях за добу. "
         "new_ad можливе лише за can_reuse_image=true, на тому ж зображенні. "
         "Спирайся на факти про подію і чинні оголошення, не вигадуй деталей. "
-        "Самостійно застосовуються паузи та зниження бюджету. Збільшення й нове оголошення "
-        "потребують погодження. Зупинка без погодження — коли подія завтра або зайнято від 80% місць. "
+        "Кожну зміну має підтвердити маркетолог. Пропонуй одну дію. "
         "Якщо нема підстав для дії, поверни одну операцію nothing. Схема: "
         + json.dumps(_ADS_REVIEW_JSON_SCHEMA, ensure_ascii=False)
     )
@@ -12714,119 +12733,173 @@ async def _ads_review_proposal(executor, row, event, state, stats, yesterday_fil
                 raise meta_ads.AdsError("немає зображення для повторного використання")
             if operation["op"] == "set_daily_budget":
                 meta_ads.money(operation["daily_budget"])
-                if any(op["op"] == "set_daily_budget" for op in accepted):
-                    raise meta_ads.AdsError("друга зміна бюджету в одному звіті")
         except (ValidationError, meta_ads.AdsError) as exc:
             reason = "операція поза схемою" if isinstance(exc, ValidationError) else str(exc)
             rejected.append(f"правку {index} відхилено: {reason}")
         else:
             accepted.append(operation)
+    if accepted and not rejected and not (len(accepted) == 1 and accepted[0]["op"] == "nothing"):
+        try:
+            _ads_edit_plan(row, accepted)
+        except meta_ads.AdsError as exc:
+            return [], [str(exc)]
     return accepted, rejected
 
 
-def _ads_review_summary(event, state, row, stats, yesterday_fill):
-    lines = [f"реклама для «{_html_escape(event.get('title') or event['id'])}»"]
-    for label, period in (("вчора", "yesterday"), ("загалом", "total")):
-        insights = stats["campaign"][period]
-        if "error" in insights:
-            lines.append(f"{label}: статистика тимчасово недоступна")
-            continue
-        spent = float(insights.get("spend", 0))
-        metrics = _ads_route_metrics(meta_ads.campaign_destination(row), insights)
-        lines.append(f"{label}: витрачено {spent:g} ₴ · {metrics}")
-    fill = state["fill_percent"]
-    change = ("немає даних за вчора" if yesterday_fill is None
-              else f"{fill - yesterday_fill:+g} в. п. від учора")
-    lines.append(f"заповненість {fill:g}% · {change}")
-    return "\n".join(lines)
+def _ads_groups(row):
+    ids = row["meta"]["adset_ids"]
+    names = row.get("prepared_audiences") or row.get("plan", {}).get("audiences", [])
+    amounts = row.get("adset_cents") or meta_ads.split_budget(row["daily_budget"], len(ids))
+    groups = {}
+    for i, (gid, amount) in enumerate(zip(ids, amounts)):
+        name = names[i].get("name") if i < len(names) else None
+        groups[gid] = {"name": " ".join((name or gid).split())[:80], "cents": amount,
+                       "paused": gid in row.get("paused_targets", [])}
+    return groups
 
 
-async def _ads_review_budget(executor, cid, operation, version, *, retry=False):
-    # Читаємо поточну суму й змінюємо її під одним блокуванням виконавця.
-    async with executor.writing():
-        row = await executor.get(cid)
-        executor.check_review(row, version, operation)
-        daily = meta_ads.money(operation["daily_budget"])
-        current = meta_ads.money(row["daily_budget"])
-        if retry and not (row.get("budget_pending") == operation["daily_budget"] and daily < current):
-            return None
+def _ads_amount(value):
+    return f"{value:,.2f}".rstrip("0").rstrip(".").replace(",", " ").replace(".", ",")
+
+
+def _ads_blocks(lines, tag):
+    # Ріжемо лише між рядками й закриваємо кожен блок окремо.
+    part = []
+    for line in lines:
+        escaped = _html_escape(line)
+        if part and sum(map(len, part)) + len(part) + len(escaped) > 3400:
+            yield f"<{tag}>" + "\n".join(part) + f"</{tag.split()[0]}>"
+            part = []
+        part.append(escaped)
+    if part:
+        yield f"<{tag}>" + "\n".join(part) + f"</{tag.split()[0]}>"
+
+
+def _ads_pages(blocks):
+    page = ""
+    for block in blocks:
+        if page and len(page) + len(block) + 2 > 3800:
+            yield page
+            page = ""
+        page = page + "\n\n" + block if page else block
+    if page:
+        yield page
+
+
+def _ads_report(event, state, row, stats, review, stamp, previous):
+    direct = meta_ads.campaign_destination(row) == "direct"
+    label, unit = ("розмов", "розмови") if direct else ("кліків", "кліку")
+
+    def numbers(data):
+        if "error" in data:
+            return "—", "—", "—"
+        spend = float(data.get("spend") or 0)
+        count = int((meta_ads.conversation_metric(data, "actions") if direct
+                     else data.get("inline_link_clicks")) or 0)
+        cost = (meta_ads.conversation_metric(data, "cost_per_action_type") if direct
+                else data.get("cost_per_inline_link_click"))
+        price = float(cost) if cost is not None else spend / count if count else None
+        return _ads_amount(spend), str(count), _ads_amount(price) if price is not None else "—"
+
+    status = "активна" if row["status"] == "active" else "на паузі"
+    title = _html_escape((event.get("title") or event["id"])[:150])
+    day = date.fromisoformat(event["date"][:10])
+    groups = _ads_groups(row)
+    daily = sum(g["cents"] for g in groups.values() if not g["paused"]) / 100
+    subtitle = f"{status} · {_ads_amount(daily)} ₴/день"
+    start = row.get("started_at") or row.get("activated_at") or row.get("created_at")
+    if start and row.get("ends_at"):
+        first = datetime.fromisoformat(start).astimezone(meta_ads.KYIV).date()
+        last = datetime.fromisoformat(row["ends_at"]).astimezone(meta_ads.KYIV).date()
+        subtitle += f" · день {(stamp.date() - first).days + 1} з {(last - first).days + 1}"
+    blocks = [f"<b>{title} · {day:%d.%m}</b>\n<i>{subtitle}</i>"]
+    if review.get("operations"):
+        why = " ".join(review["operations"][0]["why"].split())
+        blocks.append(f"<blockquote><b>Головне.</b> {_html_escape(why)}</blockquote>")
+
+    total, yesterday = stats["campaign"]["total"], stats["campaign"]["yesterday"]
+    spend, count, price = numbers(total)
+    summary = ("статистика тимчасово недоступна" if "error" in total else
+               f"витрачено {spend} ₴ · {label} {count} · ціна {unit} {price} ₴")
+    spend, count, _ = numbers(yesterday)
+    prior = "статистика недоступна" if "error" in yesterday else f"{spend} ₴ · {label} {count}"
+    if previous is not None:
+        prior += f" · зміна броней {state['booked'] - previous:+d}"
+    blocks.append(f"<b>Загалом</b>\n{summary}\nброні {state['booked']} з {state['spots']} місць"
+                  f" · {state['fill_percent']:.0f}%\n<i>вчора: {prior}</i>")
+
+    lines = [f"{'група':12} {'витр.':>7} {'розм.' if direct else 'клік.':>5} {'ціна':>7}"]
+    for gid, group in groups.items():
+        values = numbers(stats["adsets"][gid]["total"])
+        name = ("Ⅱ " if group["paused"] else "") + group["name"]
+        cells = [v.replace(" ", "") for v in values]
+        if any(len(v) > width for v, width in zip(cells, (7, 5, 7))):
+            lines.extend([name[:34], *[f"  {key} {v}"[:34] for key, v in zip(("витр.", label, "ціна"), values)]])
+        else:
+            lines.append(f"{name[:12]:12} {cells[0]:>7} {cells[1]:>5} {cells[2]:>7}")
+    blocks.extend(_ads_blocks(lines, "pre"))
+    ads = {ad["id"]: ad["name"] for ad in row["meta"].get("ads", [])}
+    if stats["ads"]:
+        lines = ["Оголошення"]
+        for aid, data in stats["ads"].items():
+            spend, count, _ = numbers(data["total"])
+            lines.append(f"{ads.get(aid, aid)[:120]}: {spend} ₴ · {label} {count}")
+        blocks.extend(_ads_blocks(lines, "blockquote expandable"))
+    footer = f"дані Meta на {stamp:%H:%M}"
+    if review.get("operations"):
+        updated = datetime.fromisoformat(review["at"])
+        footer += f" · Claude оновив висновок о {updated:%H:%M}"
+    blocks.append(f"<i>{footer}</i>")
+    return list(_ads_pages(blocks))
+
+
+def _ads_fresh(review, row, now):
+    return (review.get("at") and review.get("control_version") == row.get("control_version", 0)
+            and timedelta(0) <= now - datetime.fromisoformat(review["at"]) < timedelta(hours=12))
+
+
+async def _ads_campaign_report(executor, row, task_kind=""):
+    event = await executor.event(row["event_id"])
+    state = _ads_fill_state(event)
+    yesterday = executor.clock().astimezone(meta_ads.KYIV).date() - timedelta(days=1)
+    stats = await _ads_review_stats(executor, row, yesterday)
+    stamp = executor.clock().astimezone(meta_ads.KYIV)
+    prior = row.get("daily_review") or {}
+    previous = prior if prior.get("day") == yesterday.isoformat() else {}
+    review = row.get("report_review") or {}
+    if not _ads_fresh(review, row, stamp):
         try:
-            if daily == current and row.get("budget_pending") is None:
-                result = {"status": row["status"], "op": "nothing"}
-            else:
-                if daily < current:
-                    await executor.limits(row, await executor.event(row["event_id"]), daily, "auto")
-                result = await executor.change(row, operation, "auto", trusted=retry, review_version=version)
-        except meta_ads.AdsError as exc:
-            await executor.record(cid, "auto", operation["op"], operation, error=str(exc))
-            raise
-        await executor.record(cid, "auto", operation["op"], operation, result)
-        return result
+            ops, rejected = await _ads_review_proposal(executor, row, event, state, stats,
+                                                       previous.get("fill"), task_kind or "report")
+        except Exception:
+            logging.exception("Ads recommendation unavailable for %s", row["id"])
+            ops, rejected = [], []
+        review = {}
+        if ops and not rejected:
+            review = {"id": uuid.uuid4().hex, "at": executor.clock().astimezone(meta_ads.KYIV).isoformat(),
+                      "operations": ops, "control_version": row.get("control_version", 0)}
+            guard = {"id": row["id"], "control_version": row.get("control_version"), "status": row["status"]}
+            saved = await db.ad_campaigns.update_one(guard, {"$set": {"report_review": review}})
+            if not saved.matched_count:
+                raise meta_ads.AdsError("кампанію змінено після початку перевірки. Онови звіт.")
+    pages = _ads_report(event, state, row, stats, review, stamp, previous.get("booked"))
+    cid = row["id"]
+    buttons = []
+    if any(op["op"] != "nothing" for op in review.get("operations", [])):
+        buttons.append(_ad_keyboard(review["id"], ("застосувати пропозицію", "suggest")).inline_keyboard[0])
+    toggle = ("пауза", "pause") if row["status"] == "active" else ("відновити", "resume")
+    buttons.append(_ad_keyboard(cid, ("змінити", "edit"), ("оновити", "refresh")).inline_keyboard[0])
+    buttons.append(_ad_keyboard(cid, toggle, ("зупинити", "stop")).inline_keyboard[0])
+    return pages, InlineKeyboardMarkup(buttons), state
 
 
-async def _ads_apply_review_budget(executor, cid, operation, prior_error, version):
-    if not prior_error:
-        try:
-            return await _ads_review_budget(executor, cid, operation, version)
-        except meta_ads.AdsError as exc:
-            prior_error = exc
-    # Повторюємо лише ту саму вже зарезервовану нижчу суму, без шансу підвищити бюджет.
-    result = await _ads_review_budget(executor, cid, operation, version, retry=True)
-    if result is None:
-        raise prior_error
-    return result
-
-
-async def _ads_apply_review(executor, cid, review, row):
-    lines, approvals = [], []
-    version = review.get("control_version", -1)
-    for index, operation in enumerate(review["operations"]):
-        key = f"{review['day']}:{index}"
-        op = operation["op"]
-        details = _ADS_REVIEW_LABELS[op]
-        if op == "set_daily_budget":
-            details += f" з {row['daily_budget']:g} до {operation['daily_budget']:g} ₴"
-        elif op in ("pause_ad", "pause_adset", "new_ad"):
-            target = operation["ad_id"] if op == "pause_ad" else operation["adset_id"]
-            details += f" ({target})"
-        by = "claude" if op in ("new_ad", "nothing") else "auto"
-        # Після збою використовуємо журнал або збережений запит на погодження.
-        # Зокрема, повтор звіту не створить другий запит на нове оголошення.
-        entry = next((item for item in reversed(row["ops"]) if item["args"].get("review_id") == key), None)
-        pending = next((item for item in row.get("pending_ops", [])
-                        if item["operation"].get("review_id") == key), None)
-        try:
-            prior_error = meta_ads.AdsError(entry["error"]) if entry and entry["error"] else None
-            operation = {**operation, "review_id": key}
-            if pending:
-                result = {"status": "pending", "request_id": pending["id"]}
-            elif entry and not prior_error:
-                result = entry["result"]
-            elif op == "set_daily_budget":
-                result = await _ads_apply_review_budget(executor, cid, operation, prior_error, version)
-            elif prior_error:
-                raise prior_error
-            else:
-                result = await executor.operate(cid, operation, by=by, review_version=version)
-            if result["status"] == "pending":
-                approvals.append({"id": result["request_id"], "label": details})
-            outcome = ("чекає погодження" if result["status"] == "pending"
-                       else "без змін" if result.get("op") == "nothing" or op == "nothing" else "застосовано")
-        except meta_ads.AdsError as exc:
-            if exc.status == 409 and str(exc) == "Інша зміна кампанії ще не завершена":
-                raise
-            outcome = f"відхилено: {exc}"
-            if op == "set_daily_budget" and (await executor.get(cid)).get("budget_pending") == operation["daily_budget"]:
-                outcome = (f"зміну бюджету не завершено: {exc}. "
-                           f"повтори ту саму суму {operation['daily_budget']:g} ₴ через API кампанії")
-        lines.append(_html_escape(f"{details} · {operation['why']} · {outcome}"))
-    lines.extend(_html_escape(reason) for reason in review["rejected"])
-    return {"message": review["summary"] + "\n\n" + "\n".join(lines), "approvals": approvals}
+async def _ads_show_report(message, executor, row):
+    pages, markup, _ = await _ads_campaign_report(executor, row)
+    for i, page in enumerate(pages):
+        await message.reply_text(page, parse_mode="HTML", reply_markup=markup if i == len(pages) - 1 else None)
 
 
 async def _ads_review_campaign(executor, cid: str, today: date, *, task_kind="", send_report=True):
-    day = today.isoformat()
-    yesterday = today - timedelta(days=1)
     name = f"ads_review:{cid}"
     owner = await _acquire_job_lock(name, 120)
     if not owner:
@@ -12834,42 +12907,26 @@ async def _ads_review_campaign(executor, cid: str, today: date, *, task_kind="",
     heartbeat = asyncio.create_task(_heartbeat_job_lock(name, owner, 120, 30))
     try:
         row = await executor.get(cid)
-        review = row.get("daily_review") or {}
-        if review.get("day") != day:
-            if row["status"] != "active":
-                return {"message": "кампанія зараз не активна"}
-            event = await executor.event(row["event_id"])
-            state = _ads_fill_state(event)
-            yesterday_fill = review.get("fill") if review.get("day") == yesterday.isoformat() else None
-            stats = await _ads_review_stats(executor, row, yesterday)
-            proposed, rejected = await _ads_review_proposal(
-                executor, row, event, state, stats, yesterday_fill, task_kind,
-            )
-            review = {
-                "control_version": row.get("control_version", 0),
-                "day": day, "fill": state["fill_percent"], "operations": proposed, "rejected": rejected,
-                "summary": _ads_review_summary(event, state, row, stats, yesterday_fill),
-            }
-            await db.ad_campaigns.update_one({"id": cid}, {"$set": {"daily_review": review}})
-        if not review.get("message"):
-            review.update(await _ads_apply_review(executor, cid, review, row))
-            await db.ad_campaigns.update_one({"id": cid}, {"$set": {"daily_review": review}})
-        if send_report and not review.get("reported"):
+        if row["status"] != "active":
+            return {"message": "кампанія зараз не активна"}
+        prior = row.get("daily_review") or {}
+        if send_report and prior.get("day") == today.isoformat() and prior.get("reported"):
+            return prior
+        try:
+            pages, markup, state = await _ads_campaign_report(executor, row, task_kind)
+        except meta_ads.AdsError as exc:
+            return {"message": _html_escape(str(exc))}
+        review = {"message": "\n\n".join(pages), "day": today.isoformat(),
+                  "booked": state["booked"], "fill": state["fill_percent"]}
+        if send_report:
             if executor.graph.dry:
                 logging.info("Ads dry-run report %s: %s", cid, review["message"])
-                delivered = True
             else:
-                current = await executor.get(cid)
-                pending_ids = {item["id"] for item in current.get("pending_ops", [])}
-                buttons = [
-                    _ad_keyboard(approval["id"], (approval["label"], "do"), ("ні", "drop")).inline_keyboard[0]
-                    for approval in review["approvals"]
-                    if current["status"] == "active" and approval["id"] in pending_ids
-                ]
-                markup = InlineKeyboardMarkup(buttons) if buttons else None
-                delivered = await send_telegram("marketer", review["message"], reply_markup=markup)
-            if delivered:
-                await db.ad_campaigns.update_one({"id": cid}, {"$set": {"daily_review.reported": True}})
+                for i, page in enumerate(pages):
+                    if not await send_telegram("marketer", page, reply_markup=markup if i == len(pages)-1 else None):
+                        return review
+            review["reported"] = True
+            await db.ad_campaigns.update_one({"id": cid}, {"$set": {"daily_review": review}})
         return review
     finally:
         heartbeat.cancel()
@@ -12877,9 +12934,271 @@ async def _ads_review_campaign(executor, cid: str, today: date, *, task_kind="",
         await _release_job_lock(name, owner)
 
 
+_ADS_EDIT_FIELDS = {
+    "budget": ("бюджет", "Вкажи суму на день для всієї кампанії або окремих груп."),
+    "audience": ("аудиторії", "Яким групам змінити бюджет або вимкнути показ? Вік лишається 19–37."),
+    "media": ("текст і відео", "Вкажи групу та текст нового оголошення або посилання на інший Reels."),
+    "dates": ("дати показу", "До якої дати й години продовжити показ?"),
+    "disable": ("вимкнути групу", "Яку групу вимкнути?"),
+}
+
+
+async def _ads_edit_menu(message, row, executor, field="edit", prior=None):
+    event = await executor.event(row["event_id"])
+    title = event.get("title") or event["id"]
+    buttons = [(v[0], k) for k, v in _ADS_EDIT_FIELDS.items()] + [("назад", "refresh")]
+    lines = [f"Що змінити в {title}?"]
+    if field in _ADS_EDIT_FIELDS:
+        lines.append(_ADS_EDIT_FIELDS[field][1])
+        lines.extend(f"• {g['name']} · " + ("вимкнено" if g["paused"] else f"{g['cents']/100:g} ₴/день")
+                     for g in _ads_groups(row).values())
+    else:
+        lines.append("Напиши чи надиктуй у відповідь, наприклад «жінкам 200, загальну вимкни».")
+    sent = await message.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([
+        _ad_keyboard(row["id"], *buttons[i:i+2]).inline_keyboard[0] for i in range(0, len(buttons), 2)
+    ]))
+    prompt = {"chat": sent.chat_id, "message": sent.message_id, "field": field,
+              "at": executor.clock().isoformat(), "prior": prior or [], "version": row.get("control_version", 0)}
+    # Без прямої відповіді текст має стосуватися лише останнього відкритого меню.
+    await db.ad_campaigns.update_many({"edit_prompt.chat": sent.chat_id, "dry_run": executor.graph.dry},
+                                      {"$unset": {"edit_prompt": ""}})
+    await db.ad_campaigns.update_one({"id": row["id"]}, {"$set": {"edit_prompt": prompt},
+                                                         "$unset": {"edit_preview": ""}})
+
+
+async def _ads_edit_reply(update, text):
+    message = update.message
+    reply = getattr(message, "reply_to_message", None)
+    if not text or not getattr(message, "chat_id", None):
+        return False
+    if not reply and (text.lower() in TELEGRAM_TEXT_ACTIONS or FINANCE_TEXT_VERBS.search(text)
+                      or _is_ads_launch_text(text) or re.fullmatch(r"\d{6}", text)):
+        return False
+    query = {"edit_prompt.chat": message.chat_id}
+    if reply:
+        query["edit_prompt.message"] = reply.message_id
+    row = await db.ad_campaigns.find_one(query, {"_id": 0, "ops": 0}, sort=[("edit_prompt.message", -1)])
+    if not row or not await _telegram_is_marketer(update):
+        return False
+    executor = await _ads_executor()
+    prompt = row["edit_prompt"]
+    if (row["dry_run"] != executor.graph.dry or row["status"] not in ("active", "paused")
+            or prompt["version"] != row.get("control_version", 0)
+            or executor.clock() - datetime.fromisoformat(prompt["at"]) >= timedelta(minutes=15)):
+        if reply:
+            await message.reply_text("Відкрий «змінити» ще раз. Дані могли змінитися.")
+        return bool(reply)
+    if not reply and prompt["field"] == "edit" and not re.search(
+            r"бюджет|груп|аудитор|вимкн|продовж|оголош|жінкам|reel|рілс", text, re.I):
+        return False
+    context = {"request": text, "field": prompt["field"], "previous": prompt["prior"],
+               "groups": _ads_groups(row), "ads": row["meta"].get("ads", []),
+               "ends_at": row["ends_at"], "reels": "creative_media" in row["plan"],
+               "creatives": row["plan"].get("creatives", [])}
+    instruction = (
+        "Розбери лише явні вказівки маркетолога. Поверни повний JSON-масив від 1 до 5 правок "
+        "з урахуванням previous. Якщо запит неоднозначний чи непідтримуваний, поверни []. "
+        "Лише наявні ID. Бюджети груп у контексті в копійках, у відповіді гривні на день. "
+        "Вік 19–37 та склад аудиторій не змінюй. Операції: set_daily_budget (daily_budget для всієї "
+        "кампанії або з adset_id для групи), pause_adset (adset_id), pause_ad (ad_id), "
+        "extend (ends_at ISO 8601 з київським зміщенням), new_ad (adset_id і для reels поле reel_url "
+        "з запиту, інакше creative з hook, primary_text, headline та cta «забронювати» або «дізнатися більше»)."
+    )
+    try:
+        raw = await _llm_text(instruction, json.dumps(context, ensure_ascii=False), claude_only=True)
+        ops = _ads_llm_json(raw)
+        if isinstance(ops, dict):
+            ops = [ops]
+        if isinstance(ops, list) and any(isinstance(o, dict) and o.get("op") == "stop_campaign" for o in ops):
+            raise meta_ads.AdsError("Для зупинки кампанії скористайся кнопкою «зупинити».")
+        await _ads_preview(message, executor, row, ops, prompt)
+    except meta_ads.AdsError as exc:
+        await message.reply_text(f"Зміни не підготовлено. {_ads_error_text(exc)}")
+    return True
+
+
+def _ads_edit_plan(row, ops):
+    if not isinstance(ops, list) or not 1 <= len(ops) <= _ADS_REVIEW_MAX_OPS:
+        raise meta_ads.AdsError("Уточни, що саме змінити.")
+    groups = _ads_groups(row)
+    amounts = {k: g["cents"] for k, g in groups.items()}
+    paused = set(row.get("paused_targets", []))
+    before = sum(v for k, v in amounts.items() if k not in paused)
+    edits, notes, budgets = [], [], set()
+    ads = {a["id"]: a["name"] for a in row["meta"].get("ads", [])}
+    end = row["ends_at"]
+    invalid = meta_ads.AdsError("Перевір групу, суму й тип зміни. Вік аудиторії лишається 19–37.")
+    for item in ops:
+        if not isinstance(item, dict):
+            raise invalid
+        op = item.get("op")
+        gid = item.get("adset_id")
+        if "adset_id" in item and (not isinstance(gid, str) or gid not in groups or gid in paused):
+            raise invalid
+        fields = set(item) - {"op", "why"}
+        if op == "set_daily_budget" and fields in ({"daily_budget"}, {"daily_budget", "adset_id"}):
+            value = meta_ads.money(item["daily_budget"])
+            if not value or gid in budgets or None in budgets or (gid is None and budgets):
+                raise invalid
+            budgets.add(gid)
+            if gid is not None:
+                amounts[gid] = int(value * 100)
+        elif op == "pause_adset" and fields == {"adset_id"}:
+            paused.add(gid)
+            edits.append({"op": op, "adset_id": gid})
+        elif op == "pause_ad" and fields == {"ad_id"}:
+            aid = item["ad_id"]
+            if not isinstance(aid, str) or aid not in row["meta"]["ad_ids"] or aid in paused:
+                raise invalid
+            paused.add(aid)
+            notes.append(f"{ads.get(aid, aid)}: показ → вимкнено")
+            edits.append({"op": op, "ad_id": aid})
+        elif op == "extend" and fields == {"ends_at"} and end == row["ends_at"]:
+            try:
+                dt = datetime.fromisoformat(item["ends_at"])
+                old = datetime.fromisoformat(end)
+                if dt.utcoffset() is None or dt <= old:
+                    raise invalid
+                dt = dt.astimezone(meta_ads.KYIV)
+            except (ValueError, TypeError, OverflowError):
+                raise invalid from None
+            end = dt.isoformat()
+            notes.append(f"{old:%d.%m %H:%M} → {dt:%d.%m %H:%M}")
+            edits.append({"op": op, "ends_at": end})
+        elif op == "new_ad" and gid:
+            if "creative_media" in row["plan"]:
+                link = item.get("reel_url")
+                if fields != {"adset_id", "reel_url"} or not isinstance(link, str) or not meta_ads.reel_from_url(link):
+                    raise invalid
+                detail = link
+            else:
+                if fields != {"adset_id", "creative"}:
+                    raise invalid
+                try:
+                    creative = _AdsReviewCreative.model_validate(item["creative"])
+                except ValidationError:
+                    raise invalid from None
+                detail = "\n".join(creative.model_dump(exclude_none=True).values())
+            notes.append(f"{groups[gid]['name']}: додати оголошення →\n{detail}")
+            edits.append({k: v for k, v in item.items() if k != "why"})
+        elif op == "stop_campaign" and not fields and len(ops) == 1:
+            paused.update(groups)
+            notes.append("кампанія → зупинено")
+            edits.append({"op": op})
+        else:
+            raise invalid
+    if budgets & paused or any(e["op"] == "new_ad" and e["adset_id"] in paused for e in edits):
+        raise invalid
+    if None in budgets:
+        live = [k for k in groups if k not in paused]
+        if not live:
+            raise invalid
+        amounts = {k: g["cents"] for k, g in groups.items()}
+        amounts.update(zip(live, meta_ads.split_budget(next(o["daily_budget"] for o in ops
+                                                           if o["op"] == "set_daily_budget"), len(live))))
+    lines = []
+    for k, g in groups.items():
+        old = "вимкнено" if g["paused"] else _ads_amount(g["cents"]/100)
+        new = "вимкнено" if k in paused else _ads_amount(amounts[k]/100) + " ₴/день"
+        name = g["name"]
+        if len(name) > 12 or sum(other["name"] == name for other in groups.values()) > 1:
+            lines.append(f"{name} · …{k[-5:]}")
+            name = ""
+        lines.append(f"{name:12} {old} → {new}")
+    after = sum(v for k, v in amounts.items() if k not in paused)
+    lines.append(f"{'разом':12} {_ads_amount(before/100)} → {_ads_amount(after/100)} ₴/день")
+    if budgets:
+        edits.insert(0, {"op": "set_daily_budget", "daily_budget": sum(amounts.values())/100,
+                         "adset_cents": list(amounts.values())})
+    edits.sort(key=lambda e: e["op"] != "pause_adset")
+    return edits, end, lines + notes
+
+
+async def _ads_preview(message, executor, row, ops, prompt=None):
+    edits, end, lines = _ads_edit_plan(row, ops)
+    for edit in edits:
+        if edit["op"] == "new_ad" and "creative" in edit:
+            event = await executor.event(row["event_id"])
+            url = meta_ads.landing_url(event) if meta_ads.campaign_destination(row) == "link" else None
+            meta_ads.creative_data(edit["creative"], url, row["meta"].get("image_hash"))
+    if any(e["op"] in ("set_daily_budget", "extend") for e in edits):
+        daily = next((e["daily_budget"] for e in edits if e["op"] == "set_daily_budget"), row["daily_budget"])
+        await executor.check_budget({**row, "ends_at": end}, await executor.event(row["event_id"]), daily, executor.clock())
+        lines.append("межа витрат не перевищена")
+    text = "<b>Стане так</b>\n<pre>" + _html_escape("\n".join(lines)) + "</pre>"
+    if len(text) > 3800:
+        raise meta_ads.AdsError("Забагато тексту для підтвердження. Розділи зміни.")
+    key = uuid.uuid4().hex
+    preview = {"id": key, "ops": ops, "version": row.get("control_version", 0), "at": executor.clock().isoformat()}
+    guard = {"id": row["id"], "status": row["status"], "control_version": row.get("control_version")}
+    if prompt:
+        guard["edit_prompt.message"] = prompt["message"]
+    saved = await db.ad_campaigns.update_one(guard, {"$set": {"edit_preview": preview}, "$unset": {"edit_prompt": ""}})
+    if not saved.matched_count:
+        raise meta_ads.AdsError("Кампанію змінено. Онови звіт.")
+    await message.reply_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup([
+        _ad_keyboard(key, ("застосувати", "apply"), ("скасувати", "dismiss")).inline_keyboard[0],
+        _ad_keyboard(key, ("ще змінити", "again")).inline_keyboard[0],
+    ]))
+
+
+async def _ads_edit_callback(message, executor, action, target):
+    if action in ("edit", "refresh", *_ADS_EDIT_FIELDS):
+        row = await executor.get(target)
+    else:
+        field = "report_review" if action == "suggest" else "edit_preview"
+        row = await db.ad_campaigns.find_one({"dry_run": executor.graph.dry, field + ".id": target}, {"_id": 0})
+    if (not row or row["status"] not in ("active", "paused") or row.get("activation_pending")
+            or row["status"] == "paused" and not row.get("activated_at")):
+        raise meta_ads.AdsError("Онови звіт про кампанію.")
+    if action == "refresh":
+        await db.ad_campaigns.update_one({"id": row["id"]}, {"$unset": {"edit_prompt": ""}})
+        return await _ads_show_report(message, executor, row)
+    if action == "suggest":
+        review = row["report_review"]
+        if not _ads_fresh(review, row, executor.clock()):
+            raise meta_ads.AdsError("Висновок застарів. Онови звіт.")
+        return await _ads_preview(message, executor, row, [o for o in review["operations"] if o["op"] != "nothing"])
+    if action in ("edit", *_ADS_EDIT_FIELDS):
+        return await _ads_edit_menu(message, row, executor, action)
+    preview = row["edit_preview"]
+    guard = {"id": row["id"], "edit_preview.id": target}
+    claimed = await db.ad_campaigns.update_one(guard, {"$unset": {"edit_preview": ""}})
+    if not claimed.modified_count:
+        raise meta_ads.AdsError("Цю правку вже закрито.")
+    if action == "dismiss":
+        return await message.reply_text("Скасовано.")
+    if action == "again":
+        return await _ads_edit_menu(message, row, executor, prior=preview["ops"])
+    async with executor.writing():
+        current = await executor.get(row["id"])
+        if (current.get("control_version", 0) != preview["version"] or current["status"] != row["status"]
+                or current.get("activation_pending")
+                or executor.clock() - datetime.fromisoformat(preview["at"]) >= timedelta(minutes=15)):
+            raise meta_ads.AdsError("Дані змінилися або час підтвердження минув. Онови звіт.")
+        edits, _, _ = _ads_edit_plan(current, preview["ops"])
+        for index, edit in enumerate(edits):
+            try:
+                if edit["op"] == "set_daily_budget":
+                    await executor.limits(current, await executor.event(current["event_id"]), edit["daily_budget"], "vo")
+                result = await executor.change(current, edit, "vo", trusted=True,
+                                               adset_cents=edit.get("adset_cents"))
+            except meta_ads.AdsError as exc:
+                await executor.record(row["id"], "vo", edit["op"], edit, error=str(exc))
+                if index:
+                    raise meta_ads.AdsError(f"Виконано {index} з {len(edits)}. {_ads_error_text(exc)}") from exc
+                raise
+            await executor.record(row["id"], "vo", edit["op"], edit, result)
+            current = await executor.get(row["id"])
+    stamp = executor.clock().astimezone(meta_ads.KYIV)
+    await message.reply_text(f"Готово. Meta прийняла зміни о {stamp:%H:%M}.",
+                             reply_markup=_ad_keyboard(row["id"], ("оновити", "refresh")))
+
+
+
 async def _ads_daily_reviews(now: datetime):
     now = now.astimezone(meta_ads.KYIV)
-    if now.hour < 10:
+    if now.hour < 22:
         return
     executor = await _ads_executor(review=True)
     if not telegram_app and not executor.graph.dry:
@@ -12921,10 +13240,10 @@ async def _ads_review_for_task(event_id: str, kind: str):
     if not row:
         return None
     now = executor.clock().astimezone(meta_ads.KYIV)
-    review = await _ads_review_campaign(executor, row["id"], now.date(), task_kind=kind, send_report=now.hour >= 10)
+    review = await _ads_review_campaign(executor, row["id"], now.date(), task_kind=kind, send_report=False)
     if review is None:
         raise meta_ads.AdsError("Перевірка реклами ще триває", 409)
-    return {"campaign_id": row["id"], "output": html.unescape(review["message"])}
+    return {"campaign_id": row["id"], "output": html.unescape(re.sub(r"<[^>]+>", "", review["message"]))}
 
 
 ADS_WATCH_EVERY = timedelta(minutes=15)
