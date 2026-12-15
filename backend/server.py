@@ -2608,7 +2608,7 @@ async def telegram_help_command(update, context):
     await update.message.reply_text(
         "кнопки знизу: «сьогодні»—задачі на день, «реклама»—що крутиться і скільки витрачено, "
         "«відкрити poriadok»—застосунок.\n\n"
-        "щоб запустити рекламу, напиши або скажи «запусти рекламу на» і назву події.\n\n"
+        "для нової кампанії натисни «Реклама» → «＋ Нова реклама» або напиши чи скажи «запусти рекламу на» і назву події.\n\n"
         "командою: /overdue протерміноване, /recurring постійні витрати, "
         "/mute і /unmute сповіщення, /unlink відвʼязати цей чат.\n\n"
         "під чернеткою: «підходить»—беру як є, «переробити»—скласти інакше, "
@@ -11555,7 +11555,7 @@ def _ads_draft_filter(run):
 
 
 async def _send_reels_plan(run, reply_to=None):
-    keyboard = _reels_keyboard(run, ("запустити рекламу", "ok"), ("змінити план", "edit"))
+    keyboard = _reels_keyboard(run, ("Погодити план", "ok"), ("змінити план", "edit"))
     # У телеграм іде коротка версія плану: пояснення лишаються в застосунку.
     plan = run.get("plan")
     body = _render_campaign_plan(plan, short=True) if isinstance(plan, dict) and plan else run["output"]
@@ -11707,6 +11707,8 @@ async def _ads_pick_event(message, events: list, text: str) -> None:
         tail = f" · {day:%d.%m} · вільно {_event_fill_state(event)['left']}"
         rows.append([InlineKeyboardButton(f"{(event.get('title') or 'подія')[:40]}{tail}",
                                           callback_data=f"ad:new:{event['id']}")])
+    if len(events) > 8:
+        rows.append([_ads_nav("Усі події", "pick")])
     await message.reply_text(text, reply_markup=InlineKeyboardMarkup(rows))
 
 
@@ -11736,7 +11738,7 @@ async def _telegram_ads_launch(message, event: dict, request: str = "") -> None:
     await _ads_close_outdated(executor)
     running = await db.ad_campaigns.find_one({
         "event_id": event["id"], "dry_run": executor.graph.dry,
-        "$or": [{"status": "active"}, {"status": "paused", "activated_at": {"$ne": None}}],
+        "$or": [{"activation_pending": True, "status": "paused"}, {"status": "active"}, {"status": "paused", "activated_at": {"$ne": None}}],
     }, {"status": 1})
     if running:
         state = "вже крутиться" if running["status"] == "active" else "вже є, стоїть на паузі"
@@ -12009,7 +12011,7 @@ async def _telegram_ad_prepare(message, context, run: dict, executor):
             await db.task_runs.update_one(_ads_draft_filter(run), {"$unset": {"ads_photo_file_id": ""}})
             await _ask_for_ad_input(message, run, "photo", "не вдалося завантажити фото. надішли його ще раз")
             return
-    await message.reply_text("збираю кампанію в Meta. гроші підуть лише після кнопки «запустити»")
+    await message.reply_text("збираю кампанію в Meta. показ увімкнеться після натискання «Запустити рекламу»")
     try:
         row = await executor.create(run["id"], image_bytes, revision=run.get("ads_revision"))
     except meta_ads.ReelsRejected as exc:
@@ -12069,7 +12071,7 @@ async def _telegram_ad_summary(message, row: dict, title: str):
         summary += "\n\nне знайдено серед спеціальних аудиторій Meta: " + ", ".join(row["unmatched_custom_audiences"])
     if row.get("skipped_audiences"):
         summary += "\nгрупи без знайдених теплих аудиторій пропущено: " + ", ".join(row["skipped_audiences"])
-    keyboard = _ad_keyboard(row["id"], ("запустити", "start"), ("переробити", "redo"), ("скасувати", "cancel"))
+    keyboard = _ad_keyboard(row["id"], ("Запустити рекламу", "start"), ("переробити", "redo"), ("скасувати", "cancel"))
     for offset in range(0, len(summary), 3800):
         await message.reply_text(summary[offset:offset + 3800],
                                  reply_markup=keyboard if offset + 3800 >= len(summary) else None)
@@ -12249,86 +12251,115 @@ async def telegram_ads_command(update, context):
     if not await _telegram_is_marketer(update):
         await update.message.reply_text("меню реклами доступне лише маркетологу")
         return
+    await db.ad_campaigns.update_many({"edit_prompt.chat": update.effective_chat.id}, {"$unset": {"edit_prompt": ""}})
+    await _ads_menu(update.message)
+
+
+def _ads_nav(label, action, target="0"):
+    return InlineKeyboardButton(label, callback_data=f"ad:{action}:{target}")
+
+
+def _ads_page(rows, action, page, total):
+    links = []
+    if page:
+        links.append(_ads_nav("← Попередні", action, page - 1))
+    if (page + 1) * 8 < total:
+        links.append(_ads_nav("Наступні →", action, page + 1))
+    if links:
+        rows.append(links)
+
+
+async def _ads_menu(message, section="menu", page=0, refresh=False):
     executor = await _ads_executor()
     await _ads_close_outdated(executor)
     campaigns = await db.ad_campaigns.find({
-        "dry_run": executor.graph.dry,
-        "$or": [{"status": "active"}, {"status": "paused"}],
+        "dry_run": executor.graph.dry, "status": {"$in": ["active", "paused"]},
     }, {"_id": 0, "ops": 0, "plan": 0}).sort("created_at", -1).to_list(None)
-    shown = set()
-    shown_proposal = False
+    live, prepared = {}, {}
     for row in campaigns:
-        event = await db.events.find_one({"id": row["event_id"]}, {"title": 1})
-        title = (event or {}).get("title") or row["event_id"]
-        active = row["status"] == "active"
-        # Кампанія, зібрана через API, ще не проходила погодження в телеграмі,
-        # тому їй потрібна кнопка першого запуску, а не «відновити».
-        if row.get("activation_pending"):
-            status = "запуск ще не підтверджено"
-            retry = "resume" if row.get("activated_at") else "start"
-            buttons = (("звірити й повторити запуск", retry), ("зупинити", "stop"))
-        elif not active and not row.get("activated_at"):
-            run = await db.task_runs.find_one({"id": row["run_id"], "status": "draft"}, {"_id": 1})
-            # Попередні спроби лишаються на паузі й нічого не витрачають.
-            # Показуємо лише найсвіжішу пропозицію, щоб меню не перетворилось на стрічку.
-            if not run or shown_proposal:
-                continue
-            shown_proposal = True
-            status = "запуск ще не підтверджено"
-            buttons = (("запустити", "start"), ("скасувати", "cancel"))
+        if row.get("activation_pending") or row.get("activated_at") or row["status"] == "active":
+            live[row["id"]] = row
         else:
-            shown.add(row["event_id"])
-            try:
-                await _ads_show_report(update.message, executor, await executor.get(row["id"]))
-            except meta_ads.AdsError as exc:
-                await update.message.reply_text(_ads_error_text(exc))
-            continue
-        shown.add(row["event_id"])
-        parts = [f"«{title}» · {status} · {row['daily_budget']:g} ₴/день"]
-        try:
-            report = await executor.card_stats(row)
-            if report["adset_stats"]:
-                parts.append(f"Групи за {date.fromisoformat(report['adset_stats_date']):%d.%m.%Y}")
-            def numbers(entry):
-                cost = entry["cost_per_conversation"]
-                cost_text = f"{cost:.2f} ₴".replace(".", ",") if cost is not None else "—"
-                spend = f"{entry['spend']:.2f} ₴".replace(".", ",")
-                return (f"Витрати {spend} · покази {entry['impressions']} · "
-                        f"охоплення {entry['reach']} · кліки {entry['clicks']}\n"
-                        f"Розпочаті розмови {entry['conversations']} · ціна розмови {cost_text}")
-
-            for group in report["adset_stats"]:
-                if group.get("error"):
-                    parts.append(f"{group['name']}\n{group['error']}")
-                    continue
-                parts.append(f"{group['name']}\n{numbers(group)}")
-                # Два оголошення в групі порівнюються лише окремо по кожному.
-                for ad in group.get("ads") or []:
-                    body = ad["error"] if ad.get("error") else numbers(ad)
-                    parts.append(f"оголошення «{ad['name']}»\n{body}")
-        except meta_ads.AdsError:
-            parts.append("Статистика груп тимчасово недоступна.")
-        card = "\n\n".join(parts)
-        for offset in range(0, len(card), 3800):
-            await update.message.reply_text(card[offset:offset + 3800], reply_markup=(
-                _ad_keyboard(row["id"], *buttons) if offset + 3800 >= len(card) else None))
-    if shown:
-        return
-    events = await _ads_launchable_events()
-    if events:
-        lines, buttons = [], []
-        for event in events[:8]:
-            state = _ads_fill_state(event)
-            name = " ".join((event.get("title") or "подія").split())
-            day = date.fromisoformat(event["date"][:10])
-            lines.append(f"{name[:15]:15} {day:%d.%m}  {state['booked']} з {state['spots']}")
-            buttons.append(InlineKeyboardButton(name[:40], callback_data=f"ad:new:{event['id']}"))
-        table = _html_escape("\n".join(lines))
-        await update.message.reply_text(f"Зараз реклама не крутиться.\nНайближчі події\n<pre>{table}</pre>\nДля якої запустити?",
-                                        parse_mode="HTML", reply_markup=InlineKeyboardMarkup(
-                                            [buttons[i:i+2] for i in range(0, len(buttons), 2)]))
+            prepared.setdefault(row["run_id"], row)
+    by_event = {r["event_id"]: r for r in live.values()}
+    drafts = {}
+    async for run in db.task_runs.find({
+        "status": "draft", "$or": [{"ads_revision": {"$exists": True}}, {"id": {"$in": list(prepared)}}],
+    }, {"id": 1, "event_id": 1}).sort("created_at", -1):
+        eid = run["event_id"]
+        if eid not in by_event and (eid not in drafts or not drafts[eid]):
+            drafts[eid] = prepared.get(run["id"])
+    ids = list(set(by_event) | set(drafts))
+    query = {"id": {"$in": ids}}
+    if section == "pick":
+        query = {"cancelled": {"$ne": True}, "archived": {"$ne": True}, "date": {"$gte": _today_kyiv()}}
+    events = {e["id"]: e async for e in db.events.find(query, {"_id": 0}).sort([("date", 1), ("id", 1)])}
+    rows, lines = [], []
+    if section == "menu":
+        rows.append([_ads_nav("＋ Нова реклама", "pick")])
+        items = [(r["event_id"], r) for r in live.values()]
+        total = sum(r["daily_budget"] for r in live.values()
+                    if r["status"] == "active" and not r.get("activation_pending"))
+        lines = ["Реклама", f"Бюджет активних кампаній · {_ads_amount(total)} грн/день"]
+        if any(r.get("activation_pending") for r in live.values()):
+            lines.append("У суму не входять непідтверджені запуски. Meta вже може показувати ці оголошення.")
+        if not items:
+            lines.append("Немає активних кампаній чи кампаній на паузі.")
+    elif section == "drafts":
+        lines = ["Чернетки" if drafts else "Немає чернеток."]
+        items = [(eid, None) for eid in drafts]
     else:
-        await update.message.reply_text("Зараз реклама не крутиться. Немає найближчих подій для запуску.")
+        lines = ["Яку подію рекламуємо?" if events else "Немає найближчих подій."]
+        items = [(eid, by_event.get(eid)) for eid in events]
+        # Спершу події, для яких можна підготувати план.
+        items.sort(key=lambda pair: bool(pair[1] or _ads_stop_reason(_ads_fill_state(events[pair[0]]))))
+    page = min(page, max(0, (len(items) - 1) // 8))
+    for eid, row in items[page * 8:page * 8 + 8]:
+        event = events.get(eid, {})
+        state = _ads_fill_state(event) if event else None
+        title = " ".join((event.get("title") or eid).split())[:38]
+        if event.get("date"):
+            title = f"{date.fromisoformat(event['date'][:10]):%d.%m} · {title}"
+        if row:
+            pending = row.get("activation_pending")
+            status = "запуск ще не підтверджено" if pending else (
+                "активна" if row["status"] == "active" else "на паузі")
+            lines.append(f"\n{title} · {status}")
+            if section == "menu":
+                spend = row.get("spent_total")
+                if refresh:
+                    try:
+                        spend = (await executor.stats(row)).get("maximum", {}).get("spend")
+                    except meta_ads.AdsError:
+                        spend = None
+                cost = f"{_ads_amount(float(spend))} грн" if spend not in (None, "") else "немає даних"
+                lines.append(f"{_ads_amount(row['daily_budget'])} грн/день · витрачено {cost}")
+                if state and state["spots"]:
+                    lines.append(f"Заброньовано {state['booked']} із {state['spots']}")
+            rows.append([_ads_nav("Керувати · " + title, "detail", row["id"])])
+        else:
+            reason = ("подія недоступна" if not event or event.get("archived") or event.get("cancelled")
+                      else _ads_stop_reason(state))
+            if reason:
+                lines.append(f"\n{title} · {reason}")
+                continue
+            if eid in drafts:
+                title = "Чернетка · " + title
+            if state["spots"]:
+                title += f" · вільно {state['left']}"
+            ready = drafts.get(eid)
+            rows.append([_ads_nav(title, "prepared", ready["id"]) if ready else _ads_nav(title, "new", eid)])
+    _ads_page(rows, section, page, len(items))
+    if section == "menu":
+        if drafts:
+            rows.append([_ads_nav(f"Чернетки · {len(drafts)}", "drafts")])
+        if items:
+            if not refresh:
+                lines.append("\nВитрати за останнім звітом.")
+            rows.append([_ads_nav("Оновити статистику", "stats", page)])
+    else:
+        rows.append([_ads_nav("← До реклами", "menu")])
+    await message.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(rows))
 
 
 async def telegram_ads_callback(update, context):
@@ -12347,7 +12378,9 @@ async def telegram_ads_callback(update, context):
         "stop": ("stop_campaign", "кампанію зупинено"),
     }
     editing = {"edit", "refresh", "suggest", "apply", "dismiss", "again", *_ADS_EDIT_FIELDS}
-    if len(parts) != 3 or parts[1] not in (operations.keys() | editing | {"new", "extend", "do", "drop"}) or not parts[2]:
+    navigation = {"menu", "pick", "drafts", "stats"}
+    actions = {"new", "extend", "do", "drop", "detail", "finish", "keep", "prepared"}
+    if len(parts) != 3 or parts[1] not in (operations.keys() | editing | navigation | actions) or not parts[2]:
         await query.answer("невідома дія")
         return
     _, action, target = parts
@@ -12362,8 +12395,14 @@ async def telegram_ads_callback(update, context):
         await query.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(remaining) if remaining else None)
 
     try:
+        if action in navigation:
+            if not target.isdecimal() or len(target) > 6:
+                return
+            await db.ad_campaigns.update_many({"edit_prompt.chat": message.chat_id}, {"$unset": {"edit_prompt": ""}})
+            return await _ads_menu(message, "menu" if action == "stats" else action, int(target), action == "stats")
         if action == "new":
-            event = await db.events.find_one({"id": target}, {"_id": 0})
+            await db.ad_campaigns.update_many({"edit_prompt.chat": message.chat_id}, {"$unset": {"edit_prompt": ""}})
+            event = await db.events.find_one({"id": target, "archived": {"$ne": True}}, {"_id": 0})
             if event:
                 await _telegram_ads_launch(message, event)
             else:
@@ -12406,8 +12445,43 @@ async def telegram_ads_callback(update, context):
             await message.reply_text(f"показ продовжено до {end:%d.%m.%Y} о {end:%H:%M} за Києвом")
             await query.edit_message_reply_markup(reply_markup=None)
             return
+        if action in ("finish", "keep"):
+            pending = await db.ad_campaigns.find_one_and_update(
+                {"dry_run": executor.graph.dry, "stop_prompt.id": target},
+                {"$unset": {"stop_prompt": ""}}, projection={"id": 1, "stop_prompt": 1})
+            if not pending:
+                return await message.reply_text("Цей запит уже закрито.")
+            if action == "keep":
+                await query.edit_message_reply_markup(reply_markup=None)
+                return await message.reply_text("Кампанію залишено без змін.")
+            target = pending["id"]
         cid = target
         row = await executor.get(cid)
+        if action == "prepared":
+            run = await db.task_runs.find_one({"id": row["run_id"], "status": "draft"}, {"id": 1})
+            if not run or row["status"] != "paused" or row.get("activated_at") or row.get("activation_pending"):
+                return await _ads_menu(message)
+            event = await executor.event(row["event_id"])
+            if event.get("archived") or event.get("cancelled") or _ads_stop_reason(_ads_fill_state(event)):
+                return await _ads_menu(message, "pick")
+            return await _telegram_ad_summary(message, row, event.get("title") or event["id"])
+        if action == "detail":
+            if row["status"] not in ("active", "paused"):
+                return await _ads_menu(message)
+            if row.get("activation_pending"):
+                retry = "resume" if row.get("activated_at") else "start"
+                event = await executor.event(row["event_id"])
+                return await message.reply_text(
+                    f"«{event.get('title')}» · запуск ще не підтверджено",
+                    reply_markup=InlineKeyboardMarkup([
+                        [_ads_nav("Звірити й повторити запуск", retry, cid)],
+                        [_ads_nav("Завершити кампанію", "stop", cid)], [_ads_nav("← До реклами", "menu")]]))
+            return await _ads_edit_callback(message, executor, "refresh", cid)
+        if action == "finish":
+            prompt = pending["stop_prompt"]
+            if (prompt["version"] != row.get("control_version", 0)
+                    or executor.clock() - datetime.fromisoformat(prompt["at"]) >= timedelta(minutes=15)):
+                return await message.reply_text("Підтвердження застаріло. Відкрий «Реклама» ще раз.")
         status = row["status"]
         launched = bool(row.get("activated_at"))
         proposal = not launched and (status == "paused" or row.get("activation_pending"))
@@ -12419,14 +12493,27 @@ async def telegram_ads_callback(update, context):
         if (status not in ("active", "paused")
                 or action == "resume" and (not launched or status != "paused" and not row.get("activation_pending"))
                 or action == "pause" and status != "active"
-                or action == "stop" and not (launched or status == "active")):
+                or action in ("stop", "finish") and not (launched or status == "active" or row.get("activation_pending"))):
             await message.reply_text("стан кампанії змінився. відкрий «реклама»")
             return
 
+        if action == "stop":
+            event = await db.events.find_one({"id": row["event_id"]}, {"title": 1})
+            title = (event or {}).get("title") or row["event_id"]
+            key = uuid.uuid4().hex
+            await db.ad_campaigns.update_one({"id": cid}, {"$set": {"stop_prompt": {
+                "id": key, "at": executor.clock().isoformat(), "version": row.get("control_version", 0)}}})
+            return await message.reply_text(
+                f"Завершити кампанію «{title}»? Відновити її в Порядку буде неможливо.",
+                reply_markup=InlineKeyboardMarkup([[_ads_nav("Так, завершити", "finish", key)],
+                                                   [_ads_nav("Залишити без змін", "keep", key)]]))
+        if action == "finish":
+            action = "stop"
         op, reply_text = operations[action]
         if op == "activate":
-            state = _event_fill_state(await executor.event(row["event_id"]))
-            reason = _ads_stop_reason(state)
+            event = await executor.event(row["event_id"])
+            state = _event_fill_state(event)
+            reason = "подію скасовано або архівовано" if event.get("cancelled") or event.get("archived") else _ads_stop_reason(state)
             if reason:
                 await message.reply_text(f"показ недоступний · {reason}")
                 return
@@ -12442,7 +12529,8 @@ async def telegram_ads_callback(update, context):
                 reply_text = result["message"]
                 if not result["ok"]:
                     reply_text += ". повтори «переробити» під чернеткою"
-        await message.reply_text(reply_text)
+        await message.reply_text(reply_text, reply_markup=InlineKeyboardMarkup([
+            [_ads_nav("← Усі кампанії", "menu"), _ads_nav("＋ Нова реклама", "pick")]]))
         await query.edit_message_reply_markup(reply_markup=None)
     except meta_ads.AdsError as exc:
         await message.reply_text(f"не вдалося змінити кампанію. {_ads_error_text(exc)}")
@@ -12887,9 +12975,11 @@ async def _ads_campaign_report(executor, row, task_kind=""):
     buttons = []
     if any(op["op"] != "nothing" for op in review.get("operations", [])):
         buttons.append(_ad_keyboard(review["id"], ("застосувати пропозицію", "suggest")).inline_keyboard[0])
-    toggle = ("пауза", "pause") if row["status"] == "active" else ("відновити", "resume")
-    buttons.append(_ad_keyboard(cid, ("змінити", "edit"), ("оновити", "refresh")).inline_keyboard[0])
-    buttons.append(_ad_keyboard(cid, toggle, ("зупинити", "stop")).inline_keyboard[0])
+    toggle = ("Призупинити", "pause") if row["status"] == "active" else ("Відновити", "resume")
+    buttons.append(_ad_keyboard(cid, ("Редагувати кампанію", "edit")).inline_keyboard[0])
+    buttons.append(_ad_keyboard(cid, ("Оновити статистику", "refresh")).inline_keyboard[0])
+    buttons.append(_ad_keyboard(cid, toggle, ("Завершити кампанію", "stop")).inline_keyboard[0])
+    buttons.append([_ads_nav("← Усі кампанії", "menu"), _ads_nav("＋ Нова реклама", "pick")])
     return pages, InlineKeyboardMarkup(buttons), state
 
 
@@ -12937,8 +13027,9 @@ async def _ads_review_campaign(executor, cid: str, today: date, *, task_kind="",
 _ADS_EDIT_FIELDS = {
     "budget": ("бюджет", "Вкажи суму на день для всієї кампанії або окремих груп."),
     "audience": ("аудиторії", "Яким групам змінити бюджет або вимкнути показ? Вік лишається 19–37."),
-    "media": ("текст і відео", "Вкажи групу та текст нового оголошення або посилання на інший Reels."),
-    "dates": ("дати показу", "До якої дати й години продовжити показ?"),
+    "add": ("Додати оголошення", "Вкажи групу та надішли посилання на Reels або текст оголошення."),
+    "media": ("Текст або Reels", "Вкажи групу та текст нового оголошення або посилання на інший Reels."),
+    "dates": ("Продовжити показ", "До якої дати й години продовжити показ?"),
     "disable": ("вимкнути групу", "Яку групу вимкнути?"),
 }
 
@@ -12986,7 +13077,7 @@ async def _ads_edit_reply(update, text):
             or prompt["version"] != row.get("control_version", 0)
             or executor.clock() - datetime.fromisoformat(prompt["at"]) >= timedelta(minutes=15)):
         if reply:
-            await message.reply_text("Відкрий «змінити» ще раз. Дані могли змінитися.")
+            await message.reply_text("Відкрий «Редагувати кампанію» ще раз. Дані могли змінитися.")
         return bool(reply)
     if not reply and prompt["field"] == "edit" and not re.search(
             r"бюджет|груп|аудитор|вимкн|продовж|оголош|жінкам|reel|рілс", text, re.I):
@@ -13010,7 +13101,10 @@ async def _ads_edit_reply(update, text):
         if isinstance(ops, dict):
             ops = [ops]
         if isinstance(ops, list) and any(isinstance(o, dict) and o.get("op") == "stop_campaign" for o in ops):
-            raise meta_ads.AdsError("Для зупинки кампанії скористайся кнопкою «зупинити».")
+            raise meta_ads.AdsError("Для зупинки кампанії скористайся кнопкою «Завершити кампанію».")
+        if prompt["field"] == "add" and (not isinstance(ops, list) or not ops or any(
+                not isinstance(op, dict) or op.get("op") != "new_ad" for op in ops)):
+            raise meta_ads.AdsError("Вкажи групу й матеріал для нового оголошення.")
         await _ads_preview(message, executor, row, ops, prompt)
     except meta_ads.AdsError as exc:
         await message.reply_text(f"Зміни не підготовлено. {_ads_error_text(exc)}")
@@ -13192,7 +13286,7 @@ async def _ads_edit_callback(message, executor, action, target):
             current = await executor.get(row["id"])
     stamp = executor.clock().astimezone(meta_ads.KYIV)
     await message.reply_text(f"Готово. Meta прийняла зміни о {stamp:%H:%M}.",
-                             reply_markup=_ad_keyboard(row["id"], ("оновити", "refresh")))
+                             reply_markup=_ad_keyboard(row["id"], ("Оновити статистику", "refresh")))
 
 
 

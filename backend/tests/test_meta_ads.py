@@ -153,7 +153,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
                                                              "time_range": {"since": day, "until": day}})["data"][0]}
                     for key, g in zip(("cold", "warm"), report["adset_stats"])}}
             with patch.object(self.server, "_ads_review_stats", telegram_stats):
-                await self.server.telegram_ads_command(update, None)
+                await self.server._ads_show_report(update.message, self.executor, await self.executor.get(cid))
             card = update.message.reply_text.await_args.args[0]
             self.assertRegex(card, r"Холодна +381,84 +4 +95,46")
             self.assertRegex(card, r"Тепла +380,16 +3 +126,72")
@@ -177,7 +177,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             self.assertIn("недоступна", cold["error"])
             self.assertEqual(warm["conversations"], 3)
             with patch.object(self.server, "_ads_review_stats", telegram_stats):
-                await self.server.telegram_ads_command(update, None)
+                await self.server._ads_show_report(update.message, self.executor, await self.executor.get(cid))
             card = update.message.reply_text.await_args.args[0]
             self.assertRegex(card, r"Холодна +— +— +—")
             self.assertRegex(card, r"Тепла +380,16 +3 +126,72")
@@ -823,7 +823,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             _, text, markup = chat.sends[-1]
             self.assertIn(value, text)
             self.assertEqual([button.text for button in markup.inline_keyboard[0]],
-                             ["запустити рекламу", "змінити план"])
+                             ["Погодити план", "змінити план"])
 
         assert_plan(media["permalink"])
         # У телеграм іде коротка версія плану: пояснення вибору Reels лишається в застосунку.
@@ -894,12 +894,12 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(unchanged["plan"], before["plan"])
         self.assertEqual(unchanged["ads_revision"], before["ads_revision"])
 
-        await chat.click("запустити рекламу", original)
+        await chat.click("Погодити план", original)
         self.assertIn("план змінився", chat.sends[-1][1])
         self.assertIsNone(await self.db.ad_campaigns.find_one({"run_id": run["id"]}))
-        await chat.click("запустити рекламу", latest)
+        await chat.click("Погодити план", latest)
         self.assertIn("кампанія на паузі", chat.sends[-1][1])
-        self.assertIn("запустити", [button.text for button in chat.sends[-1][2].inline_keyboard[0]])
+        self.assertIn("Запустити рекламу", [button.text for button in chat.sends[-1][2].inline_keyboard[0]])
         row = await self.db.ad_campaigns.find_one({"run_id": run["id"]})
         self.assertEqual(row["status"], "paused")
         calls = [entry["args"] for entry in row["ops"] if entry["op"] == "graph"]
@@ -928,7 +928,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             run = await self.reels_draft()
         chat = self.reels_chat()
         await self.notify_reels_draft(run, chat)
-        await chat.click("запустити рекламу")
+        await chat.click("Погодити план")
         self.assertIn("не вдалося прочитати публікації", chat.sends[-1][1])
         self.assertIn("надішли посилання на reels", chat.sends[-1][1].lower())
         draft = await self.db.task_runs.find_one({"id": run["id"]})
@@ -950,7 +950,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         llm.assert_not_awaited()
         read.assert_awaited_once()
         self.assertIn("кампанія на паузі · dry-run", chat.sends[-1][1])
-        self.assertIn("запустити", [button.text for button in chat.sends[-1][2].inline_keyboard[0]])
+        self.assertIn("Запустити рекламу", [button.text for button in chat.sends[-1][2].inline_keyboard[0]])
         row = await self.db.ad_campaigns.find_one({"run_id": run["id"], "status": "paused"})
         selected = row["plan"]["creative_media"]
         self.assertEqual(selected["media_id"], "DQA_7-a")
@@ -977,7 +977,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
                 run = await self.reels_draft(choice=None)
                 chat = self.reels_chat()
                 await self.notify_reels_draft(run, chat)
-                await chat.click("запустити рекламу")
+                await chat.click("Погодити план")
                 self.assertIn(reason, chat.sends[-1][1])
                 self.assertIn("надішли посилання на reels", chat.sends[-1][1].lower())
                 draft = await self.db.task_runs.find_one({"id": run["id"]})
@@ -1010,7 +1010,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             chat = self.reels_chat()
             run = await self.reels_draft()
             await self.notify_reels_draft(run, chat)
-            await chat.click("запустити рекламу")
+            await chat.click("Погодити план")
             self.assertIn("захищена музика", chat.sends[-1][1])
             self.assertIn("надішли посилання на reels", chat.sends[-1][1].lower())
             await chat.say("https://instagram.com/reel/DQA_7-a", reply=chat.sends[-1][0])
@@ -1042,7 +1042,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         run = await self.reels_draft()
         await self.notify_reels_draft(run, chat)
         with patch.object(meta_ads.Graph, "simulate", throttle):
-            await chat.click("запустити рекламу")
+            await chat.click("Погодити план")
         self.assertIn("обмежила частоту", chat.sends[-1][1])
         draft = await self.db.task_runs.find_one({"id": run["id"]})
         self.assertEqual(draft["plan"]["creative_media"], run["plan"]["creative_media"])
@@ -1207,10 +1207,10 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         detail = (await self.api.get("/api/ads/" + cid)).json()
         update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
         with patch.object(self.server, "_telegram_is_marketer", AsyncMock(return_value=True)):
-            await self.server.telegram_ads_command(update, None)
+            await self.server._ads_show_report(update.message, self.executor, await self.executor.get(cid))
         card = update.message.reply_text.await_args.args[0]
-        self.assertIn("оголошення «Практика у саду»", card)
-        self.assertIn("оголошення «Практика у саду · DgOther7-a»", card)
+        self.assertIn("Практика у саду: 0 ₴", card)
+        self.assertIn("Практика у саду · DgOther7-a: 0 ₴", card)
         first, second = detail["adset_stats"]
         self.assertEqual([ad["ad_id"] for ad in first["ads"]], [item["id"] for item in inside])
         self.assertEqual([ad["permalink"] for ad in first["ads"]],
@@ -1471,7 +1471,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         row = await self.db.ad_campaigns.find_one({"run_id": fresh["id"]})
         self.assertEqual(row["status"], "paused")
         start = chat.sends[-1][2].inline_keyboard[0][0]
-        self.assertEqual(start.text, "запустити")
+        self.assertEqual(start.text, "Запустити рекламу")
         await self.press(chat, start)
         self.assertIn("рекламу увімкнено", chat.sends[-1][1])
         self.assertIn("напишу, коли підуть перші покази", chat.sends[-1][1])
@@ -1513,9 +1513,10 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
                                  effective_user=SimpleNamespace(id=42), effective_chat=SimpleNamespace(id=42, type="private"))
         await self.server.telegram_ads_command(update, None)
         self.assertEqual(len(chat.sends), 1)
-        self.assertIn("Зараз реклама не крутиться", chat.sends[0][1])
-        self.assertIn("6 з 16", chat.sends[0][1])
-        self.assertEqual(sum(map(len, chat.sends[0][2].inline_keyboard)), 2)
+        self.assertIn("Немає активних", chat.sends[0][1])
+        await self.press(chat, self.ad018_button(chat, "＋ Нова реклама"))
+        self.assertIn("вільно 10", chat.sends[-1][2].inline_keyboard[0][0].text)
+        self.assertEqual(len(chat.sends[-1][2].inline_keyboard), 3)
         self.assertEqual((await self.executor.get(row["id"]))["status"], "stopped")
         self.assertEqual((await self.db.task_runs.find_one({"id": row["run_id"]}))["status"], "superseded")
 
@@ -1605,7 +1606,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await audiences(), groups)
 
         await chat.say("прибери останню", change={"kind": "audiences", "value": {"remove": [2]}})
-        await chat.click("запустити рекламу")
+        await chat.click("Погодити план")
         row = await self.db.ad_campaigns.find_one({"run_id": run["id"]})
         self.assertEqual(row["status"], "paused", chat.sends[-1][1])
         targets = [op["args"]["body"]["targeting"] for op in row["ops"]
@@ -1648,7 +1649,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         run = await self.reels_draft()
         await self.notify_reels_draft(run, chat)
         with patch.object(meta_ads.Graph, "simulate", reject_event_reel):
-            await chat.click("запустити рекламу")
+            await chat.click("Погодити план")
             _, text, markup = chat.sends[-1]
             self.assertIn("захищену музику", text)
             self.assertIn("https://www.instagram.com/reel/dry_run_2/", text)
@@ -1658,7 +1659,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Практика уваги і руху", label)
             await chat.click(label)
             self.assertIn("dry_run_2", chat.sends[-1][1])
-            await chat.click("запустити рекламу")
+            await chat.click("Погодити план")
         self.assertIn("кампанія на паузі", chat.sends[-1][1])
 
         self.assertEqual(await self.server._ads_rejected_reels(True), {"dry_run_1"})
@@ -1699,7 +1700,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         run = await self.reels_draft()
         await self.notify_reels_draft(run, chat)
         with patch.object(meta_ads.Graph, "simulate", reject_event_reel):
-            await chat.click("запустити рекламу")
+            await chat.click("Погодити план")
         self.assertIn("кампанія на паузі", chat.sends[-1][1])
         self.assertIn("dry_run_1", chat.sends[-1][1])
         row = await self.db.ad_campaigns.find_one({"run_id": run["id"]})
@@ -1807,7 +1808,8 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
                  {"op": "pause_adset", "adset_id": second}]
         with patch.object(meta_ads.Graph, "request", AsyncMock(return_value={"success": True})) as graph:
             await self.press(chat, SimpleNamespace(callback_data="ad:edit:" + row["id"]))
-            self.assertEqual(len(chat.sends[-1][2].inline_keyboard), 3)
+            self.assertEqual(len(chat.sends[-1][2].inline_keyboard), 4)
+            self.ad018_button(chat, "Додати оголошення")
             await chat.say("жінкам 200, загальну вимкни", reply=chat.sends[-1][0], change=edits)
             self.assertIn("250 → 200", chat.sends[-1][1])
             self.assertIn("500 → 200", chat.sends[-1][1])
@@ -2284,3 +2286,59 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(meta_ads.AdsError):
             await self.executor.operate(row["id"], {}, trusted=True, approval_id="old")
         self.assertEqual((await self.executor.get(row["id"]))["daily_budget"], 500)
+
+    async def test_ad019_parallel_launch(self):
+        kadl, chat = await self.launch_setup()
+        active = await self.ad017_campaign()
+        menu = SimpleNamespace(callback_data="ad:menu:0")
+        await self.press(chat, menu)
+        self.assertIn("500 грн/день", chat.sends[-1][1])
+        detail = chat.sends[-1][2].inline_keyboard[1][0]
+        await self.press(chat, detail, AsyncMock(return_value="[]"))
+        self.ad018_button(chat, "Редагувати кампанію")
+        self.ad018_button(chat, "Оновити статистику")
+        await self.press(chat, self.ad018_button(chat, "＋ Нова реклама"))
+        choice = chat.sends[-1][2].inline_keyboard[0][0]
+        self.assertEqual(choice.callback_data, "ad:new:" + kadl["id"])
+        await self.press(chat, choice, self.launch_llm())
+        await self.press(chat, self.ad018_button(chat, "Погодити план"))
+        await self.press(chat, menu)
+        await self.press(chat, self.ad018_button(chat, "Чернетки · 1"))
+        await self.press(chat, chat.sends[-1][2].inline_keyboard[0][0])
+        start = self.ad018_button(chat, "Запустити рекламу")
+        other = await self.db.ad_campaigns.find_one({"event_id": kadl["id"], "status": "paused"})
+        self.assertIsNotNone(other)
+        await self.press(chat, start)
+        for campaign in (active, other):
+            self.assertEqual((await self.executor.get(campaign["id"]))["status"], "active")
+
+    async def test_ad019_pause_stop(self):
+        _, chat = await self.launch_setup()
+        row = await self.ad017_campaign()
+        cid = row["id"]
+        await self.press(chat, SimpleNamespace(callback_data="ad:pause:" + cid))
+        await self.press(chat, SimpleNamespace(callback_data="ad:menu:0"))
+        self.assertIn("на паузі", chat.sends[-1][1])
+        self.ad018_button(chat, "＋ Нова реклама")
+        stop = SimpleNamespace(callback_data="ad:stop:" + cid)
+        await self.press(chat, stop)
+        old = self.ad018_button(chat, "Так, завершити")
+        await self.press(chat, self.ad018_button(chat, "Залишити без змін"))
+        await self.press(chat, old)
+        self.assertEqual((await self.executor.get(cid))["status"], "paused")
+        await self.press(chat, stop)
+        await self.press(chat, self.ad018_button(chat, "Так, завершити"))
+        self.assertEqual((await self.executor.get(cid))["status"], "stopped")
+
+    async def test_ad019_pagination(self):
+        _, chat = await self.launch_setup()
+        events = [dict(self.event, id=str(uuid.uuid4()), title=f"Подія {i}") for i in range(10)]
+        events[0]["altegio_booked_count"] = 16
+        events[1]["date"] = "2026-12-08"
+        await self.db.events.insert_many(events)
+        self.addAsyncCleanup(self.db.events.delete_many, {"id": {"$in": [e["id"] for e in events]}})
+        await self.press(chat, SimpleNamespace(callback_data="ad:pick:0"))
+        await self.press(chat, self.ad018_button(chat, "Наступні →"))
+        self.assertIn("80%", chat.sends[-1][1])
+        self.assertIn("день або менше", chat.sends[-1][1])
+        self.ad018_button(chat, "← Попередні")
