@@ -93,6 +93,20 @@ const ACTOR_USER_STORAGE_KEY = "poriadok_actor_user";
 const ACCESS_CODE_STORAGE_KEY = "poriadok_access_granted";
 const ACCESS_TOKEN_STORAGE_KEY = "poriadok_access_token";
 const ACCESS_REVOKED_EVENT = "poriadok-access-revoked";
+const demoFragment = window.location.hash;
+const demoMode = demoFragment.startsWith("#demo=");
+const demoEnded = demoFragment === "#demo-ended";
+let demoInvite = demoMode ? demoFragment.slice("#demo=".length) : "";
+let demoSession = null;
+let demoActor = "";
+
+const closeDemo = () => {
+  demoSession = null;
+  // Reload to clear data held by the live app, including undo and cached views.
+  // Navigate without a fragment first when already at the home route.
+  window.history.replaceState(null, "", "/#demo-ended");
+  window.location.reload();
+};
 
 // Global Altegio-warning channel. Create/sync responses may carry an
 // `altegio_warning` (service disabled / not in Altegio / push error). Any
@@ -241,6 +255,7 @@ const TeamworkTaskFields = ({ task, setTask }) => {
 };
 
 const getActorUser = () => {
+  if (demoMode) return demoActor;
   try {
     const actor = localStorage.getItem(ACTOR_USER_STORAGE_KEY) || "";
     return actor ? normalizeAssignee(actor, "") : "";
@@ -250,6 +265,7 @@ const getActorUser = () => {
 };
 
 const getStoredAccessToken = () => {
+  if (demoMode || demoEnded) return demoSession?.token || "";
   try {
     return localStorage.getItem(ACCESS_TOKEN_STORAGE_KEY) || "";
   } catch {
@@ -286,8 +302,13 @@ axios.interceptors.response.use(
     return response;
   },
   (error) => {
-    const isUnlockRequest = error?.config?.url?.includes("/auth/access-code");
+    const url = error?.config?.url || "";
+    const isUnlockRequest = url.endsWith("/auth/access-code") || url.endsWith("/auth/demo-unlock");
     if (error?.response?.status === 401 && !isUnlockRequest) {
+      if (demoMode) {
+        closeDemo();
+        return Promise.reject(error);
+      }
       try {
         localStorage.removeItem(ACCESS_CODE_STORAGE_KEY);
         localStorage.removeItem(ACCESS_TOKEN_STORAGE_KEY);
@@ -4966,6 +4987,10 @@ const TelegramSettingsSection = ({ mui = false }) => {
     setCurrentUser(userId);
     setLinkData(null);
     setPreviewData(null);
+    if (demoMode) {
+      demoActor = userId ? normalizeAssignee(userId, "") : "";
+      return;
+    }
     try {
       if (userId) localStorage.setItem(ACTOR_USER_STORAGE_KEY, userId);
       else localStorage.removeItem(ACTOR_USER_STORAGE_KEY);
@@ -10554,12 +10579,13 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
   const amountRef = useRef(null);
   const saveInProgress = useRef(false);
   const [restored] = useState(() => {
+    if (demoMode) return null;
     try { return JSON.parse(sessionStorage.getItem(MONEY_PENDING_KEY)); }
     catch { return null; }
   });
   const pendingRequest = useRef(restored);
   const finishSave = entry => {
-    sessionStorage.removeItem(MONEY_PENDING_KEY);
+    if (!demoMode) sessionStorage.removeItem(MONEY_PENDING_KEY);
     pendingRequest.current = null;
     onSaved(entry);
   };
@@ -10727,7 +10753,7 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
           status: "confirmed",
         };
       }
-      sessionStorage.setItem(MONEY_PENDING_KEY, JSON.stringify(pendingRequest.current));
+      if (!demoMode) sessionStorage.setItem(MONEY_PENDING_KEY, JSON.stringify(pendingRequest.current));
       const requestUrl = `${API}/finance/requests/${pendingRequest.current.request_id}`;
       let result;
       try {
@@ -10739,7 +10765,7 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
       if (pendingRequest.current) finishSave(result.data);
     } catch (error) {
       if ([400, 422].includes(error.response?.status)) {
-        sessionStorage.removeItem(MONEY_PENDING_KEY);
+        if (!demoMode) sessionStorage.removeItem(MONEY_PENDING_KEY);
         pendingRequest.current = null;
       }
       setError(getApiErrorMessage(error, "Немає підтвердження. Повтори збереження цього запису."));
@@ -12261,11 +12287,19 @@ const AccessGate = ({ onUnlock }) => {
     event.preventDefault();
     setSubmitting(true);
     try {
-      const response = await axios.post(`${API}/auth/access-code`, { code: code.trim() });
+      const response = demoMode
+        ? await axios.post(`${API}/auth/demo-unlock`, { code: code.trim(), invite: demoInvite })
+        : await axios.post(`${API}/auth/access-code`, { code: code.trim() });
       const token = response.data?.access_token;
       if (!token) throw new Error("No access token");
-      localStorage.setItem(ACCESS_TOKEN_STORAGE_KEY, token);
-      localStorage.setItem(ACCESS_CODE_STORAGE_KEY, "true");
+      if (demoMode) {
+        demoSession = { token, endsAt: Date.now() + response.data.ttl_seconds * 1000 };
+        demoInvite = "";
+        window.history.replaceState(window.history.state, "", "/");
+      } else {
+        localStorage.setItem(ACCESS_TOKEN_STORAGE_KEY, token);
+        localStorage.setItem(ACCESS_CODE_STORAGE_KEY, "true");
+      }
       setError("");
       onUnlock();
       return;
@@ -12282,9 +12316,10 @@ const AccessGate = ({ onUnlock }) => {
       <Toaster position="top-center" richColors />
       <form onSubmit={handleSubmit} className="access-gate w-full max-w-sm rounded-[32px] p-8">
         <h1 className="logo mb-8 text-center">Poriadok</h1>
-        <label htmlFor="access-code" className="block text-sm font-semibold mb-2">код доступу</label>
+        <label htmlFor="access-code" className="block text-sm font-semibold mb-2">{demoMode ? "код демодоступу" : "код доступу"}</label>
         <input
           autoFocus
+          autoComplete={demoMode ? "off" : undefined}
           inputMode="numeric"
           value={code}
           onChange={(event) => { setCode(event.target.value); setError(""); }}
@@ -12298,6 +12333,25 @@ const AccessGate = ({ onUnlock }) => {
         {error && <p id="access-code-error" role="alert" className="access-error text-center text-sm mt-4">{error}</p>}
       </form>
     </div>
+  );
+};
+
+const DemoSessionButton = () => {
+  const [ending, setEnding] = useState(false);
+  const end = async () => {
+    setEnding(true);
+    try {
+      await axios.post(`${API}/auth/demo-end`, null, { timeout: 5000 });
+      closeDemo();
+    } catch {
+      setEnding(false);
+      toast.error("не вдалося завершити демосеанс. Спробуй ще раз");
+    }
+  };
+  return (
+    <button type="button" className="btn-dark fixed bottom-20 right-4 z-50 px-4 py-2" onClick={end} disabled={ending}>
+      {ending ? "завершую…" : "Завершити демо"}
+    </button>
   );
 };
 
@@ -12590,6 +12644,12 @@ function App() {
   }, [accessGranted]);
 
   useEffect(() => {
+    if (!accessGranted || !demoSession) return;
+    const timer = window.setTimeout(closeDemo, Math.max(0, demoSession.endsAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [accessGranted]);
+
+  useEffect(() => {
     if (!accessGranted || moneyEntryOnly) return;
     Promise.all([
       refreshEvents(),
@@ -12644,6 +12704,11 @@ function App() {
     };
   }, [accessGranted, moneyEntryOnly, performUndo]);
 
+  if (demoEnded) return (
+    <div className="app-container min-h-screen flex items-center justify-center px-6">
+      <p role="status">Демосеанс завершено. Можна закрити вкладку.</p>
+    </div>
+  );
   if (!accessGranted) return <AccessGate onUnlock={() => { setAccessGranted(true); setLoading(!moneyEntryOnly); }} />;
 
   if (loading) return <div className="app-container flex items-center justify-center min-h-screen"><div className="text-center"><h1 className="logo mb-2" style={{ textTransform: 'none' }}>Poriadok</h1><p className="text-secondary text-sm">завантажую...</p></div></div>;
@@ -12654,6 +12719,7 @@ function App() {
         <BrowserRouter>
           <div className="app-container">
             <Toaster position="top-center" richColors />
+            {demoMode && <DemoSessionButton />}
             <AltegioWarningHost />
             <ConfirmHost />
             <Routes>

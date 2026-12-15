@@ -16,6 +16,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import secrets
 from http.client import HTTPException as HTTPClientError, HTTPSConnection
 from pathlib import Path
 import ssl
@@ -835,8 +836,25 @@ def _request_has_access(request: Request) -> bool:
 async def require_access_code(request: Request, call_next):
     if request.method == "OPTIONS" or not request.url.path.startswith("/api"):
         return await call_next(request)
-    if request.url.path in {"/api/auth/access-code", "/api/oauth/calendar/callback"}:
+    if request.url.path in {"/api/auth/access-code", "/api/auth/demo-unlock", "/api/oauth/calendar/callback"}:
         return await call_next(request)
+
+    token = request.headers.get("X-Access-Token", "").strip()
+    if token.startswith("demo."):
+        grant_id, _, session_secret = token.removeprefix("demo.").partition(".")
+        if not PORIADOK_ACCESS_CODE or not session_secret:
+            return JSONResponse(status_code=401, content={"detail": "демосеанс завершився"})
+        grant = await db.demo_links.find_one({
+            "_id": grant_id,
+            "session_hash": _demo_secret_hash(session_secret),
+            "expires_at": {"$gt": datetime.now(timezone.utc)},
+        }, {"_id": 1})
+        if not grant:
+            return JSONResponse(status_code=401, content={"detail": "демосеанс завершився"})
+        request.state.demo_grant_id = grant_id
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     if PORIADOK_ACCESS_CODE and not _request_has_access(request):
         return JSONResponse(status_code=401, content={"detail": "access code required"})
@@ -863,6 +881,76 @@ class ReminderType(BaseModel):
 
 class AccessCodeRequest(BaseModel):
     code: str
+
+
+class DemoUnlockRequest(AccessCodeRequest):
+    invite: str = Field(min_length=43, max_length=43)
+
+
+def _demo_secret_hash(secret: str) -> str:
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+@api_router.post("/auth/demo-links")
+async def create_demo_link(request: Request):
+    # Only the existing access token may create an invitation.
+    if not PORIADOK_ACCESS_CODE or not _verify_access_token(request.headers.get("X-Access-Token", "")):
+        raise HTTPException(status_code=403, detail="потрібен звичайний вхід")
+    now = datetime.now(timezone.utc)
+    await db.demo_links.delete_many({"expires_at": {"$lte": now}})
+    expires_at = now + timedelta(hours=24)
+    invite = secrets.token_urlsafe(32)
+    await db.demo_links.insert_one({
+        "_id": _demo_secret_hash(invite),
+        "expires_at": expires_at,
+        "attempts": 0,
+    })
+    return JSONResponse(
+        {"url": f"{PORIADOK_APP_URL}/#demo={invite}", "expires_at": int(expires_at.timestamp())},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api_router.post("/auth/demo-unlock")
+async def unlock_demo(payload: DemoUnlockRequest):
+    now = datetime.now(timezone.utc)
+    selector = {
+        "_id": _demo_secret_hash(payload.invite),
+        "expires_at": {"$gt": now},
+        "attempts": {"$lt": 5},
+        "session_hash": {"$exists": False},
+    }
+    if not PORIADOK_ACCESS_CODE:
+        raise HTTPException(status_code=403, detail="демовхід вимкнено")
+    if not hmac.compare_digest(payload.code.strip().encode(), b"543"):
+        await db.demo_links.update_one(selector, {"$inc": {"attempts": 1}})
+        raise HTTPException(status_code=401, detail="хибний код або недійсне демопосилання")
+
+    expires_at = now + timedelta(hours=1)
+    session_secret = secrets.token_urlsafe(32)
+    result = await db.demo_links.update_one(selector, {"$set": {
+        "session_hash": _demo_secret_hash(session_secret),
+        "expires_at": expires_at,
+    }})
+    if not result.modified_count:
+        raise HTTPException(status_code=401, detail="демопосилання вже використане або недійсне")
+    return JSONResponse(
+        {
+            "access_token": f"demo.{selector['_id']}.{session_secret}",
+            "expires_at": int(expires_at.timestamp()),
+            "ttl_seconds": 3600,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api_router.post("/auth/demo-end")
+async def end_demo(request: Request):
+    grant_id = getattr(request.state, "demo_grant_id", None)
+    if not grant_id:
+        raise HTTPException(status_code=403, detail="потрібен демосеанс")
+    await db.demo_links.delete_one({"_id": grant_id})
+    return {"ended": True}
 
 
 @api_router.post("/auth/access-code")
