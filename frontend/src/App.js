@@ -10106,7 +10106,8 @@ const MONEY_STYLES = `
 }
 .money-screen .ledger-switch{display:none}
 @media(max-width:760px){
- .money-screen.money-phone .page{max-width:520px;padding:20px 16px calc(104px + env(safe-area-inset-bottom))}
+ .money-screen.money-phone{--nav-space:calc(74px + env(safe-area-inset-bottom))}
+ .money-screen.money-phone .page{max-width:520px;padding:20px 16px calc(100px + var(--nav-space))}
  .money-screen.money-phone .top{margin-bottom:16px}
  .money-screen.money-phone .head{width:100%;justify-content:space-between;align-items:center;flex-wrap:nowrap;gap:8px}
  .money-screen.money-phone .chip{min-height:44px;height:auto;line-height:1.2;padding:8px 14px}
@@ -10114,32 +10115,34 @@ const MONEY_STYLES = `
  .money-screen.money-phone .scale-label input{width:8.5em;max-width:60%;min-height:44px;background:var(--paper);color:var(--ink)}
  .money-screen.money-phone .scale-label{padding:0 10px 6px;display:flex;align-items:center;justify-content:space-between;color:var(--muted)}
  .money-screen.money-phone select{background:var(--paper);color:var(--ink);min-height:44px;padding:0 6px;font:inherit}
- .money-screen.money-phone .acts{position:static;width:100%;padding:0;justify-content:center}
- .money-screen.money-phone .top{flex-direction:column;align-items:stretch;gap:12px}
- .money-screen.money-phone .mobile-add{width:min(488px,100%);display:flex;align-items:center;justify-content:center;gap:8px}
- .money-screen.money-phone .mobile-profit{padding:16px 18px 14px;background:var(--paper);border-radius:24px 24px 0 0}
+ .money-screen.money-phone .acts{position:fixed;left:0;right:0;bottom:var(--nav-space);
+   z-index:39;padding:12px 16px;background:var(--canvas);justify-content:center}
+ .money-screen.money-phone .acts::after{content:"";position:absolute;inset:100% 0 auto;height:var(--nav-space);background:var(--canvas)}
+ .money-screen.money-phone .mobile-add{width:min(488px,100%);height:52px;border-radius:26px;display:flex;align-items:center;justify-content:center;gap:8px}
+ .money-screen.money-phone .mobile-profit{padding:16px 18px 18px;background:var(--paper);border-radius:24px}
  .money-screen.money-phone .mobile-profit>span{color:var(--muted);font-size:14px}
- .money-screen.money-phone .mobile-profit strong{display:block;font-size:clamp(30px,8vw,42px);line-height:1.15;letter-spacing:-.04em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
- .money-screen.money-phone .profit-note{margin-top:4px;color:var(--muted);font-size:13px}
- .money-screen.money-phone .mobile-profit small{color:var(--muted);font-size:.6em}
- .money-screen.money-phone .ledger-switch{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:0 6px 6px;
-   background:var(--paper);border-radius:0 0 24px 24px}
- .money-screen.money-phone .ledger-switch button{min-width:0;padding:10px 12px;text-align:left;border-radius:16px;background:var(--field);color:var(--ink)}
- .money-screen.money-phone .ledger-switch button span{display:block;font-size:13px}
- .money-screen.money-phone .ledger-switch button strong{font-size:17px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
- .money-screen.money-phone .ledger-switch button.ledger-in{background:var(--income);color:var(--on-income)}
- .money-screen.money-phone .ledger-switch button[aria-pressed=true]{outline:2px solid currentColor;outline-offset:-5px}
+ .money-screen.money-phone .mobile-profit strong{display:block;margin-top:2px;font-size:40px;line-height:1.15}
+ .money-screen.money-phone .cur{font-size:.6em;font-weight:500;letter-spacing:0;color:var(--muted);margin-right:.22em;vertical-align:.12em}
+ .money-screen.money-phone strong.n{white-space:nowrap}
+ .money-screen.money-phone .ledger-switch{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;margin-top:8px;
+   border-radius:24px;background:var(--garden-inner)}
+ .money-screen.money-phone .ledger-switch button{min-width:0;padding:10px 14px 11px;text-align:left;border-radius:20px;color:var(--garden-muted)}
+ .money-screen.money-phone .ledger-switch button>span{display:block;font-size:13px}
+ .money-screen.money-phone .ledger-switch strong{font-size:18px;color:var(--garden-sand)}
+ .money-screen.money-phone .ledger-switch button[aria-pressed=false] .cur{color:var(--garden-muted)}
+ .money-screen.money-phone .ledger-switch button[aria-pressed=true]{background:var(--paper);color:var(--muted)}
+ .money-screen.money-phone .ledger-switch button[aria-pressed=true] strong{color:var(--ink)}
  .money-screen.money-phone .mobile-book-head{display:flex;align-items:center;justify-content:space-between;margin:16px 2px 6px;min-height:32px}
- .money-screen.money-phone .mobile-book-head h2{font-size:18px}
- .money-screen.money-phone .ledger-order select{min-height:44px;background:transparent;color:inherit;padding:0 20px 0 6px}
+ .money-screen.money-phone .mobile-book-head h2{font-size:18px;font-weight:600}
+ .money-screen.money-phone .ledger-order select{font:500 13px/1.3 Geist,Arial,sans-serif;min-height:44px;background:transparent;color:inherit;padding:0 20px 0 6px}
  .money-screen.money-phone .books[data-direction=in] .book-out,
  .money-screen.money-phone .books[data-direction=out] .book-in{display:none}
  .money-screen.money-phone .sec{padding:4px 0;justify-content:flex-end}
  .money-screen.money-phone .sec h2,.money-screen.money-phone .sec .sp{display:none}
  .money-screen.money-phone .list{padding:0 14px;border-radius:22px}
- .money-screen.money-phone .row{gap:10px}
+ .money-screen.money-phone .row{gap:10px;width:100%;text-align:left}
  .money-screen.money-phone .row .w{white-space:normal;overflow-wrap:anywhere;line-height:1.3}
- .money-screen.money-phone .row .w i{display:block;font-size:14px}
+ .money-screen.money-phone .row .w i{display:block;font-size:14px;margin-top:1px}
  .money-screen.money-phone .row .d{width:36px;flex-shrink:0}
  .money-screen.money-phone .modal .x{position:static;width:44px;height:44px;clip-path:none;margin-left:6px}
  .money-screen.money-phone .modal{max-height:92dvh}
@@ -10147,17 +10150,27 @@ const MONEY_STYLES = `
  .money-screen.money-phone .dates button{height:44px}
  .money-screen.money-phone .receipt-total input{font-size:18px}
  .money-screen .phone-entry{overscroll-behavior:contain;scroll-padding:12px}
- .money-screen .phone-entry .mtop{margin-bottom:12px}
+ .money-screen .phone-entry .mtop{margin-bottom:16px;padding:2px 4px 0;box-shadow:inset 0 -1px 0 rgb(14 13 11 / 10%)}
+ .money-screen .phone-entry .seg{gap:20px;padding:0;background:none}
+ .money-screen.money-phone .phone-entry .seg button{flex:none;min-height:44px;padding:0 0 8px;border-radius:0;font-size:16px;color:var(--faint)}
+ .money-screen .phone-entry .seg button[aria-pressed=true]{background:none;color:var(--ink);box-shadow:inset 0 -2px var(--ink)}
+ .money-screen .phone-entry .entry-ways{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px}
+ .money-screen .phone-entry .entry-ways button{display:flex;min-width:0;letter-spacing:-.02em;align-items:center;justify-content:center;gap:8px;
+   height:52px;border-radius:26px;font-size:16px;font-weight:600;background:var(--field);color:var(--ink)}
+ .money-screen .phone-entry .entry-ways .entry-voice{background:var(--ink);color:var(--paper)}
+ .money-screen .phone-entry .entry-voice[aria-pressed=true]{background:var(--garden-moss)}
+ .money-screen .phone-entry .entry-voice svg{flex:none;width:18px;height:18px}
+ .money-screen .phone-entry .entry-stop{width:12px;height:12px;border-radius:3px;background:var(--garden-lime)}
+ .money-screen .phone-entry .entry-ways button:disabled{opacity:.4;cursor:default}
+ .money-screen .phone-entry .save{margin-top:16px}
  .money-screen .phone-entry .entry-amount-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;background:var(--field);border-radius:20px}
  .money-screen .phone-entry label{display:block;font-size:13px;font-weight:500;color:var(--muted)}
  .money-screen .phone-entry .entry-amount{min-width:0;flex:1}
  .money-screen .phone-entry .entry-amount input{display:block;width:100%;min-height:44px;border:0;background:none;color:var(--ink);font:600 32px/1.2 Geist,Arial,sans-serif;letter-spacing:-.045em}
  .money-screen .phone-entry .entry-amount input::placeholder{color:var(--faint)}
- .money-screen .phone-entry .entry-photo{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 12px;background:var(--ink);color:var(--paper);font-size:14px;font-weight:600;border-radius:22px}
  .money-screen .phone-entry .entry-note{margin-top:8px;padding:12px 16px}
- .money-screen .phone-entry .entry-note textarea{min-height:48px;padding:6px 44px 0 0;font-size:17px;line-height:1.35}
- .money-screen .phone-entry .entry-note .mic{width:32px;height:32px;top:12px;right:12px}
- .money-screen .phone-entry .entry-details{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0 0}
+ .money-screen .phone-entry .entry-note textarea{min-height:48px;padding:6px 0 0;font-size:17px;line-height:1.35}
+ .money-screen .phone-entry .entry-details{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0 0}
  .money-screen .phone-entry .entry-details label{min-width:0;padding:0}
  .money-screen .phone-entry .entry-details :is(input,select){display:block;appearance:none;border:0;border-radius:16px;background:var(--field);color:var(--ink);width:100%;min-width:0;min-height:48px;margin:4px 0 0;padding:0 28px 0 12px;text-overflow:ellipsis;font:500 16px Geist,Arial,sans-serif}
  .money-screen .phone-entry .entry-select{position:relative;display:block}
@@ -10415,7 +10428,7 @@ const MoneyBook = ({ compact, direction, entries, eventTitles, onEdit, onSync, s
   return (
     <section className={`book book-${direction}`} aria-label={direction === "in" ? "дохід" : "витрати"}>
       <div className={compact ? "mobile-book-head" : "sec"}>
-        <h2>{compact ? "операції" : direction === "in" ? "дохід" : "витрати"}</h2>
+        <h2>{direction === "out" ? "витрати" : compact ? "надходження" : "дохід"}</h2>
         {sorted.length > 1 && <label className="ledger-order">
           <select aria-label="сортування операцій" value={sort.key + sort[sort.key]}
             onChange={event => {
@@ -10431,6 +10444,23 @@ const MoneyBook = ({ compact, direction, entries, eventTitles, onEdit, onSync, s
       </div>
       <div className="list">
         {sorted.map(entry => {
+          if (compact) {
+            const category = entry.category || "інше";
+            const comment = entry.comment?.trim();
+            const event = eventTitles[entry.event_id];
+            const parts = direction === "in" ? [entry.counterparty, event, comment, category] : [comment, category];
+            const [title, detail] = [...new Set(parts.filter(Boolean))];
+            const subtitle = [detail, entry.status === "pending" && "очікує підтвердження"].filter(Boolean).join(", ");
+            const amount = formatMoney(entry.amount);
+            const row = <>
+              <time className="d" dateTime={entry.date}>{entry.date.slice(5).split("-").reverse().join(".")}</time>
+              <span className="w">{title}{subtitle && <i>{subtitle}</i>}</span>
+              <span className={`a n ${direction}`}>{amount}</span>
+            </>;
+            return entry.source === "altegio" ? <div className="row" key={entry.id}>{row}</div> :
+              <button type="button" className="row" key={entry.id} aria-label={`редагувати: ${title}, ${amount} грн`}
+                onClick={() => onEdit(entry)}>{row}</button>;
+          }
           const [title, detail] = getMoneyEntryText(entry, eventTitles);
           const description = [detail, entry.status === "pending" ? "очікує підтвердження" : ""].filter(Boolean).join(" · ");
           const content = <>{title}{description && <i> · {description}</i>}</>;
@@ -10801,23 +10831,30 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
         </div>
         <input ref={fileInput} type="file" hidden accept="image/png,image/jpeg,image/webp" onChange={readReceipt} />
         {compact ? <>
+          <div className="entry-ways">
+            <button className="entry-voice" type="button" aria-pressed={listening} onClick={toggleVoice}
+              disabled={saving || reading || voicePhase === "stopping"}>
+              {listening ? <span className="entry-stop" aria-hidden="true" /> : <MoneyIcon name="mic" />}
+              {voicePhase === "stopping" ? "зупиняю…" : listening ? "зупинити" : "продиктувати"}
+            </button>
+            <button className="entry-photo" type="button" disabled={reading || saving || listening}
+              onClick={() => fileInput.current.click()}><Camera size={18} aria-hidden="true" />
+              {reading ? "читаю чек…" : receiptMode ? "інший чек" : "чек"}
+            </button>
+          </div>
           <div className="entry-amount-row">
             <label className="entry-amount">сума, ₴
               <input ref={amountRef} aria-label="сума, гривні" required inputMode="decimal" autoComplete="off" placeholder="0,00"
                 value={amountText} disabled={saving || reading}
                 onChange={event => { (receiptMode ? setReceiptAmount : setManualAmount)(event.target.value); setError(""); }} />
             </label>
-            <button className="entry-photo" type="button" disabled={reading || saving || listening}
-              onClick={() => fileInput.current.click()}><Paperclip size={18} aria-hidden="true" />
-              {reading ? "читаю чек…" : receiptMode ? "замінити фото" : "фото чека"}
-            </button>
           </div>
           <div className="entry-note field">
             <label htmlFor="phone-entry-note">{receiptMode ? "позиції чека" : direction === "out" ? "на що витратили" : "за що отримали"}</label>
             <textarea id="phone-entry-note" ref={textareaRef} rows={receiptMode ? 3 : 2} value={text}
-              readOnly={saving || reading || listening} placeholder={listening ? "говори…" : entryPrompt}
+              readOnly={saving || reading || listening}
+              placeholder={listening ? "говори…" : direction === "out" ? "наприклад, кава для ведучих" : "наприклад, передоплата за подію"}
               onChange={event => { setText(event.target.value); setError(""); }} />
-            {microphone}
           </div>
           <div className="entry-details">
             <label>категорія<span className="entry-select"><select value={selectedCategoryId} disabled={saving || reading || listening}
@@ -10900,9 +10937,9 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
         </fieldset>
         {pendingRequest.current && !saving && <p role="status">Перевірка попереднього запису · {formatMoney(pendingRequest.current.amount)} ₴ · {pendingRequest.current.date}</p>}
         {error && <p role="alert" className="form-error">{error}</p>}
-        {listening ? <button key="stop" type="button" className="send save voice-stop" onClick={toggleVoice} disabled={voicePhase === "stopping"}>
+        {!compact && listening ? <button key="stop" type="button" className="send save voice-stop" onClick={toggleVoice} disabled={voicePhase === "stopping"}>
           <DictationStopLabel voicePhase={voicePhase} />
-        </button> : <button key="save" type="submit" className="send save" data-testid="money-save-btn" disabled={saving || reading || (!pendingRequest.current && (!canSave || categoryLoading || Boolean(categoryError)))}>
+        </button> : <button key="save" type="submit" className="send save" data-testid="money-save-btn" disabled={saving || reading || listening || (!pendingRequest.current && (!canSave || categoryLoading || Boolean(categoryError)))}>
           {saving ? "зберігаю…" : pendingRequest.current ? "повторити збереження" : compact ? (direction === "out" ? "зберегти витрату" : "зберегти надходження") : "зберегти"}
         </button>}
       </form>
@@ -11187,6 +11224,14 @@ const MoneyContent = ({ onClose }) => {
                 onScale={value => { setPeriod(value); setAnchor(today); }}
                 onChoose={value => setAnchor(moneyLocalDate(value))}
                 onShift={steps => setAnchor(offsetMoneyAnchor(period, anchor, steps))} />;
+  const phoneAmount = value => value == null ? "—" : value.toLocaleString("uk-UA", {
+    minimumFractionDigits: 2, maximumFractionDigits: 2,
+  });
+  const phoneUpdated = date => {
+    const day = MONEY_DATE_FORMAT.format(date);
+    const time = date.toLocaleTimeString("uk-UA", { timeZone: "Europe/Kyiv", hour: "2-digit", minute: "2-digit" });
+    return day === moneyToday() ? `оновлено о ${time}` : `оновлено ${day.slice(5).split("-").reverse().join(".")} о ${time}`;
+  };
   const entryActions = <div className="acts">
               {isPhone ? <button type="button" className="btn btn-lime mobile-add" aria-haspopup="dialog"
                 onClick={() => setComposer("out")}><Plus size={18} />додати запис</button> : Object.entries(MONEY_DIRECTIONS).map(([direction,label]) =>
@@ -11202,13 +11247,11 @@ const MoneyContent = ({ onClose }) => {
         <main aria-busy={loading}>
           {isPhone ? <header className="top">
             <div className="head"><h1>гроші</h1>{periodPicker}</div>
-            {entryActions}
           </header> : <DesktopScreenHeader title="гроші" onClose={onClose} testId="money-close">
             {periodPicker}{entryActions}
           </DesktopScreenHeader>}
           {isPhone ? <div className="mobile-profit">
-            <span>прибуток</span><strong>{formatMoney(current?.profit)} <small>₴</small></strong>
-            <p className="profit-note">{moneyProfitNote}</p>
+            <span>прибуток</span><strong className="n"><span className="cur">₴</span>{phoneAmount(current?.profit)}</strong>
           </div> : <dl className="score-strip totals">
             {[
               ["надходження", current?.income, "", current?.previousIncome != null && `${current.previousLabel}: ${formatMoney(current.previousIncome)}`],
@@ -11225,7 +11268,7 @@ const MoneyContent = ({ onClose }) => {
             {Object.entries({out:"витрати", in:"надходження"}).map(([direction,label]) =>
               <button type="button" key={direction} className={`ledger-${direction}`} aria-pressed={ledger === direction}
                 onClick={() => setLedger(direction)}>
-                <span>{label}</span><strong>{formatMoney(direction === "in" ? current?.income : current?.expense)} ₴</strong>
+                <span>{label}</span><strong className="n"><span className="cur">₴</span>{phoneAmount(direction === "in" ? current?.income : current?.expense)}</strong>
               </button>)}
           </div>}
           {(!current?.error || current.entries) && <div className="books" data-direction={ledger}>
@@ -11236,9 +11279,9 @@ const MoneyContent = ({ onClose }) => {
           </div>}
         </main>
 
-        {current?.updatedAt && <footer className="foot">дані оновлено {MONEY_UPDATE_FORMAT.format(current.updatedAt)}</footer>}
+        {current?.updatedAt && <footer className="foot">{isPhone ? phoneUpdated(current.updatedAt) : `дані оновлено ${MONEY_UPDATE_FORMAT.format(current.updatedAt)}`}</footer>}
       </div>
-      {isPhone && !composer && !editing && <BottomNav />}
+      {isPhone && !composer && !editing && <>{entryActions}<BottomNav /></>}
       {composer && <MoneyComposer compact={isPhone} initialDirection={composer}
         onClose={() => setComposer(null)} onSaved={onSaved} onCategoryRename={refresh} />}
       {editing && <MoneyEntryEditor entry={editing} events={events.filter(event => !event.cancelled)}
