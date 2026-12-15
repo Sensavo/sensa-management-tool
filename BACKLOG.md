@@ -10,6 +10,7 @@
 
 | код | що | статус | чат |
 |---|---|---|---|
+| WID-001 | конектор Порядку для віджета iPhone | 🟡 in-progress | чат: WID-001 · конектор Порядку для віджета iPhone |
 | EV-002 | створення відсутньої події в Altegio | прийнято 15.12 · Opus · `c9a5871`, `baefea6` | Виправити створення події |
 | TASK-001 | спільна дата командних задач, статуси в картці та умови таргетингу | ✅ done · 15.12 · Opus · `f9a0102` | Розгреби пропущені таски |
 | F-001 | екран «гроші» | ✅ done · 15.12 · Opus | «Реалізуй F-001 екран грошей» |
@@ -52,6 +53,24 @@
 | OPS-004 | одноразовий демовхід | прийнято 15.12 · Opus · рішення Во: лишити як є | чат: Демо «Порядку» | «Голосова подія: один екран» |
 
 ---
+
+## WID-001 · конектор Порядку для віджета iPhone · [CODEX]
+
+**Статус:** 🟡 in-progress · чат: WID-001 · конектор Порядку для віджета iPhone
+
+Во додає віддалений MCP-сервер Порядку в Claude через Settings → Connectors → Add custom connector. Віджет Claude на iPhone читає задачі й події та закриває задачі. Код доступу не потрапляє у віджет чи URL.
+
+1. FastAPI того ж сервісу Railway, /mcp, Streamable HTTP 2025-06-18 (Python SDK mcp або сумісна реалізація).
+2. OAuth 2.1 для Claude, /.well-known/oauth-protected-resource і /.well-known/oauth-authorization-server, Dynamic Client Registration, PKCE S256, refresh-токени. /oauth/authorize запитує PORIADOK_ACCESS_CODE і за правильним кодом видає authorization code. Клієнти й токени в Mongo, токени хешувати, access-токен на 1 годину. Лише https://claude.ai/api/mcp/auth_callback і https://claude.com/api/mcp/auth_callback. /mcp без токена повертає 401 із WWW-Authenticate та адресою resource metadata. Винятки require_access_code для /mcp, /oauth/* і /.well-known/* із власною перевіркою.
+3. Короткі українські описи та readOnlyHint / destructiveHint. Без фінансів, Altegio, реклами, клієнтів і телефонів.
+   - list_today (читання) повертає до 40 відкритих задач як на екрані «Сьогодні» (окремі, подій, SMM, маркетинг), прострочені першими, потім сьогоднішні. Поля id, kind, title, due (ISO), overdue (bool), event_title, event_start, url на конкретну задачу чи подію на app.sensa.events.
+   - list_upcoming_events (читання, days від 1 до 14, типово 7) повертає id, title, start, end, open_tasks (число), url.
+   - complete_task(id, kind) використовує логіку /tasks/complete, /tasks/smm/complete, /tasks/marketing/complete, PATCH задачі події та standalone. readOnlyHint false, destructiveHint false, idempotentHint true. Результат {ok, id}.
+4. Однаковий JSON у structuredContent і текстом.
+5. Тести реєстрації → authorize з кодом → token → refresh, 401 і кожного інструмента. Локально MCP Inspector, DB_NAME=poriadok_qa, порожні токени Telegram/Altegio, без продової бази.
+
+Межі—лише backend (модуль, server.py, requirements.txt, тести) і BACKLOG.md. Фронтенд не змінювати.
+Здача—зелені тести, деплой Railway, 401 із правильним WWW-Authenticate на https://sensa-management-tool-production.up.railway.app/mcp, 🔵 in-review з хешем, URL та інструкція для Во.
 
 ## F-008 · гроші на телефоні: дві кнопки у формі, приклеєна «додати запис», чистий список · [CODEX]
 
