@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Порядок · реклама в боті · макет AD-018</title>
+<style>
+  :root { --bg:#0e1621; --msg:#182533; --btn:#2b5278; --text:#f5f5f5; --muted:#8a9bab; --link:#6ab3f3; --code:#0f1a26; --warn:#e3a35b; --ok:#7bc87f; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#17212b; font:15px/1.4 -apple-system, "SF Pro Text", "Segoe UI", Roboto, sans-serif; color:var(--text); }
+  main { display:flex; flex-wrap:wrap; gap:40px; justify-content:center; padding:40px 20px 80px; }
+  .col { width:380px; }
+  .col h2 { font-size:13px; font-weight:600; color:var(--muted); margin:0 0 12px; }
+  .chat { background:var(--bg); border-radius:16px; padding:14px 10px; display:flex; flex-direction:column; gap:6px; min-height:200px; }
+  .me { align-self:flex-end; background:#2b5278; padding:7px 12px; border-radius:14px 14px 4px 14px; }
+  .bot { background:var(--msg); padding:9px 12px 10px; border-radius:14px 14px 14px 4px; max-width:100%; }
+  .bot b { font-weight:600; }
+  .muted { color:var(--muted); }
+  .warn { color:var(--warn); }
+  pre { background:var(--code); border-radius:6px; padding:8px 9px; margin:6px 0; font:12.5px/1.45 "SF Mono", Menlo, monospace; white-space:pre; overflow:hidden; }
+  blockquote { margin:6px 0; padding:4px 0 4px 9px; border-left:3px solid var(--link); color:#dfe6ed; }
+  blockquote.fold { position:relative; }
+  blockquote.fold::after { content:"розгорнути ⌄"; display:block; color:var(--link); font-size:13px; margin-top:2px; }
+  .kb { display:grid; gap:4px; margin-top:4px; }
+  .kb .row { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:4px; }
+  .kb span { background:rgba(43,82,120,.55); border-radius:8px; text-align:center; padding:8px 6px; font-size:14px; }
+  .kb span.main { background:var(--btn); font-weight:600; }
+  .reply { display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-top:10px; }
+  .reply span { background:#232e3c; border-radius:8px; text-align:center; padding:10px; font-size:14px; }
+  .reply span.on { outline:2px solid var(--link); }
+  .note { font-size:13px; color:var(--muted); margin:10px 4px 0; line-height:1.45; }
+</style>
+</head>
+<body>
+<main>
+
+<section class="col">
+  <h2>1 · тисну «реклама» — повний звіт</h2>
+  <div class="chat">
+    <div class="me">реклама</div>
+    <div class="bot">
+      <b>КАДЛ · 20.12</b><br>
+      <span class="muted">активна · 300 ₴/день · день 4 з 6</span>
+      <blockquote><b>Головне.</b> Жіноча група приводить розмову за 18 ₴, загальна—за 64 ₴. Пропоную перенести 100 ₴/день із загальної в жіночу.</blockquote>
+      <b>Загалом</b><br>
+      витрачено 1 140 ₴ · розмов 31 · ціна розмови 37 ₴<br>
+      броні 6 з 12 місць · 50%<br>
+      <span class="muted">вчора: 290 ₴ · 9 розмов · +1 бронь</span>
+      <pre>група        витр.  розм.  ціна
+жінки 19–37   540     22    18 ₴
+загальна      480      7    64 ₴
+теплі         120      2    60 ₴</pre>
+      <blockquote class="fold"><b>Оголошення</b><br>Reels «обійми без слів»: 760 ₴ · 24 розмови<br>Reels з події: 380 ₴ · 7 розмов</blockquote>
+      <span class="muted">дані Meta на 21:40 · Claude оновив висновок о 21:42</span>
+      <div class="kb">
+        <div class="row"><span class="main">застосувати пропозицію</span></div>
+        <div class="row"><span>змінити</span><span>оновити</span></div>
+        <div class="row"><span>пауза</span><span>зупинити</span></div>
+      </div>
+    </div>
+    <div class="reply"><span>сьогодні</span><span class="on">реклама</span></div>
+  </div>
+  <p class="note">Одне повідомлення на кампанію. Зверху висновок Claude одним абзацом і кнопка, що його застосовує. Цифри груп—моноширинною табличкою, оголошення згорнуті. Цифри в макеті вигадані.</p>
+</section>
+
+<section class="col">
+  <h2>2 · «змінити» — що саме</h2>
+  <div class="chat">
+    <div class="bot">
+      <b>Що змінити в КАДЛ?</b><br>
+      <span class="muted">Або просто напиши чи надиктуй, напр. «прибери загальну групу, бюджет 250».</span>
+      <div class="kb">
+        <div class="row"><span>бюджет</span><span>аудиторії</span></div>
+        <div class="row"><span>текст і відео</span><span>дати показу</span></div>
+        <div class="row"><span>вимкнути групу</span><span>назад</span></div>
+      </div>
+    </div>
+    <div class="me">зроби жінкам 200, загальну вимкни</div>
+    <div class="bot">
+      <b>Стане так</b>
+      <pre>жінки 19–37   140 → 200 ₴/день
+загальна      120 → вимкнено
+теплі          40 → 40 ₴/день
+разом         300 → 240 ₴/день</pre>
+      <span class="muted">межа витрат не перевищена · діє з цієї хвилини</span>
+      <div class="kb">
+        <div class="row"><span class="main">застосувати</span><span>скасувати</span></div>
+        <div class="row"><span>ще змінити</span></div>
+      </div>
+    </div>
+    <div class="bot">
+      Готово. Meta прийняла зміни о 21:47.<br>
+      <span class="muted">Звіт оновиться за годину, або тисни «оновити».</span>
+    </div>
+  </div>
+  <p class="note">Будь-яка зміна спершу показується як «було → стане». У Meta йде лише після «застосувати». Межі витрат перевіряє код, як і зараз.</p>
+</section>
+
+<section class="col">
+  <h2>3 · реклама не крутиться</h2>
+  <div class="chat">
+    <div class="me">реклама</div>
+    <div class="bot">
+      <b>Зараз реклама не крутиться.</b><br>
+      Найближчі події:
+      <pre>КАДЛ        20.12   6 з 12
+шибарі      27.12   2 з 10
+масаж-джем  03.01   0 з 14</pre>
+      <span class="muted">Для якої запустити?</span>
+      <div class="kb">
+        <div class="row"><span>КАДЛ</span><span>шибарі</span></div>
+        <div class="row"><span>масаж-джем</span></div>
+      </div>
+    </div>
+  </div>
+  <p class="note">Те саме, що в AD-015, але з бронями поряд, щоб одразу було видно, кому реклама потрібніша. Щоденний звіт о 22:00 приходить у форматі першого екрана.</p>
+</section>
+
+</main>
+</body>
+</html>
