@@ -314,7 +314,7 @@ axios.interceptors.response.use(
         localStorage.removeItem(ACCESS_TOKEN_STORAGE_KEY);
       } catch {}
       window.dispatchEvent(new CustomEvent(ACCESS_REVOKED_EVENT));
-      if (window.location.pathname !== "/") window.location.href = "/";
+      if (window.location.pathname !== "/" && !isMoneyEntryPage()) window.location.href = "/";
     }
     return Promise.reject(error);
   }
@@ -12358,7 +12358,7 @@ const AccessGate = ({ onUnlock }) => {
     <div className="app-container min-h-screen flex items-center justify-center px-6">
       <Toaster position="top-center" richColors />
       <form onSubmit={handleSubmit} className="access-gate w-full max-w-sm rounded-[32px] p-8">
-        <h1 className="logo mb-8 text-center">Poriadok</h1>
+        <h1 className="logo mb-8 text-center">{isMoneyEntryPage() ? "Витрати" : "Poriadok"}</h1>
         <label htmlFor="access-code" className="block text-sm font-semibold mb-2">{demoMode ? "код демодоступу" : "код доступу"}</label>
         <input
           autoFocus
