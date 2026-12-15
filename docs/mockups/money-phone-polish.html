@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>гроші на телефоні · полірування</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{--canvas:#0e0d0b;--inner:#1c1a16;--paper:#e6dac4;--field:#d8c9ae;--field-hover:#cbb99a;--ink:#0e0d0b;--muted:#4b4437;--faint:#685c49;
+    --sand-muted:#b1a58f;--moss:#2f3a22;--moss-dim:#b9c2a4;--lime:#d4e040;--expense:#824220}
+  *{box-sizing:border-box;margin:0}
+  body{background:#1b1a17;color:var(--paper);font:500 16px/1.37 Geist,Arial,sans-serif;padding:40px 24px 64px;-webkit-font-smoothing:antialiased}
+  h2.part{font-size:22px;font-weight:600;letter-spacing:-.02em;text-align:center;margin:0 0 28px}
+  .wrap{display:flex;gap:40px;justify-content:center;flex-wrap:wrap;margin-bottom:72px}
+  figure{display:grid;gap:14px;justify-items:center;align-content:start}
+  figcaption{font-size:14px;color:#a89c86;max-width:370px;line-height:1.45}
+  figcaption b{color:var(--paper);font-weight:600}
+  .phone{position:relative;width:390px;height:844px;background:var(--canvas);border-radius:44px;overflow:hidden}
+  .screen{position:absolute;inset:0;padding:56px 16px 200px}
+  svg{flex:none;display:block}
+  .n{font-variant-numeric:tabular-nums;letter-spacing:-.04em;white-space:nowrap}
+  .cur{font-weight:500;color:var(--muted);font-size:.6em;letter-spacing:0;margin-right:.22em;vertical-align:.12em}
+
+  /* екран «гроші» */
+  .head{display:flex;align-items:center;justify-content:space-between}
+  .head h1{font-size:32px;line-height:38px;letter-spacing:-.035em;font-weight:700}
+  .chip{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 14px;border-radius:22px;background:#3b3a37;color:#f1efea;font-size:15px;font-weight:600}
+  .profit{margin-top:16px;padding:16px 18px 18px;background:var(--paper);color:var(--ink);border-radius:24px}
+  .profit>span{color:var(--muted);font-size:14px}
+  .profit strong{display:block;margin-top:2px;font-size:40px;line-height:1.15;font-weight:700}
+  .seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-top:8px;padding:4px;border-radius:24px;background:var(--inner)}
+  .seg div{padding:10px 14px 11px;border-radius:20px;color:var(--sand-muted)}
+  .seg div>span{display:block;font-size:13px}
+  .seg div strong{font-size:18px;font-weight:700;color:var(--paper)}
+  .seg div .cur{color:var(--sand-muted)}
+  .seg div.on{background:var(--paper);color:var(--muted)}
+  .seg div.on strong{color:var(--ink)}
+  .seg div.on .cur{color:var(--muted)}
+  .bh{display:flex;align-items:center;justify-content:space-between;margin:16px 2px 6px;min-height:32px}
+  .bh h3{font-size:18px;font-weight:600}
+  .bh span{font-size:13px;color:var(--sand-muted)}
+  .list{background:var(--paper);color:var(--ink);border-radius:22px;padding:0 14px}
+  .row{display:flex;align-items:center;gap:10px;min-height:62px;padding:12px 0;box-shadow:inset 0 -1px 0 rgb(14 13 11/8%)}
+  .row:last-child{box-shadow:none}
+  .row .d{width:36px;flex:none;font-size:14px;color:var(--faint);font-variant-numeric:tabular-nums}
+  .row .w{flex:1;min-width:0;line-height:1.3}
+  .row .w b{display:block;font-weight:500}
+  .row .w i{display:block;font-style:normal;color:var(--muted);font-size:14px;margin-top:1px}
+  .row .a{font-size:17px;font-weight:700;color:var(--expense);text-align:right}
+  .foot{padding:14px 6px 0;font-size:14px;color:var(--sand-muted)}
+  .dock{position:absolute;left:0;right:0;bottom:84px;padding:12px 16px;background:var(--canvas)}
+  .add{height:52px;border-radius:26px;background:var(--lime);color:var(--ink);display:flex;align-items:center;justify-content:center;gap:8px;font-weight:600}
+  .nav{position:absolute;left:0;right:0;bottom:0;height:84px;background:var(--inner);display:flex;justify-content:space-around;padding-top:12px;color:var(--sand-muted);font-size:11px}
+  .nav div{display:grid;justify-items:center;gap:4px}
+  .nav i{width:22px;height:22px;border-radius:6px;border:1.5px solid currentColor;display:block}
+  .nav .on{color:var(--paper)}
+  .scrolled .screen{top:-300px;bottom:auto}
+
+  /* форма запису */
+  .form .screen{padding-bottom:24px}
+  .top{display:flex;justify-content:space-between;align-items:center;padding:0 4px 16px}
+  .top h1{font-size:28px;line-height:34px;font-weight:700;letter-spacing:-.035em}
+  .top a{color:var(--sand-muted)}
+  .card{background:var(--paper);color:var(--ink);border-radius:28px;padding:16px}
+  /* напрям—тихий перемикач-текст, щоб не сперечався з кнопками */
+  .dir{display:flex;gap:20px;padding:2px 4px 14px;box-shadow:inset 0 -1px 0 rgb(14 13 11/10%)}
+  .dir span{position:relative;padding:6px 0 10px;font-size:16px;font-weight:600;color:var(--faint)}
+  .dir span.on{color:var(--ink)}
+  .dir span.on::after{content:"";position:absolute;left:0;right:0;bottom:-14px;height:2px;border-radius:1px;background:var(--ink)}
+  .ways{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:16px}
+  .btn{display:flex;align-items:center;justify-content:center;gap:8px;height:52px;border-radius:26px;font-size:16px;font-weight:600}
+  .btn.voice{background:var(--ink);color:var(--paper)}
+  .btn.photo{background:var(--field);color:var(--ink)}
+  .btn.voice.listen{background:var(--moss)}
+  .btn .sq{width:12px;height:12px;border-radius:3px;background:var(--lime)}
+  .btn.off{opacity:.4}
+  .fld{background:var(--field);border-radius:20px;padding:12px 16px}
+  .fld small{display:block;font-size:13px;color:var(--muted)}
+  .amt{margin-top:16px}
+  .amt strong{display:block;font:600 32px/44px Geist,Arial,sans-serif;letter-spacing:-.045em;color:var(--faint)}
+  .note{margin-top:8px;min-height:88px}
+  .note p{margin-top:6px;font-size:17px;line-height:1.35;color:var(--faint)}
+  .note p.live{color:var(--ink)}
+  .det{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+  .det small{font-size:13px;color:var(--muted);padding-left:4px}
+  .det div div{margin-top:4px;min-height:48px;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-radius:16px;background:var(--field)}
+  .save{margin-top:16px;height:54px;border-radius:27px;background:var(--field-hover);color:var(--muted);display:grid;place-items:center;font-weight:600}
+</style>
+</head>
+<body>
+
+<h2 class="part">екран «гроші» · 390</h2>
+<div class="wrap">
+
+  <figure>
+    <div class="phone">
+      <div class="screen">
+        <div class="head"><h1>гроші</h1><span class="chip">грудень<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></span></div>
+        <div class="profit"><span>прибуток</span><strong class="n"><span class="cur">₴</span>41 280,00</strong></div>
+        <div class="seg"><div class="on"><span>витрати</span><strong class="n"><span class="cur">₴</span>8 940,00</strong></div><div><span>надходження</span><strong class="n"><span class="cur">₴</span>50 220,00</strong></div></div>
+        <div class="bh"><h3>витрати</h3><span>новіші ⌄</span></div>
+        <div class="list">
+          <div class="row"><span class="d">15.12</span><span class="w"><b>вівсяне печиво 3 пачки і яблука</b><i>інше</i></span><span class="a n">320,00</span></div>
+          <div class="row"><span class="d">14.12</span><span class="w"><b>зала на кадл, грудень</b><i>оренда</i></span><span class="a n">6 000,00</span></div>
+          <div class="row"><span class="d">12.12</span><span class="w"><b>реклама</b></span><span class="a n">2 620,00</span></div>
+        </div>
+        <p class="foot">оновлено о 16:16</p>
+      </div>
+      <div class="dock"><div class="add"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>додати запис</div></div>
+      <div class="nav"><div><i></i>задачі</div><div><i></i>події</div><div class="on"><i></i>гроші</div><div><i></i>ще</div></div>
+    </div>
+    <figcaption><b>згори.</b> «додати запис» приклеєна внизу над меню. ₴ стоїть перед числом і нікуди не переноситься. Під прибутком без пояснень.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="phone scrolled">
+      <div class="screen">
+        <div class="head"><h1>гроші</h1><span class="chip">грудень</span></div>
+        <div class="profit"><span>прибуток</span><strong class="n"><span class="cur">₴</span>41 280,00</strong></div>
+        <div class="seg"><div class="on"><span>витрати</span><strong class="n"><span class="cur">₴</span>8 940,00</strong></div><div><span>надходження</span><strong class="n"><span class="cur">₴</span>50 220,00</strong></div></div>
+        <div class="bh"><h3>витрати</h3><span>новіші ⌄</span></div>
+        <div class="list">
+          <div class="row"><span class="d">15.12</span><span class="w"><b>вівсяне печиво 3 пачки і яблука</b><i>інше</i></span><span class="a n">320,00</span></div>
+          <div class="row"><span class="d">14.12</span><span class="w"><b>зала на кадл, грудень</b><i>оренда</i></span><span class="a n">6 000,00</span></div>
+          <div class="row"><span class="d">12.12</span><span class="w"><b>реклама</b></span><span class="a n">2 620,00</span></div>
+          <div class="row"><span class="d">10.12</span><span class="w"><b>свічки й чай на церемонію</b><i>розхідники</i></span><span class="a n">780,00</span></div>
+          <div class="row"><span class="d">08.12</span><span class="w"><b>таксі з реквізитом</b><i>транспорт</i></span><span class="a n">410,00</span></div>
+          <div class="row"><span class="d">05.12</span><span class="w"><b>друк сертифікатів</b><i>друк</i></span><span class="a n">560,00</span></div>
+          <div class="row"><span class="d">03.12</span><span class="w"><b>вода для групи</b><i>інше</i></span><span class="a n">250,00</span></div>
+        </div>
+        <p class="foot">оновлено о 16:16</p>
+      </div>
+      <div class="dock"><div class="add"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>додати запис</div></div>
+      <div class="nav"><div><i></i>задачі</div><div><i></i>події</div><div class="on"><i></i>гроші</div><div><i></i>ще</div></div>
+    </div>
+    <figcaption><b>прокручено вниз.</b> Список іде під кнопку, кнопка лишається на місці.</figcaption>
+  </figure>
+</div>
+
+<h2 class="part">форма запису · /money/new і «додати запис»</h2>
+<div class="wrap">
+
+  <figure>
+    <div class="phone form">
+      <div class="screen">
+        <div class="top"><h1>новий запис</h1><a>усі записи</a></div>
+        <div class="card">
+          <div class="dir"><span class="on">витрата</span><span>надходження</span></div>
+          <div class="ways">
+            <span class="btn voice"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>продиктувати</span>
+            <span class="btn photo"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/></svg>чек</span>
+          </div>
+          <div class="fld amt"><small>сума, ₴</small><strong>0,00</strong></div>
+          <div class="fld note"><small>на що витратили</small><p>наприклад, кава для ведучих</p></div>
+          <div class="det"><div><small>категорія</small><div>автоматично<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></div></div><div><small>дата</small><div>15 грудня</div></div></div>
+          <div class="save">зберегти витрату</div>
+        </div>
+      </div>
+    </div>
+    <figcaption><b>форма.</b> «витрата / надходження»—тихий текстовий перемикач угорі картки, без темних плашок. Під ним дві окремі кнопки: «продиктувати» темна, «чек» світла. Далі поля, які можна заповнити руками.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="phone form">
+      <div class="screen">
+        <div class="top"><h1>новий запис</h1><a>усі записи</a></div>
+        <div class="card">
+          <div class="dir"><span class="on">витрата</span><span>надходження</span></div>
+          <div class="ways">
+            <span class="btn voice listen"><span class="sq"></span>зупинити</span>
+            <span class="btn photo off"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/></svg>чек</span>
+          </div>
+          <div class="fld amt"><small>сума, ₴</small><strong>0,00</strong></div>
+          <div class="fld note"><small>на що витратили</small><p class="live">кава й круасани для ведучих, триста двадцять</p></div>
+          <div class="det"><div><small>категорія</small><div>автоматично<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></div></div><div><small>дата</small><div>15 грудня</div></div></div>
+          <div class="save">зберегти витрату</div>
+        </div>
+      </div>
+    </div>
+    <figcaption><b>під час диктування.</b> «продиктувати» стає «зупинити», текст іде в опис, «чек» неактивний.</figcaption>
+  </figure>
+
+</div>
+</body>
+</html>
