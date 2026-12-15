@@ -1308,6 +1308,7 @@ class Executor:
             await self.db.events.update_one({"id": event["id"]}, {"$set": {image_field: image}})
         fields = {"meta.image_hash": image, "unmatched_interests": list(dict.fromkeys(unmatched)),
                   "prepared_audiences": [audience for audience, _, _ in groups],
+                  "adset_cents": [amount for _, _, amount in groups],
                   "interest_report": interest_report}
         if skipped:
             fields["skipped_audiences"] = skipped
@@ -1574,7 +1575,7 @@ class Executor:
         ):
             raise AdsError("план уже закрито або замінено", 409)
 
-    async def change(self, row, operation, by, trusted, *, review_version=None):
+    async def change(self, row, operation, by, trusted, *, review_version=None, adset_cents=None):
         self.check_review(row, review_version, operation)
         op, cid, meta = operation.get("op"), row["id"], row["meta"]
         allowed = {"pause_ad", "pause_adset", "set_daily_budget", "extend", "new_ad", "stop_campaign", "nothing"}
@@ -1594,6 +1595,8 @@ class Executor:
             return {"status": row["status"]}
         if row.get("budget_pending") is not None:
             repair = trusted and op == "set_daily_budget" and money(operation.get("daily_budget")) == money(row["budget_pending"])
+            if repair and row.get("budget_pending_cents") != adset_cents:
+                raise AdsError("Потрібен повтор погодженого розподілу бюджету", 409)
             if not repair and op not in ("pause_campaign", "stop_campaign"):
                 raise AdsError("Зміна бюджету не завершена: потрібен повтор погодженої суми", 409)
         if op == "extend":
@@ -1700,6 +1703,7 @@ class Executor:
                     if not watch:
                         await self.rows.update_one({"id": cid}, {"$set": activation})
                 await self.rows.update_one({"id": cid}, {"$set": {
+                    "started_at": row.get("started_at") or row.get("activated_at") or self.clock().isoformat(),
                     "activated_at": self.clock().isoformat(), "activation_pending": False}})
                 status = "active"
         elif op in ("stop_campaign", "pause_campaign"):
@@ -1725,17 +1729,28 @@ class Executor:
             })
         elif op == "set_daily_budget":
             amounts = split_budget(daily, len(meta["adset_ids"]))
-            update = {"daily_budget": float(daily), **auto_day}
+            if adset_cents is not None:
+                if (not trusted or len(adset_cents) != len(amounts) or sum(adset_cents) != sum(amounts)
+                        or any(type(n) is not int or n <= 0 for n in adset_cents)):
+                    raise AdsError("Некоректний розподіл бюджету груп")
+                amounts = adset_cents
+            update = {"daily_budget": float(daily), "adset_cents": amounts, **auto_day}
             await self.renew()
-            await self.rows.update_one({"id": cid}, {"$set": {"budget_pending": float(daily)}})
-            for target, amount in zip(meta["adset_ids"], amounts):
+            await self.rows.update_one({"id": cid}, {"$set": {"budget_pending": float(daily),
+                                                                  "budget_pending_cents": adset_cents}})
+            previous = row.get("adset_cents") or split_budget(row["daily_budget"], len(amounts))
+            # Спочатку зменшення, щоб під час перерозподілу не перевищити резерв.
+            changes = sorted(zip(meta["adset_ids"], amounts, previous), key=lambda item: item[1] > item[2])
+            for target, amount, old in changes:
+                if adset_cents is not None and amount == old:
+                    continue
                 result = await call("POST", target, {"daily_budget": amount})
                 if result.get("success") is not True:
                     actual = await call("GET", target, {"fields": "daily_budget"})
                     if str(actual.get("daily_budget")) != str(amount):
                         raise AdsError("Meta не підтвердила бюджет групи", 502)
             await self.rows.update_one({"id": cid}, {
-                "$set": update, "$unset": {"budget_pending": ""}, **revision,
+                "$set": update, "$unset": {"budget_pending": "", "budget_pending_cents": ""}, **revision,
                 "$pull": {"pending_ops": {"operation.op": "set_daily_budget"}},
             })
         elif op == "extend":
