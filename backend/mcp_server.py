@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
@@ -56,7 +57,7 @@ async def ensure_indexes(db):
 
 async def limited(db, request, purpose, maximum):
     # Never trust a client-supplied X-Forwarded-For chain.
-    peer = request.client.host if request.client else ""
+    peer = request.client.host if request and request.client else ""
     bucket = int(now().timestamp()) // 300
     key = digest(f"{purpose}:{peer}:{bucket}")
     try:
@@ -103,6 +104,9 @@ def authorization_form(csrf, *, retry=False):
 <label>Код доступу Порядку <input id="code" name="access_code" type="password" required
 autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
 <label><input id="show" type="checkbox">Показати код</label>
+<p><label><input type="checkbox" name="manager" value="yes">Доступ керівника</label></p>
+<p>З підтвердженням у Telegram Claude також бачитиме статистику реклами, місця й запити
+та зможе погоджувати витрати або відхиляти пропозиції.</p>
 <button>Дозволити доступ</button></form>
 <script nonce="{script_nonce}">
 const field = document.getElementById("code");
@@ -110,6 +114,82 @@ document.getElementById("show").addEventListener("change", event => {{
     field.type = event.target.checked ? "text" : "password";
 }});
 </script></html>""", status_code=403 if retry else 200, headers=headers)
+
+
+def manager_pin():
+    return os.getenv("MCP_MANAGER_CHAT_SHA256", "")
+
+
+async def manager_bound(srv, pin):
+    # The ordinary team API can relink a Telegram account. Pin the original
+    # private chat independently so relinking cannot grant spending privileges.
+    if not pin or pin != manager_pin():
+        return False
+    setting = await srv._telegram_send_setting("marketer")
+    chat = str((setting or {}).get("telegram_chat_id") or "")
+    return chat.isdecimal() and digest("mcp-manager:" + chat) == pin
+
+
+async def confirm_manager(srv, update, context):
+    query = update.callback_query
+    _, choice, nonce = query.data.split(":")
+    pin = manager_pin()
+    chat = update.effective_chat
+    if (not await srv._telegram_is_marketer(update) or not await manager_bound(srv, pin)
+            or digest("mcp-manager:" + str(chat.id)) != pin):
+        await query.answer("Це підтвердження доступне лише керівнику.")
+        return
+    result = await srv.db.mcp_grants.update_one(
+        {"type": "form", "telegram": digest(nonce), "pin": pin, "expires": {"$gt": now()},
+         "confirmed": {"$exists": False}}, {"$set": {"confirmed": choice == "yes"}})
+    if not result.modified_count:
+        await query.answer("Запит уже закрито або час минув.")
+        return
+    await query.answer()
+    await query.edit_message_text("Доступ підтверджено. Повернись у браузер і натисни «Продовжити»."
+                                  if choice == "yes" else "Доступ відхилено.")
+
+
+def waiting(csrf, number):
+    return HTMLResponse(f"""<!doctype html><html lang="uk"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Порядок · Telegram</title>
+<h1>Підтвердь запит №{number} у Telegram</h1>
+<p>Звір номер у боті Порядку й натисни «Підтвердити». Потім повернись сюди.</p>
+<form method="post" action="/oauth/authorize"><input type="hidden" name="csrf" value="{csrf}">
+<button name="continue" value="yes">Продовжити</button></form></html>""",
+        headers={**NO_STORE, "Referrer-Policy": "strict-origin",
+                 "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"})
+
+
+async def request_manager(srv, selector, csrf):
+    bot = srv.telegram_app
+    pin = manager_pin()
+    if not bot or not await manager_bound(srv, pin):
+        return error("temporarily_unavailable", 503)
+    if not any(
+        getattr(handler.callback, "_mcp_manager", False) for handler in bot.handlers.get(0, [])
+    ):
+        async def callback(update, context):
+            await confirm_manager(srv, update, context)
+        callback._mcp_manager = True
+        bot.add_handler(srv.CallbackQueryHandler(callback, pattern=r"^wid:(yes|no):[a-f0-9]{32}$"))
+    if await limited(srv.db, None, "manager:" + pin, 4):
+        return error("slow_down", 429)
+    nonce = secrets.token_hex(16)
+    number = nonce[:6].upper()
+    result = await srv.db.mcp_grants.update_one(
+        {**selector, "telegram": {"$exists": False}},
+        {"$set": {"telegram": digest(nonce), "number": number, "pin": pin}})
+    if not result.modified_count:
+        return error("access_denied", 403)
+    buttons = srv.InlineKeyboardMarkup([[
+        srv.InlineKeyboardButton(label, callback_data=f"wid:{choice}:{nonce}")
+        for label, choice in (("Підтвердити", "yes"), ("Відхилити", "no"))]])
+    sent = await srv.send_telegram("marketer",
+        f"Порядок · Claude · запит №{number}\n"
+        "Дозволити перегляд статистики реклами, місць і погодження витрат у цьому сеансі? "
+        "Підтвердь лише якщо ти відкрив форму й номер збігається. Інакше відхили.", reply_markup=buttons)
+    return waiting(csrf, number) if sent else error("temporarily_unavailable", 503)
 
 
 def install(app, srv):
@@ -187,18 +267,31 @@ def install(app, srv):
             return error("access_denied", 403)
         selector = {"_id": digest(request.cookies.get("mcp_flow", "")), "type": "form",
                     "csrf": digest(p.get("csrf", "")), "expires": {"$gt": now()}}
-        if not await db.mcp_grants.find_one(selector, {"_id": 1}):
+        form = await db.mcp_grants.find_one(selector)
+        if not form:
             return error("access_denied", 403)
-        if await limited(db, request, "login", 12):
-            return error("slow_down", 429)
-        if not hmac.compare_digest(password.encode(), p.get("access_code", "").strip().encode()):
-            return authorization_form(p["csrf"], retry=True)
+        if p.get("continue") == "yes":
+            if not form.get("telegram") or form.get("confirmed") is False:
+                return error("access_denied", 403)
+            if not form.get("confirmed"):
+                return waiting(p["csrf"], form["number"])
+            if not await manager_bound(srv, form["pin"]):
+                return error("access_denied", 403)
+            selector["confirmed"] = True
+        else:
+            if await limited(db, request, "login", 12):
+                return error("slow_down", 429)
+            if not hmac.compare_digest(password.encode(), p.get("access_code", "").strip().encode()):
+                return authorization_form(p["csrf"], retry=True)
+            if p.get("manager") == "yes":
+                return await request_manager(srv, selector, p["csrf"])
+            selector["telegram"] = {"$exists": False}
         flow = await db.mcp_grants.find_one_and_delete(selector)
         if not flow:
             return error("access_denied", 403)
         code = secrets.token_urlsafe(32)
         await db.mcp_grants.insert_one({"_id": digest(code), "type": "code", "client": flow["client"],
-            "uri": flow["uri"], "challenge": flow["challenge"], "expires": now() + timedelta(minutes=2)})
+            "uri": flow["uri"], "challenge": flow["challenge"], "manager_pin": flow.get("pin"), "expires": now() + timedelta(minutes=2)})
         query = urlencode({"code": code, "state": flow["state"]})
         response = RedirectResponse(flow["uri"] + "?" + query, 303, headers=NO_STORE)
         response.delete_cookie("mcp_flow", path="/oauth/authorize")
@@ -261,7 +354,7 @@ def install(app, srv):
                 continue
             value = secrets.token_urlsafe(32)
             await db.mcp_grants.insert_one({"_id": digest(value), "type": kind, "client": cid,
-                "resource": RESOURCE, "family": family, "expires": now() + age})
+                "resource": RESOURCE, "family": family, "manager_pin": used.get("manager_pin"), "expires": now() + age})
             result[kind + "_token"] = value
         return JSONResponse(result, headers=NO_STORE)
 
@@ -283,7 +376,7 @@ def install(app, srv):
             return error("unsupported_protocol_version")
         if request.headers.get("content-type", "").split(";")[0] != "application/json":
             return Response(status_code=415)
-        return await dispatch(srv, await read_json(request))
+        return await dispatch(srv, await read_json(request), manager=await manager_bound(srv, access.get("manager_pin")))
 
     app.include_router(router)
 
@@ -292,8 +385,8 @@ def tool(name, description, properties, required=()):
     return {"name": name, "description": description,
             "inputSchema": {"type": "object", "properties": properties, "required": list(required),
                             "additionalProperties": False},
-            "annotations": {"readOnlyHint": name != "complete_task", "destructiveHint": False,
-                            "idempotentHint": True, "openWorldHint": False}}
+            "annotations": {"readOnlyHint": name not in ("complete_task", "decide"), "destructiveHint": False,
+                            "idempotentHint": True, "openWorldHint": name == "decide"}}
 
 
 TOOLS = [
@@ -306,7 +399,20 @@ TOOLS = [
 ]
 
 
-async def dispatch(srv, msg):
+DECISION_KINDS = ("ad_operation", "ad_launch", "ad_stop", "ad_edit", "draft")
+MANAGER_TOOLS = [
+    tool("ads_summary", "Показати витрати й розмови в Direct за 7 або 30 днів. null означає брак даних.",
+         {"days": {"type": "integer", "enum": [7, 30], "default": 7}}),
+    tool("week_events", "Показати події на 7 днів, зайняті місця й відкриті задачі.", {}),
+    tool("pending_decisions", "Показати запити, які чекають рішення керівника.", {}),
+    tool("decide", "Погодити чи відхилити конкретний запит за вказівкою керівника. Може запустити витрати.",
+         {"id": {"type": "string", "minLength": 1, "maxLength": 160},
+          "kind": {"type": "string", "enum": list(DECISION_KINDS)}, "approve": {"type": "boolean"}},
+         ("id", "kind", "approve")),
+]
+
+
+async def dispatch(srv, msg, *, manager=False):
     def fail(code, message):
         return JSONResponse({"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}},
                             400 if code in (-32700, -32600) else 200, headers=NO_STORE)
@@ -332,12 +438,29 @@ async def dispatch(srv, msg):
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": TOOLS}
+        result = {"tools": TOOLS + MANAGER_TOOLS if manager else TOOLS}
     elif method == "tools/call":
         name, args = params.get("name"), params.get("arguments", {})
         if not isinstance(args, dict):
             return fail(-32602, "Invalid params")
-        if name == "list_today" and not args:
+        if manager and name == "week_events" and not args:
+            data = await listings(srv, 7, seats=True)
+        elif manager and name == "ads_summary" and set(args) <= {"days"}:
+            days = args.get("days", 7)
+            if type(days) is not int or days not in (7, 30):
+                return fail(-32602, "Обери 7 або 30 днів")
+            data = await ads_summary(srv, days, srv.meta_ads.Graph().dry)
+        elif manager and name == "pending_decisions" and not args:
+            dry = srv.meta_ads.Graph().dry
+            items = [item async for item, _ in decisions(srv, dry)]
+            keys = [receipt_key(dry, item["kind"], item["id"]) for item in items]
+            claimed = set(await srv.db.mcp_decisions.distinct("_id", {"_id": {"$in": keys}}))
+            data = {"decisions": [item for item, key in zip(items, keys) if key not in claimed]}
+        elif (manager and name == "decide" and set(args) == {"id", "kind", "approve"}
+              and args["kind"] in DECISION_KINDS and type(args["approve"]) is bool
+              and isinstance(args["id"], str) and SAFE_ID.fullmatch(args["id"])):
+            data = await decide(srv, args["kind"], args["id"], args["approve"], srv.meta_ads.Graph().dry)
+        elif name == "list_today" and not args:
             data = await listings(srv)
         elif name == "list_upcoming_events" and set(args) <= {"days"}:
             days = args.get("days", 7)
@@ -426,7 +549,7 @@ def event_task(srv, event, defs, kind, key):
     return {"id": event["id"] + ":" + key, "kind": kind, "due": due, "title": title}
 
 
-async def listings(srv, days=None):
+async def listings(srv, days=None, *, seats=False):
     today = now().astimezone(KYIV).date()
     current = today.isoformat()
     dates = {"$gte": current}
@@ -445,13 +568,17 @@ async def listings(srv, days=None):
                       "event_title": event["title"] if event else None,
                       "event_start": event["start"] if event else None})
 
-    async for row in srv.db.events.find({**ACTIVE, "date": dates}, EVENT_FIELDS):
+    fields = {**EVENT_FIELDS, "spots": 1, "altegio_booked_count": 1} if seats else EVENT_FIELDS
+    async for row in srv.db.events.find({**ACTIVE, "date": dates}, fields):
         if not visible(row) or not day(row["date"]):
             continue
         start, end = timing(row)
         eid = row["id"]
         events[eid] = {"id": eid, "title": row["title"], "start": start, "end": end,
                        "url": APP + "/event/" + quote(eid, safe="") + "/view", "open_tasks": 0}
+        if seats:
+            events[eid].pop("end")
+            events[eid].update(seats_taken=row.get("altegio_booked_count"), seats_total=row.get("spots"))
         for kind, column in KINDS.items():
             done = row.get(srv.COLUMN_TO_COMPLETED_FIELD[column]) or {}
             for key in row.get(srv.COLUMN_TO_FIELD[column]) or {}:
@@ -500,3 +627,321 @@ async def complete(srv, kind, identifier):
             handler = srv.complete_smm_task if kind == "smm" else srv.complete_marketing_task
             await handler(srv.SMMTaskCompletionRequest(event_id=eid, task_id=key, completed=True))
     return True
+
+
+# Only durable decisions with a yes/no action. Telegram's short-lived editing
+# prompts and draft preparation wizards are not authorizations to start delivery.
+AD_ACTIONS = {"set_daily_budget", "extend", "new_ad", "stop_campaign"}
+
+
+def decision_text(srv, row, op, event, price):
+    action = op["op"]
+    if action == "set_daily_budget":
+        proposal = f'Змінити бюджет до {srv._ads_amount(op["daily_budget"])} ₴ на день'
+    elif action == "extend":
+        end = datetime.fromisoformat(op["ends_at"]).astimezone(KYIV)
+        proposal = f"Продовжити показ до {end:%d.%m.%Y %H:%M}"
+    elif action == "activate":
+        end = datetime.fromisoformat(row["ends_at"]).astimezone(KYIV)
+        proposal = f'Запустити до {end:%d.%m.%Y} за {srv._ads_amount(row["daily_budget"])} ₴ на день'
+    elif action in ("pause_ad", "pause_adset"):
+        proposal = "Призупинити оголошення" if action == "pause_ad" else "Призупинити групу"
+    elif action == "new_ad":
+        proposal = "Додати оголошення"
+    else:
+        proposal = "Зупинити кампанію"
+    cpl = "немає даних" if price is None else f"{srv._ads_amount(price)} ₴"
+    left = ("немає даних" if event.get("spots") is None or event.get("altegio_booked_count") is None
+            else srv._ads_fill_state(event)["left"])
+    # Poriadok has budget caps, but no configured target cost per lead.
+    return f"{proposal}. Ціна ліда — {cpl}, ціль не задано, вільних місць — {left}."
+
+
+def card(event, key, kind, summary):
+    return {"id": key, "kind": kind, "title": " ".join(event["title"].split()),
+            "summary": " ".join(summary.split()), "url": APP + "/event/" + quote(event["id"], safe="") + "/view"}
+
+
+async def decision_event(srv, eid):
+    event = await srv.db.events.find_one(
+        {**ACTIVE, "id": eid, "date": {"$gte": srv._today_kyiv()}},
+        {"id": 1, "title": 1, "date": 1, "spots": 1, "altegio_booked_count": 1})
+    return event if event and visible(event) else None
+
+
+async def decisions(srv, dry, *, kind=None, key=None):
+    """Re-read the same queue and eligibility checks for both listing and execution."""
+    db = srv.db
+    if kind in (None, "ad_operation", "ad_launch"):
+        query = {"dry_run": dry, "$or": [
+            {"status": "active", "pending_ops.0": {"$exists": True}},
+            {"status": "paused", "activated_at": None, "activation_pending": {"$ne": True}},
+        ]}
+        if key:
+            query["pending_ops.id" if kind == "ad_operation" else "id"] = key
+        fields = {k: 1 for k in ("id", "event_id", "run_id", "status", "control_version",
+                                 "last_auto_review", "ends_at", "daily_budget", "destination",
+                                 "pending_ops.id", "pending_ops.operation.op", "pending_ops.operation.daily_budget",
+                                 "pending_ops.operation.ends_at", "pending_ops.operation.review_id",
+                                 "pending_ops.review_version", "meta.campaign_id")}
+        async for row in db.ad_campaigns.find(query, fields):
+            event = await decision_event(srv, row["event_id"])
+            if not event or not row.get("ends_at") or datetime.fromisoformat(row["ends_at"]) <= now():
+                continue
+            if row["status"] == "paused":
+                if kind == "ad_operation" or srv._ads_stop_reason(srv._ads_fill_state(event)):
+                    continue
+                if not await db.task_runs.find_one({"id": row.get("run_id"), "event_id": event["id"],
+                                                    "status": "draft"}, {"_id": 1}):
+                    continue
+                summary = decision_text(srv, row, {"op": "activate"}, event, None)
+                yield card(event, row["id"], "ad_launch", summary), row
+                continue
+            if kind == "ad_launch":
+                continue
+            price = await cached_price(srv, row, dry)
+            for request in row.get("pending_ops") or []:
+                op = request.get("operation") or {}
+                rid = request.get("id")
+                if not rid or (key and key != rid) or op.get("op") not in AD_ACTIONS:
+                    continue
+                try:
+                    if op.get("review_id"):
+                        srv.meta_ads.Executor.check_review(row, request.get("review_version", -1), op)
+                    summary = decision_text(srv, row, op, event, price)
+                except (KeyError, ValueError, TypeError):
+                    continue
+                yield card(event, rid, "ad_operation", summary), row
+
+    for prompt, field in (("ad_stop", "stop_prompt"), ("ad_edit", "edit_preview")):
+        if kind not in (None, prompt):
+            continue
+        query = {"dry_run": dry, "status": {"$in": ["active", "paused"]},
+                 field + ".id": key or {"$exists": True}, "activation_pending": {"$ne": True}}
+        async for row in db.ad_campaigns.find(query, {"ops": 0}):
+            pending = row[field]
+            if (not pending.get("id") or not pending.get("at") or
+                    pending.get("version") != row.get("control_version", 0) or
+                    (row["status"] == "paused" and not row.get("activated_at"))):
+                continue
+            event = await decision_event(srv, row["event_id"])
+            if not event:
+                continue
+            try:
+                if now() - datetime.fromisoformat(pending["at"]) >= timedelta(minutes=15):
+                    continue
+                ops = ([{"op": "stop_campaign"}] if prompt == "ad_stop"
+                       else srv._ads_edit_plan(row, pending["ops"])[0])
+                price = await cached_price(srv, row, dry)
+                # The bot preview can include private copy. Only return operation labels.
+                descriptions = [decision_text(srv, row, o, event, price) for o in ops]
+                summary = ". ".join(d.split(". Ціна ліда")[0] for d in descriptions[:-1])
+                summary = (summary + ". " if summary else "") + descriptions[-1]
+            except (KeyError, ValueError, TypeError, IndexError):
+                continue
+            yield card(event, pending["id"], prompt, summary), row
+
+    if kind in (None, "draft"):
+        query = {"status": "draft", "column": "marketing", "ads_revision": {"$exists": False},
+                 "task_id": {"$nin": list(srv.TARGETING_TASK_KINDS)}}
+        if key:
+            query["id"] = key
+        async for run in db.task_runs.find(query, {"id": 1, "event_id": 1, "task_name": 1, "task_id": 1}):
+            name = run.get("task_name")
+            if not name or PRIVATE.search(name) or not allowed_id(run.get("task_id") or ""):
+                continue
+            event = await decision_event(srv, run["event_id"])
+            if event:
+                yield card(event, run["id"], "draft", f"Прийняти чернетку «{name}» і закрити задачу?"), run
+
+
+async def execute_decision(srv, row, item, approve, dry):
+    key = item["id"]
+    if item["kind"] == "draft":
+        result = await srv._decide_task_run(key, "ok" if approve else "mine", decided_by="marketer")
+        return result["ok"]
+    executor = await srv._ads_executor()
+    if executor.graph.dry != dry:
+        return False
+    cid = row["id"]
+    if item["kind"] == "ad_edit":
+        # The bot owns the atomic claim, version check, limits and operation order.
+        class Reply:
+            async def reply_text(self, *args, **kwargs):
+                pass
+        await srv._ads_edit_callback(Reply(), executor, "apply" if approve else "dismiss", key)
+        return True
+    if item["kind"] == "ad_stop":
+        pending = await srv.db.ad_campaigns.find_one_and_update(
+            {"id": cid, "dry_run": dry, "stop_prompt.id": key},
+            {"$unset": {"stop_prompt": ""}}, projection={"stop_prompt": 1})
+        if not pending:
+            return False
+        if approve:
+            prompt = pending["stop_prompt"]
+            current = await executor.get(cid)
+            if (current.get("control_version", 0) != prompt["version"] or
+                    executor.clock() - datetime.fromisoformat(prompt["at"]) >= timedelta(minutes=15)):
+                return False
+            await executor.operate(cid, {"op": "stop_campaign"}, by="vo", trusted=True)
+        return True
+    if item["kind"] == "ad_operation":
+        if not approve:
+            return await executor.dismiss_operation(cid, key)
+        await executor.operate(cid, {}, by="vo", trusted=True, approval_id=key)
+        return True
+
+    # Prepared campaigns follow telegram_ads_callback's start/cancel branches.
+    if approve:
+        event = await executor.event(row["event_id"])
+        state = srv._event_fill_state(event)
+        if event.get("cancelled") or event.get("archived") or srv._ads_stop_reason(state):
+            return False
+        await srv.db.ad_campaigns.update_one({"id": cid}, {"$set": {"booked_at_start": state["booked"]}})
+    await executor.operate(cid, {"op": "activate" if approve else "stop_campaign"}, by="vo", trusted=True)
+    result = await srv._decide_ad_task_run(row["run_id"], "ok" if approve else "mine")
+    return result["ok"]
+
+
+def receipt_key(dry, kind, key):
+    return f"{dry}:{kind}:{key}"
+
+
+async def decide(srv, kind, key, approve, dry):
+    # One durable claim per request, even when two clients choose opposite actions.
+    # Never retry an uncertain external write after a crash or network failure.
+    receipts = srv.db.mcp_decisions
+    identifier = receipt_key(dry, kind, key)
+    prior = await receipts.find_one({"_id": identifier})
+    if prior:
+        return {"ok": prior.get("ok", False), "already": True}
+    async for item, row in decisions(srv, dry, kind=kind, key=key):
+        try:
+            await receipts.insert_one({"_id": identifier, "at": now(), "approve": approve})
+        except DuplicateKeyError:
+            prior = await receipts.find_one({"_id": identifier})
+            return {"ok": bool(prior and prior.get("ok")), "already": True}
+        try:
+            ok = await execute_decision(srv, row, item, approve, dry)
+        except srv.meta_ads.BudgetExceeded:
+            # A refused budget cannot be approved, but can still be dismissed.
+            if kind == "ad_operation":
+                await receipts.delete_one({"_id": identifier})
+            return {"ok": False, "already": False, "error": "Перевищено ліміт витрат."}
+        except srv.meta_ads.AdsError:
+            ok = False
+        await receipts.update_one({"_id": identifier}, {"$set": {"ok": ok}})
+        return {"ok": ok, "already": False}
+    prior = await receipts.find_one({"_id": identifier})
+    return {"ok": bool(prior and prior.get("ok")), "already": bool(prior)}
+
+
+def kyiv_day(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(KYIV).date().isoformat()
+
+
+async def cached_price(srv, row, dry):
+    # Same Meta metric as the Telegram report. Do not trigger a live stats refresh.
+    if srv.meta_ads.campaign_destination(row) != "direct":
+        return None
+    path = row["meta"]["campaign_id"] + "/insights"
+    pipeline = [{"$match": {"id": row["id"], "dry_run": dry}},
+                {"$project": {"_id": 0, "last": {"$arrayElemAt": [{"$filter": {
+                    "input": "$ops", "as": "op", "cond": {"$and": [
+                        {"$eq": ["$$op.op", "graph"]}, {"$eq": ["$$op.args.path", path]},
+                        {"$eq": ["$$op.args.body.date_preset", "maximum"]},
+                        {"$isArray": "$$op.result.data"}]}}}, -1]}}},
+                {"$project": {"last.result.data.actions": 1, "last.result.data.spend": 1,
+                              "last.result.data.cost_per_action_type": 1}}]
+    stats = None
+    async for result in srv.db.ad_campaigns.aggregate(pipeline):
+        if result.get("last"):
+            stats = next(iter(result["last"]["result"]["data"]), {})
+    if stats is None:
+        cache = await srv.db.ad_card_stats.find_one(
+            {"_id": row["id"], "dry_run": dry, "campaign": row["meta"]["campaign_id"]},
+            {"result.stats.maximum": 1})
+        stats = ((cache or {}).get("result") or {}).get("stats", {}).get("maximum", {})
+    metrics = srv.meta_ads.adset_metrics(stats)
+    price = metrics["cost_per_conversation"]
+    if price is None and metrics["conversations"]:
+        price = metrics["spend"] / metrics["conversations"]
+    return price
+
+
+def period_totals(rows):
+    spend = None if any(r["spend"] is None for r in rows) else sum(Decimal(str(r["spend"])) for r in rows)
+    leads = None if any(r["leads"] is None for r in rows) else sum(r["leads"] for r in rows)
+    cost = int((spend / leads).quantize(Decimal(1), rounding=ROUND_HALF_UP)) if leads and spend is not None else None
+    return {"spend": float(spend) if spend is not None else None, "leads": leads, "cost_per_lead": cost}
+
+
+async def ads_summary(srv, days, dry):
+    # AD-010 overwrites its single card per campaign. The audit trail preserves
+    # successful daily ad-set snapshots. Never sum repeated snapshots or ad rows.
+    today = now().astimezone(KYIV).date()
+    dates = [(today - timedelta(days=i)).isoformat() for i in reversed(range(2 * days))]
+    direct = set()
+    samples, expected = {}, {d: set() for d in dates}
+    query = {"dry_run": dry, "meta.adset_ids.0": {"$exists": True}}
+    fields = {"id": 1, "destination": 1, "meta.adset_ids": 1, "meta.campaign_id": 1, "activated_at": 1,
+              "started_at": 1, "ends_at": 1, "created_at": 1, "status": 1, "updated_at": 1}
+    async for row in srv.db.ad_campaigns.find(query, fields):
+        ids = set(row["meta"]["adset_ids"])
+        cid = row["id"]
+        if srv.meta_ads.campaign_destination(row) == "direct":
+            direct.add(cid)
+        first = row.get("started_at") or row.get("activated_at")
+        if not first and row["status"] == "active":
+            first = row.get("created_at") or dates[0]
+        if first:
+            first = kyiv_day(first)
+            last = kyiv_day(row["ends_at"]) if row.get("ends_at") else dates[-1]
+            if row["status"] == "stopped" and row.get("updated_at"):
+                last = min(last, kyiv_day(row["updated_at"]))
+            for d in dates:
+                if first <= d <= last:
+                    expected[d].update((cid, group) for group in ids)
+        cached = await srv.db.ad_card_stats.find_one(
+            {"_id": cid, "dry_run": dry, "campaign": row["meta"]["campaign_id"], "day": {"$in": dates}},
+            {"day": 1, "result.adset_stats.adset_id": 1, "result.adset_stats.spend": 1,
+             "result.adset_stats.conversations": 1})
+        for group in (cached or {}).get("result", {}).get("adset_stats", []):
+            aid = group["adset_id"]
+            if aid in ids and group.get("spend") is not None:
+                samples[cid, aid, cached["day"]] = (group["spend"], group.get("conversations"))
+
+    # Project only the daily fields needed for adset_metrics, never ad text or audience data.
+    pipeline = [{"$match": query}, {"$project": {
+        "id": 1, "meta.adset_ids": 1, "ops": {"$filter": {
+            "input": "$ops", "as": "op", "cond": {"$and": [
+                {"$eq": ["$$op.op", "graph"]}, {"$eq": ["$$op.args.method", "GET"]},
+                {"$in": ["$$op.args.body.time_range.since", dates]},
+                {"$eq": ["$$op.args.body.time_range.since", "$$op.args.body.time_range.until"]},
+                {"$isArray": "$$op.result.data"}]}}}}},
+        {"$project": {"id": 1, "meta.adset_ids": 1, "ops.args.path": 1, "ops.args.body.time_range": 1,
+                      "ops.args.body.fields": 1, "ops.result.data.spend": 1, "ops.result.data.actions": 1}}]
+    async for row in srv.db.ad_campaigns.aggregate(pipeline):
+        cid = row["id"]
+        for op in row.get("ops") or []:
+            args = op["args"]
+            aid, sep, suffix = args["path"].partition("/")
+            if not sep or suffix != "insights" or aid not in row["meta"]["adset_ids"]:
+                continue
+            d = args["body"]["time_range"]["since"]
+            data = op["result"]["data"]
+            metrics = srv.meta_ads.adset_metrics(data[0] if data else {})
+            counts = "actions" in args["body"].get("fields", "").split(",")
+            samples[cid, aid, d] = (metrics["spend"], metrics["conversations"] if counts else None)
+    for cid, aid, d in samples:
+        expected[d].add((cid, aid))
+        if cid not in direct:
+            samples[cid, aid, d] = (samples[cid, aid, d][0], 0)
+    daily = []
+    for d in dates:
+        values = [samples.get((cid, aid, d), (None, None)) for cid, aid in expected[d]]
+        spend = None if any(v[0] is None for v in values) else float(sum(Decimal(str(v[0])) for v in values))
+        leads = None if any(v[1] is None for v in values) else sum(v[1] for v in values)
+        daily.append({"date": d, "spend": spend, "leads": leads})
+    return {**period_totals(daily[days:]), "sales": None, "daily": daily[days:],
+            "prev": period_totals(daily[:days])}

@@ -6,7 +6,7 @@ import re
 import unittest
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -26,7 +26,7 @@ class Connector(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(URL, r"^mongodb://(?:127\.0\.0\.1|localhost):\d+/?$")
         env = patch.dict(os.environ, MONGO_URL=URL, DB_NAME="poriadok_qa", PORIADOK_ACCESS_CODE="",
                          TELEGRAM_BOT_TOKEN="", ALTEGIO_USER_TOKEN="", ALTEGIO_PUSH_USER_TOKEN="",
-                         ALTEGIO_PARTNER_TOKEN="")
+                         ALTEGIO_PARTNER_TOKEN="", META_ACCESS_TOKEN="", ADS_DRY_RUN="1")
         env.start()
         self.addCleanup(env.stop)
         with patch("dotenv.load_dotenv"):
@@ -34,7 +34,8 @@ class Connector(unittest.IsolatedAsyncioTestCase):
         mongo = AsyncIOMotorClient(URL, serverSelectionTimeoutMS=2000)
         self.addCleanup(mongo.close)
         prefix = "wid_" + uuid4().hex + "_"
-        names = ("settings", "events", "standalone_tasks", "mcp_clients", "mcp_grants", "mcp_limits")
+        names = ("settings", "events", "standalone_tasks", "mcp_clients", "mcp_grants", "mcp_limits",
+                 "ad_campaigns", "ad_card_stats", "ad_locks", "task_runs", "mcp_decisions")
         self.db = SimpleNamespace(**{k: mongo.poriadok_qa[prefix + k] for k in names})
         for collection in vars(self.db).values():
             self.addAsyncCleanup(collection.drop)
@@ -48,9 +49,10 @@ class Connector(unittest.IsolatedAsyncioTestCase):
         os.environ["PORIADOK_ACCESS_CODE"] = PASSWORD
         self.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url=m.ISSUER)
         self.addAsyncCleanup(self.http.aclose)
+        self.server = server
         self.today = m.now().astimezone(m.KYIV).date()
 
-    async def login(self, method="none", callback=m.CALLBACKS[0]):
+    async def login(self, method="none", callback=m.CALLBACKS[0], manager=None):
         r = await self.http.post("/oauth/register", json={"redirect_uris": [callback],
                                 "token_endpoint_auth_method": method})
         self.assertEqual(r.status_code, 201)
@@ -79,8 +81,32 @@ class Connector(unittest.IsolatedAsyncioTestCase):
             denied = await self.http.post(url, headers={"Origin": origin},
                                           data=dict(access_code=PASSWORD, csrf=csrf))
             self.assertEqual(denied.status_code, 403)
-        r = await self.http.post(url, headers={"Origin": m.ISSUER},
-                                 data=dict(access_code=" " + PASSWORD + "\u00a0", csrf=csrf))
+        data = dict(access_code=" " + PASSWORD + "\u00a0", csrf=csrf)
+        if manager:
+            data["manager"] = "yes"
+        r = await self.http.post(url, headers={"Origin": m.ISSUER}, data=data)
+        if manager:
+            self.assertEqual(r.status_code, 200)
+            self.assertNotIn(PASSWORD, r.text)
+            payload = {"continue": "yes", "csrf": csrf}
+            sent = self.server.send_telegram.await_args.kwargs["reply_markup"]
+            button = sent.inline_keyboard[0][int(manager == "deny")]
+            self.assertIn(button.callback_data.split(":")[-1][:6].upper(), r.text)
+            self.assertEqual((await self.http.post(url, data=payload)).status_code, 200)
+            query = SimpleNamespace(data=button.callback_data, answer=AsyncMock(), edit_message_text=AsyncMock())
+            update = SimpleNamespace(callback_query=query, effective_chat=SimpleNamespace(id=567))
+            handler = self.server.telegram_app.add_handler.call_args.args[0]
+            await handler.callback(update, None)
+            self.assertEqual((await self.http.post(url, data=payload)).status_code, 200)
+            update.effective_chat.id = 123
+            await handler.callback(update, None)
+            await handler.callback(update, None)
+            self.assertEqual(query.edit_message_text.await_count, 1)
+            r = await self.http.post(url, headers={"Origin": m.ISSUER}, data=payload)
+            if manager == "deny":
+                self.assertEqual(r.status_code, 403)
+                return
+            self.assertEqual((await self.http.post(url, data=payload)).status_code, 403)
         self.assertEqual(r.status_code, 303)
         location = r.headers["location"]
         self.assertEqual(location.split("?")[0], callback)
@@ -276,3 +302,183 @@ class Connector(unittest.IsolatedAsyncioTestCase):
         for key in private:
             self.assertFalse((await self.call("complete_task", id=key, kind="standalone"))["ok"])
         self.assertEqual(await self.db.standalone_tasks.count_documents({"completed": True}), 0)
+
+    async def manager(self, choice="allow"):
+        os.environ["MCP_MANAGER_CHAT_SHA256"] = m.digest("mcp-manager:123")
+        for key, value in {
+            "telegram_app": SimpleNamespace(handlers={}, add_handler=Mock()),
+            "_telegram_send_setting": AsyncMock(return_value={"telegram_chat_id": 123}),
+            "_telegram_is_marketer": AsyncMock(return_value=True),
+            "send_telegram": AsyncMock(return_value=True),
+        }.items():
+            stub = patch.object(self.server, key, value)
+            stub.start()
+            self.addCleanup(stub.stop)
+        return await self.login(manager=choice)
+
+    async def test_manager_grant(self):
+        await self.login()
+        r = await self.rpc("tools/call", {"name": "decide", "arguments": {
+            "kind": "ad_operation", "id": "fake", "approve": True}})
+        self.assertEqual(r["error"]["code"], -32602)
+        del self.http.headers["Authorization"]
+        tokens = await self.manager()
+        del self.http.headers["Authorization"]
+        pair = await self.exchange(dict(grant_type="refresh_token", refresh_token=tokens["refresh_token"]))
+        self.http.headers["Authorization"] = "Bearer " + pair.json()["access_token"]
+        tools = (await self.rpc("tools/list"))["result"]["tools"]
+        self.assertEqual([t["name"] for t in tools[-4:]], ["ads_summary", "week_events", "pending_decisions", "decide"])
+        self.assertEqual([t["annotations"]["readOnlyHint"] for t in tools[-4:]], [True, True, True, False])
+        self.assertTrue(all(not t["annotations"]["destructiveHint"] for t in tools))
+        self.server._telegram_send_setting.return_value = {"telegram_chat_id": 456}
+        self.assertEqual(len((await self.rpc("tools/list"))["result"]["tools"]), 3)
+
+    async def test_telegram_denial(self):
+        await self.manager("deny")
+        self.assertEqual(await self.db.mcp_grants.count_documents({"type": "code"}), 0)
+
+    async def test_week(self):
+        await self.manager()
+        await self.db.events.insert_many([
+            dict(id="e", date=str(self.today), title="Сад", spots=16, altegio_booked_count=14,
+                 reminders={"check_info": str(self.today)}, phone="123", clients=["PRIVATE"], price=1200),
+            dict(id="future", date=str(self.today + timedelta(days=7)), title="Інша"),
+            dict(id="unsynced", date=str(self.today + timedelta(days=6)), title="Вечір", spots=20)])
+        rows = (await self.call("week_events"))["events"]
+        self.assertEqual(rows[0], dict(id="e", title="Сад", seats_total=16, seats_taken=14,
+                         start=str(self.today), url=m.APP + "/event/e/view", open_tasks=1))
+        self.assertEqual(len(rows), 2)
+        self.assertIsNone(rows[1]["seats_taken"])
+
+    def insight(self, group, ago, spend, leads):
+        stamp = str(self.today - timedelta(days=ago))
+        return {"op": "graph", "args": {"method": "GET", "path": group + "/insights",
+            "body": {"fields": "spend,actions", "time_range": {"since": stamp, "until": stamp}}},
+            "result": {"data": [{"spend": spend, "actions": [
+                {"action_type": self.server.meta_ads.CONVERSATION_STARTED, "value": str(leads)}]}]}}
+
+    async def campaign(self, **extra):
+        row = dict(id="c", event_id="e", dry_run=True, status="active", destination="direct",
+                   created_at=m.now().isoformat(), ends_at=(m.now() + timedelta(hours=6)).isoformat(),
+                   daily_budget=200, spent_total=0, meta={"campaign_id": "camp", "adset_ids": ["a", "b"],
+                                                         "ad_ids": []})
+        await self.db.ad_campaigns.insert_one({**row, **extra})
+        await self.db.events.insert_one(dict(id="e", date=str(self.today + timedelta(days=6)),
+            title="Сад", spots=20, altegio_booked_count=10, price=1000))
+
+    async def test_summary(self):
+        await self.manager()
+        ops = [self.insight("a", 0, "1", 1), self.insight("a", 0, "300.25", 2),
+               self.insight("camp", 0, "1500", 8), self.insight("ad1", 0, "800", 4),
+               self.insight("b", 7, "90", 0), self.insight("a", 7, "30", 0)]
+        await self.campaign(ops=ops)
+        await self.db.ad_card_stats.insert_one({"_id": "c", "campaign": "camp", "dry_run": True,
+            "day": str(self.today), "result": {"adset_stats": [
+                {"adset_id": "b", "spend": 61.25, "conversations": 1, "clients": ["SECRET"]}]}})
+        await self.db.ad_campaigns.insert_one({"id": "other", "dry_run": False, "status": "active",
+            "meta": {"adset_ids": ["a"]}, "ops": [self.insight("a", 0, "99", 1)]})
+        with patch.object(self.server.meta_ads.Graph, "request", side_effect=AssertionError("no Meta")):
+            data = await self.call("ads_summary")
+        self.assertEqual(data["prev"], dict(spend=120, leads=0, cost_per_lead=None))
+        self.assertIsNone(data["sales"])
+        self.assertEqual((data["spend"], data["leads"], data["cost_per_lead"]), (361.5, 3, 121))
+        self.assertEqual(len(data["daily"]), 7)
+        self.assertEqual(data["daily"][-1], dict(date=str(self.today), spend=361.5, leads=3))
+        self.assertEqual(len((await self.call("ads_summary", days=30))["daily"]), 30)
+        for value in (1, 7.0, True, "7", 31):
+            r = await self.rpc("tools/call", {"name": "ads_summary", "arguments": {"days": value}})
+            self.assertEqual(r["error"]["code"], -32602)
+        await self.db.ad_card_stats.delete_many({})
+        gap = await self.call("ads_summary")
+        self.assertIsNone(gap["spend"])
+        self.assertIsNone(gap["daily"][-1]["leads"])
+
+    async def test_decisions(self):
+        await self.manager()
+        pending = [{"id": key, "operation": {"op": "set_daily_budget", "daily_budget": amount,
+                    "why": "PRIVATE +380500000000"}} for key, amount in (("bad", 900), ("yes", 250), ("no", 230))]
+        await self.campaign(pending_ops=pending + [{"id": "broken", "operation": {}}])
+        await self.db.ad_card_stats.insert_one({"_id": "c", "campaign": "camp", "dry_run": True,
+            "result": {"stats": {"maximum": {"cost_per_action_type": [
+                {"action_type": self.server.meta_ads.CONVERSATION_STARTED, "value": "140"}]}}}})
+        rows = (await self.call("pending_decisions"))["decisions"]
+        self.assertEqual(len(rows), 3)
+        self.assertNotIn("PRIVATE", str(rows))
+        self.assertIn("140 ₴", rows[0]["summary"])
+        self.assertIn("місць — 10", rows[0]["summary"])
+        self.assertEqual(set(rows[0]), {"id", "kind", "title", "summary", "url"})
+        async def choose(key, approve):
+            return await self.call("decide", id=key, kind="ad_operation", approve=approve)
+        self.assertTrue(self.server.meta_ads.Graph().dry)
+        self.assertFalse((await choose("bad", True))["ok"])
+        self.assertEqual(await choose("bad", False), {"ok": True, "already": False})
+        self.assertFalse((await choose("absent", True))["ok"])
+        self.assertEqual(await choose("no", False), {"ok": True, "already": False})
+        self.assertEqual(await choose("no", True), {"ok": True, "already": True})
+        self.assertEqual(await choose("yes", True), {"ok": True, "already": False})
+        self.assertEqual(await choose("yes", False), {"ok": True, "already": True})
+        row = await self.db.ad_campaigns.find_one({"id": "c"})
+        self.assertEqual(row["daily_budget"], 250)
+        self.assertEqual(row["control_version"], 1)
+        self.assertEqual((await self.call("pending_decisions"))["decisions"], [])
+        r = await self.rpc("tools/call", {"name": "decide", "arguments": {
+            "kind": "ad_operation", "id": "bad", "approve": 1}})
+        self.assertEqual(r["error"]["code"], -32602)
+
+    async def test_draft(self):
+        await self.manager()
+        await self.campaign()
+        await self.db.task_runs.insert_one(dict(id="r", status="draft", column="marketing", event_id="e",
+                                                task_id="copy", task_name="Текст", output="SECRET"))
+        rows = (await self.call("pending_decisions"))["decisions"]
+        self.assertEqual(len(rows), 1)
+        self.assertNotIn("SECRET", str(rows))
+        responses = await asyncio.gather(*(self.call("decide", kind="draft", id="r", approve=True) for _ in range(2)))
+        self.assertEqual(sum(not r["already"] for r in responses), 1)
+        self.assertEqual((await self.db.task_runs.find_one({"id": "r"}))["status"], "approved")
+
+    async def test_launch(self):
+        await self.manager()
+        await self.campaign(status="paused", run_id="start", plan={"days": 1})
+        await self.db.task_runs.insert_one(dict(id="start", status="draft", column="marketing", event_id="e",
+                                                task_id="mktg_start_targeting", task_name="Запуск"))
+        rows = (await self.call("pending_decisions"))["decisions"]
+        self.assertEqual([r["kind"] for r in rows], ["ad_launch"])
+        self.assertTrue((await self.call("decide", kind="ad_launch", id="c", approve=True))["ok"])
+        self.assertEqual((await self.db.ad_campaigns.find_one({"id": "c"}))["status"], "active")
+
+    async def test_link_clicks_and_conversations_are_not_direct_leads(self):
+        await self.manager()
+        await self.campaign(destination="link", ops=[self.insight("a", 0, 90, 9), self.insight("b", 0, 10, 1)])
+        data = await self.call("ads_summary")
+        self.assertEqual(data["spend"], 100)
+        self.assertEqual(data["leads"], 0)
+        self.assertIsNone(data["cost_per_lead"])
+
+    async def test_current_price_and_prompts(self):
+        await self.manager()
+        stats = self.insight("camp", 0, 100, 2)
+        stats["args"]["body"] = {"date_preset": "maximum"}
+        prompt = {"version": 0, "at": m.now().isoformat()}
+        await self.campaign(ops=[stats], stop_prompt=dict(prompt, id="finish"),
+                            edit_preview=dict(prompt, id="edit", ops=[dict(op="pause_adset", adset_id="a")]))
+        await self.db.ad_card_stats.insert_one({"_id": "c", "campaign": "camp", "dry_run": True,
+            "result": {"stats": {"maximum": {"cost_per_action_type": [
+                {"action_type": self.server.meta_ads.CONVERSATION_STARTED, "value": "10"}]}}}})
+        rows = (await self.call("pending_decisions"))["decisions"]
+        self.assertEqual({r["kind"] for r in rows}, {"ad_stop", "ad_edit"})
+        self.assertTrue(all("50 ₴" in r["summary"] for r in rows))
+        self.assertTrue((await self.call("decide", kind="ad_edit", id="edit", approve=False))["ok"])
+        self.assertTrue((await self.call("decide", kind="ad_stop", id="finish", approve=True))["ok"])
+        self.assertEqual((await self.db.ad_campaigns.find_one({"id": "c"}))["status"], "stopped")
+        self.assertTrue((await self.call("decide", kind="ad_stop", id="finish", approve=False))["already"])
+
+    async def test_expired_and_claimed(self):
+        await self.manager()
+        await self.campaign(stop_prompt=dict(version=0, id="old", at=(m.now()-timedelta(minutes=16)).isoformat()),
+                            pending_ops=[dict(id="busy", operation={"op": "stop_campaign"})])
+        await self.db.mcp_decisions.insert_one({"_id": m.receipt_key(True, "ad_operation", "busy")})
+        self.assertEqual((await self.call("pending_decisions"))["decisions"], [])
+        self.assertFalse((await self.call("decide", kind="ad_stop", id="old", approve=True))["ok"])
+        self.assertEqual(await self.call("decide", kind="ad_operation", id="busy", approve=True),
+                         {"already": True, "ok": False})
