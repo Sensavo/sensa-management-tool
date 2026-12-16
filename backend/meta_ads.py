@@ -868,9 +868,10 @@ APPROVAL_BUTTONS = {
 
 
 class Executor:
-    def __init__(self, db, settings, notify, fill_state, clock=None, approval=None):
+    def __init__(self, db, settings, notify, fill_state, clock=None, approval=None, edit_snapshot=None):
         self.db, self.settings, self.notify = db, settings, notify
         self.approval = approval
+        self.edit_snapshot = edit_snapshot
         self.fill_state, self.clock = fill_state, clock or now
         self.graph = Graph()
         self.rows = db.ad_campaigns
@@ -1535,6 +1536,19 @@ class Executor:
                 if operation.get("review_id"):
                     # У давніх погоджень немає доказу, що стан кампанії досі той самий.
                     self.check_review(row, pending.get("review_version", -1), operation)
+                if not self.graph.dry and operation.get("op") in ("extend", "set_daily_budget", "new_ad"):
+                    stale = AdsError("Погодження застаріло. Підготуй правку заново.", 409)
+                    if (not self.edit_snapshot or not pending.get("snapshot") or not pending.get("prepared_at")
+                            or pending.get("control_version") != row.get("control_version", 0)):
+                        raise stale
+                    prepared_at = datetime.fromisoformat(pending["prepared_at"])
+                    if not timedelta(0) <= self.clock() - prepared_at < timedelta(minutes=15):
+                        raise stale
+                    current = await self.edit_snapshot(self, row, [operation])
+                    await self.renew()
+                    if (pending["snapshot"] != current or self.clock() - prepared_at >= timedelta(minutes=15)
+                            or (await self.get(cid)).get("control_version", 0) != pending["control_version"]):
+                        raise stale
             op = operation.get("op")
             try:
                 result = await self.change(row, operation, by, trusted, review_version=review_version)
@@ -1646,6 +1660,11 @@ class Executor:
                 operation = {**operation, "ends_at": ends_at}
             # op пройшов перевірку на початку change, зберігаємо його явно.
             pending = {"id": uuid.uuid4().hex, "operation": {**operation, "op": op}}
+            if not self.graph.dry and op in ("extend", "set_daily_budget", "new_ad"):
+                if not self.edit_snapshot:
+                    raise AdsError("Не вдалося звірити групи перед погодженням.", 409)
+                pending.update(snapshot=await self.edit_snapshot(self, row, [operation]),
+                               control_version=row.get("control_version", 0), prepared_at=self.clock().isoformat())
             if review_version is not None:
                 pending["review_version"] = review_version
             await self.rows.update_one({"id": cid}, {"$push": {"pending_ops": pending}})

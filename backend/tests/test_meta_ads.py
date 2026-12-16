@@ -1209,8 +1209,8 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.server, "_telegram_is_marketer", AsyncMock(return_value=True)):
             await self.server._ads_show_report(update.message, self.executor, await self.executor.get(cid))
         card = update.message.reply_text.await_args.args[0]
-        self.assertIn("Практика у саду: 0 ₴", card)
-        self.assertIn("Практика у саду · DgOther7-a: 0 ₴", card)
+        self.assertIn("Практика у саду: — ₴", card)
+        self.assertIn("Практика у саду · DgOther7-a: — ₴", card)
         first, second = detail["adset_stats"]
         self.assertEqual([ad["ad_id"] for ad in first["ads"]], [item["id"] for item in inside])
         self.assertEqual([ad["permalink"] for ad in first["ads"]],
@@ -1836,7 +1836,7 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("daily_review", await self.executor.get(row["id"]))
             await self.server._ads_daily_reviews(self.fixed.replace(hour=22))
         current = await self.executor.get(row["id"])
-        self.assertIn("ціна кліку", current["daily_review"]["message"])
+        self.assertIn("статистика тимчасово недоступна", current["daily_review"]["message"])
         self.assertEqual(current["daily_budget"], 500)
         with patch.object(meta_ads.Graph, "request", AsyncMock()) as graph:
             await self.press(chat, SimpleNamespace(callback_data="ad:suggest:" + current["report_review"]["id"]))
@@ -2075,8 +2075,10 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         await self.db.ad_campaigns.update_one({"id": cid}, {"$push": {"pending_ops": other}})
         with patch.object(self.executor, "notify", notify), patch.object(
             self.executor, "graph", SimpleNamespace(dry=False, request=AsyncMock())), patch.object(
-            self.executor, "limits", AsyncMock()):
+            self.executor, "limits", AsyncMock()), patch.object(
+            self.executor, "edit_snapshot", AsyncMock(return_value="verified")) as snapshot:
             queued = await self.executor.change(row, {"op": "set_daily_budget", "daily_budget": 550}, "claude", False)
+            snapshot.assert_awaited_once()
         for value in ("500", "550"):
             with self.subTest(value=value):
                 self.assertIn(value, notify.await_args.args[1])
@@ -2470,3 +2472,119 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["monitor_receipt"]["message_id"], 102)
         self.assertEqual(saved["monitor_notified"], ["insights"])
         self.assertEqual(saved["monitor_queue"], [])
+
+    async def test_ad023_live_budget_rechecks_before_write(self):
+        cid = uuid.uuid4().hex
+        row = dict(id=cid, event_id=self.eid, dry_run=False, status="active", daily_budget=500,
+                   ends_at=(self.fixed + timedelta(days=3)).isoformat(), control_version=1,
+                   meta=dict(campaign_id="100", adset_ids=["11", "12"], ad_ids=["21", "22"]))
+        await self.db.ad_campaigns.insert_one(row)
+        groups = [dict(id=gid, name=gid, status="ACTIVE", daily_budget="25000", targeting={"age_min": 19},
+                       end_time=row["ends_at"]) for gid in ("11", "12")]
+        creatives = [dict(id=aid, adset_id=gid, status="ACTIVE", creative={"id": "3"+gid})
+                     for aid, gid in zip(("21", "22"), ("11", "12"))]
+        async def request(method, path, args):
+            self.assertEqual(method, "GET")
+            return {"100": {"status": "ACTIVE"}, "100/adsets": {"data": groups},
+                    "100/ads": {"data": creatives}}[path]
+
+        message = SimpleNamespace(reply_text=AsyncMock())
+        ops = [dict(op="set_daily_budget", daily_budget=600)]
+        ex = self.executor
+        async def prepare():
+            await self.server._ads_preview(message, ex, await ex.get(cid), ops)
+            return (await ex.get(cid))["edit_preview"]["id"]
+
+        with (patch.object(ex.graph, "dry", False), patch.object(ex.graph, "request", side_effect=request),
+              patch.object(ex, "check_budget", new=AsyncMock()), patch.object(ex, "limits", new=AsyncMock()),
+              patch.object(ex, "change", new=AsyncMock(return_value={"ok": True})) as write):
+            groups[0]["end_time"] = (self.fixed + timedelta(days=4)).isoformat()
+            with self.assertRaises(meta_ads.AdsError):
+                await prepare()
+            groups[0]["end_time"] = row["ends_at"].replace("+02:00", "+0200")
+            missing = creatives.pop()
+            with self.assertRaises(meta_ads.AdsError):
+                await prepare()
+            creatives.append(missing)
+            for obj, key, value in [(groups[0], "status", "PAUSED"), (groups[1], "daily_budget", "35000"),
+                                    (groups[0], "targeting", {"age_min": 30}), (creatives[0], "creative", {"id": "88"})]:
+                preview = await prepare()
+                before = obj[key]
+                obj[key] = value
+                with self.assertRaises(meta_ads.AdsError):
+                    await self.server._ads_edit_callback(message, ex, "apply", preview)
+                obj[key] = before
+                write.assert_not_awaited()
+            preview = await prepare()
+            await self.db.events.update_one({"id": self.eid}, {"$set": {"cancelled": True}})
+            with self.assertRaises(meta_ads.AdsError):
+                await self.server._ads_edit_callback(message, ex, "apply", preview)
+            write.assert_not_awaited()
+            await self.db.events.update_one({"id": self.eid}, {"$set": {"cancelled": False}})
+            preview = await prepare()
+            await self.server._ads_edit_callback(message, ex, "apply", preview)
+            write.assert_awaited_once()
+            self.assertEqual(write.await_args.args[1]["daily_budget"], 600)
+            with self.assertRaises(meta_ads.AdsError):
+                await self.server._ads_edit_callback(message, ex, "apply", preview)
+            write.assert_awaited_once()
+
+    async def test_ad023_stop_never_needs_snapshot(self):
+        graph = SimpleNamespace(dry=False, request=AsyncMock())
+        for op in ("pause_ad", "pause_adset", "stop_campaign"):
+            self.assertIsNone(await self.server._ads_edit_snapshot(SimpleNamespace(graph=graph), {}, [{"op": op}]))
+        graph.request.assert_not_awaited()
+
+    async def test_ad023_summary_and_incomplete_data(self):
+        values = self.server._ads_report_values
+        self.assertEqual(values({}, True), ("—", "—", "—"))
+        self.assertEqual(values({"spend": 0, "actions": []}, True), ("0", "0", "—"))
+        self.assertEqual(values({"spend": "55", "inline_link_clicks": "5"}, False), ("55", "5", "11"))
+        self.assertEqual(values({"spend": 250}, True), ("250", "—", "—"))
+        row = await self.ad017_campaign()
+        row["destination"] = "direct"
+        row["report_review"] = dict(id="old", at=self.fixed.isoformat(),
+                                    control_version=row.get("control_version", 0),
+                                    operations=[dict(op="set_daily_budget", daily_budget=600, why="застаріле")])
+        await self.db.ad_campaigns.update_one({"id": row["id"]}, {"$set": {"report_review": row["report_review"]}})
+        stats = dict(campaign=dict(total={"spend": 250}, yesterday={}), ads={},
+                     adsets={gid: {"total": {}} for gid in row["meta"]["adset_ids"]})
+        with (patch.object(self.executor.graph, "dry", False),
+              patch.object(self.server, "_ads_review_stats", AsyncMock(return_value=stats)),
+              patch.object(self.server, "_ads_review_proposal", AsyncMock()) as model):
+            pages, buttons, _ = await self.server._ads_campaign_report(self.executor, row)
+            model.assert_not_awaited()
+            self.assertNotIn("застаріле", str(pages))
+            self.assertNotIn("застосувати пропозицію", str(buttons))
+        self.assertNotIn("report_review", await self.executor.get(row["id"]))
+
+    async def test_ad023_old_buttons_expire_and_recheck(self):
+        ex = self.executor
+        row = await self.ad017_campaign()
+        cid = row["id"]
+        await self.db.ad_campaigns.update_one({"id": cid}, {"$set": {"dry_run": False}})
+        request = dict(op="extend", ends_at=(self.fixed + timedelta(days=6)).isoformat())
+        with (patch.object(ex.graph, "dry", False), patch.object(ex, "limits", AsyncMock()),
+              patch.object(ex, "edit_snapshot", AsyncMock(return_value="first")) as snapshot):
+            result = await ex.operate(cid, request)
+            key = result["request_id"]
+            async def apply():
+                return await ex.operate(cid, {}, by="vo", trusted=True, approval_id=key)
+            with patch.object(ex, "change", AsyncMock(return_value={"op": "extend"})) as change:
+                snapshot.return_value = "second"
+                with self.assertRaises(meta_ads.AdsError):
+                    await apply()
+                snapshot.return_value = "first"
+                with patch.object(ex, "clock", return_value=self.fixed + timedelta(minutes=15)):
+                    with self.assertRaises(meta_ads.AdsError):
+                        await apply()
+                change.assert_not_awaited()
+                await apply()
+                change.assert_awaited_once()
+                with self.assertRaises(meta_ads.AdsError):
+                    await apply()
+                await self.db.ad_campaigns.update_one({"id": cid}, {"$push": {"pending_ops": {
+                    "id": key, "operation": {"op": "set_daily_budget", "daily_budget": 700}}}})
+                with self.assertRaises(meta_ads.AdsError):
+                    await apply()
+                change.assert_awaited_once()
