@@ -2342,3 +2342,52 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.assertIn("80%", chat.sends[-1][1])
         self.assertIn("день або менше", chat.sends[-1][1])
         self.ad018_button(chat, "← Попередні")
+
+    async def test_ad021_live_shape_with_mock_graph(self):
+        cid = str(uuid.uuid4())
+        row = dict(id=cid, event_id=self.eid, dry_run=False, status="active", daily_budget=500,
+                   destination="direct", meta=dict(campaign_id="10", adset_ids=["11", "12"]),
+                   prepared_audiences=[dict(name="Нові <1>"), dict(name="Теплі")])
+        await self.db.ad_campaigns.insert_one(row)
+        phase = 0
+
+        async def request(method, path, args):
+            self.assertEqual(method, "GET")
+            if path == "10":
+                return {"status": "ACTIVE"}
+            if path == "10/adsets":
+                return {"data": [dict(id=g, status="ACTIVE", effective_status="ACTIVE",
+                                      name="Після зміни" if g=="11" else "Теплі",
+                                      daily_budget=b, targeting={"age_min": 20 if phase else 18})
+                                 for g, b in [("11", "30000"), ("12", "20000")]]}
+            if path == "10/ads":
+                return {"data": [dict(id="2"+g, adset_id=g, effective_status="ACTIVE", status="ACTIVE",
+                                      creative=dict(id="3"+g)) for g in ("11", "12")]}
+            self.assertEqual(path, "10/insights")
+            if phase == 2:
+                raise meta_ads.AdsError("unavailable", 502)
+            return {"data": [dict(adset_id=g, spend="300", impressions=str(100+phase),
+                                  actions=[dict(action_type=meta_ads.CONVERSATION_STARTED, value="2")])
+                             for g in ("11", "12")]}
+
+        executor = SimpleNamespace(graph=SimpleNamespace(dry=False, request=request), clock=lambda: self.fixed)
+        send = AsyncMock(return_value=True)
+        with (patch.object(self.server, "telegram_app", object()), patch.object(self.server, "send_telegram", send),
+              patch.object(self.server, "_llm_text", side_effect=AssertionError("Unexpected AI"))):
+            for minute, phase, count in [(0, 0, 1), (10, 0, 1), (60, 0, 1), (120, 1, 2),
+                                         (180, 2, 3), (240, 2, 3), (300, 1, 3)]:
+                executor.clock = lambda: self.fixed + timedelta(minutes=minute)
+                await self.server._ads_reconcile(executor)
+                self.assertEqual(send.await_count, count)
+                if minute == 120:
+                    snapshot = await self.db.ad_campaigns.find_one({"id": cid})
+                    group = snapshot["delivery_monitor"]["groups"]["11"]
+                    self.assertTrue(group["mixed"])
+                    self.assertEqual(group["name"], "Після зміни")
+        self.assertIn("Нові &lt;1&gt;", send.await_args_list[0].args[1])
+        self.assertIn("змінилися", send.await_args_list[1].args[1])
+        self.assertIn("Не вдалося", send.await_args_list[2].args[1])
+        current = await self.db.ad_campaigns.find_one({"id": cid})
+        self.assertEqual(current["status"], "active")
+        self.assertEqual(current["daily_budget"], 500)
+        self.assertEqual(current["delivery_monitor"]["groups"]["11"]["today"]["leads"], 2)

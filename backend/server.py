@@ -35,9 +35,9 @@ from urllib.parse import quote
 import html
 
 if __package__:
-    from . import meta_ads, event_sync, mcp_server
+    from . import meta_ads, event_sync, mcp_server, ads_monitor
 else:
-    import meta_ads, event_sync, mcp_server
+    import meta_ads, event_sync, mcp_server, ads_monitor
 
 try:
     from telegram import BotCommand, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
@@ -12896,8 +12896,28 @@ def _ads_report(event, state, row, stats, review, stamp, previous):
     blocks.append(f"<b>Загалом</b>\n{summary}\nброні {state['booked']} з {state['spots']} місць"
                   f" · {state['fill_percent']:.0f}%\n<i>вчора: {prior}</i>")
 
+    paid = state.get("paid")
+    blocks.append("Оплачені місця з усіх джерел · " + (str(paid) if paid is not None else "даних немає"))
+    monitor = row.get("delivery_monitor") or {}
+    if monitor and monitor["date"] == stamp.date().isoformat():
+        as_of = datetime.fromisoformat(monitor["at"]).astimezone(meta_ads.KYIV)
+        lines_today = [f"Сьогодні станом на {as_of:%H:%M} · неповний день"]
+        if direct:
+            lines_today.append("Лід — початок розмови в Direct. Ціль 100–150 ₴.")
+        for gid, info in monitor["groups"].items():
+            name = info["name"]
+            if info["mixed"]:
+                name += " (за весь день, включно з показами до зміни)"
+            lines_today.append(name + " · " + ads_monitor.describe(info["today"], mature=info["mature"]))
+        blocks.extend(_ads_blocks(lines_today, "blockquote"))
+    elif not row.get("dry_run", True) and row["status"] == "active":
+        blocks.append("Сьогодні · очікуємо свіжих даних від Meta.")
+
     lines = [f"{'група':12} {'витр.':>7} {'розм.' if direct else 'клік.':>5} {'ціна':>7}"]
     for gid, group in groups.items():
+        observed_name = (monitor.get("groups", {}).get(gid) or {}).get("name")
+        if observed_name:
+            group = {**group, "name": observed_name}
         values = numbers(stats["adsets"][gid]["total"])
         name = ("Ⅱ " if group["paused"] else "") + group["name"]
         cells = [v.replace(" ", "") for v in values]
@@ -13416,12 +13436,20 @@ async def _ads_reconcile(executor):
     now = executor.clock()
     query = {"dry_run": executor.graph.dry, "status": {"$in": ["paused", "active"]},
              "$or": [{"reconciled_at": {"$exists": False}}, {"reconciled_at": {"$lte": now - timedelta(hours=1)}}]}
+    if not executor.graph.dry:
+        # One immediate check after rollout, claimed atomically across replicas.
+        query["$or"].append({"status": "active", "monitor_claimed": {"$exists": False}})
     async for row in db.ad_campaigns.find(query, {"ops": 0, "plan": 0}):
         try:
             claimed = await db.ad_campaigns.update_one({**query, "_id": row["_id"]},
-                                                       {"$set": {"reconciled_at": now}})
+                                                       {"$set": {"reconciled_at": now, "monitor_claimed": True}})
             if claimed.modified_count:
-                await _ads_compare_campaign(executor, row)
+                row["reconciled_at"] = now
+                try:
+                    await _ads_compare_campaign(executor, row)
+                except (meta_ads.AdsError, KeyError, TypeError, ValueError, AttributeError):
+                    logging.warning("AD-021 incomplete campaign data")
+                    await _ads_monitor_alert(row, {"sync": "Не вдалося звірити кампанію з Meta."}, now)
         except Exception:
             logging.exception("Ads comparison failed for %s", row.get("id"))
 
@@ -13431,7 +13459,9 @@ async def _ads_compare_campaign(executor, row):
     request = executor.graph.request
     remote = await request("GET", campaign, {"fields": "status"})
     status = remote.get("status")
-    groups = await request("GET", campaign + "/adsets", {"fields": "id,daily_budget", "limit": 100})
+    active = not executor.graph.dry and row["status"] == "active" and not row.get("activation_pending")
+    fields = "id,daily_budget" + (",name,status,effective_status,targeting,end_time" if active else "")
+    groups = await request("GET", campaign + "/adsets", {"fields": fields, "limit": 100})
     if not status or not isinstance(groups.get("data"), list) or (groups.get("paging") or {}).get("next"):
         raise meta_ads.AdsError("Meta не повернула повний стан кампанії", 502)
     cents = {group["id"]: int(group["daily_budget"]) for group in groups["data"]}
@@ -13451,6 +13481,33 @@ async def _ads_compare_campaign(executor, row):
         differences.append(f"на день у боті {expected:g} ₴, у Meta {actual:g} ₴")
     if set(cents) != set(row["meta"]["adset_ids"]):
         differences.append("відрізняється перелік груп")
+    if active:
+        now = executor.clock()
+        expected_groups = _ads_groups(row)
+        inventory = ads_monitor.index(groups)
+        issues = {}
+        for gid, group in sorted(inventory.items()):
+            if gid not in expected_groups:
+                continue
+            expected_group = expected_groups[gid]
+            name = " ".join(str(group.get("name") or gid).split())[:55]
+            if group.get("name") and name != expected_group["name"][:55]:
+                issues[gid + "/name"] = f"У Meta «{name}», у плані «{expected_group['name']}»"
+            if expected_group["cents"] != cents[gid]:
+                issues[gid + "/budget/" + str(cents[gid])] = (
+                    f"{name} · на день у Порядку {expected_group['cents']/100:g} ₴, у Meta {cents[gid]/100:g} ₴")
+            expected_status = "PAUSED" if expected_group["paused"] else "ACTIVE"
+            if group.get("status") != expected_status:
+                issues[gid + "/status"] = f"{name} · статус групи не збігається з Порядком"
+        try:
+            snapshot, problems = await ads_monitor.read(request, row, inventory, now)
+        except (meta_ads.AdsError, KeyError, TypeError, ValueError, AttributeError):
+            logging.warning("AD-021 incomplete delivery data")
+            issues["insights"] = "Не вдалося оновити покази та витрати груп у Meta."
+            snapshot = None
+        else:
+            issues.update(problems)
+        await _ads_monitor_alert(row, issues, now, snapshot)
     if not differences:
         if row.get("reconcile_alert"):
             await db.ad_campaigns.update_one(guard, {"$unset": {"reconcile_alert": ""}})
@@ -13461,14 +13518,40 @@ async def _ads_compare_campaign(executor, row):
     event = await db.events.find_one({"id": row["event_id"]}, {"title": 1})
     title = _html_escape((event or {}).get("title") or row["event_id"])
     text = f"перевір рекламу «{title}» в Ads Manager · {_html_escape(campaign)}. {summary}. нічого не змінював."
-    if await send_telegram("marketer", text):
+    if (telegram_app or executor.graph.dry) and await send_telegram("marketer", text):
         await db.ad_campaigns.update_one(guard, {"$set": {"reconcile_alert": summary}})
 
 
+async def _ads_monitor_alert(row, issues, now, snapshot=None):
+    guard = {"_id": row["_id"], "status": row["status"], "control_version": row.get("control_version"),
+             "daily_budget": row["daily_budget"], "reconciled_at": row["reconciled_at"]}
+    previous = set(row.get("monitor_notified", []))
+    pending = [message for code, message in issues.items() if code not in previous]
+    fields = {"monitor_checked_at": now.isoformat(), "monitor_issues": list(issues)}
+    if snapshot is not None:
+        fields["delivery_monitor"] = snapshot
+    # Preserve prior notifications through partial reads. Retry only undelivered alerts.
+    keep = previous if snapshot is None else previous.intersection(issues)
+    fields["monitor_notified"] = sorted(keep)
+    if not (await db.ad_campaigns.update_one(guard, {"$set": fields})).matched_count:
+        return
+    logging.info("AD-021 checked groups=%d issues=%d complete=%s",
+                 len((snapshot or {}).get("groups", {})), len(issues), snapshot is not None)
+    if pending and telegram_app:
+        event = await db.events.find_one({"id": row["event_id"]}, {"title": 1})
+        title = str((event or {}).get("title") or row["event_id"])[:140]
+        lines = [f"Перевір рекламу «{title}»", *pending, "Покази й бюджет не змінено."]
+        for page in _ads_blocks(lines, "blockquote"):
+            if not await send_telegram("marketer", page):
+                return
+        await db.ad_campaigns.update_one(guard, {"$set": {"monitor_notified": sorted(keep.union(issues))}})
+
+
 async def ads_reconcile_loop():
+    logging.info("AD-021 monitor started")
     while True:
         try:
-            if telegram_app and not meta_ads.Graph().dry:
+            if not meta_ads.Graph().dry:
                 await _ads_reconcile(await _ads_executor())
         except Exception:
             logging.exception("Ads hourly comparison failed")
