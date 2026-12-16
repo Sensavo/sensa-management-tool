@@ -426,7 +426,7 @@ class Connector(unittest.IsolatedAsyncioTestCase):
             ops=[self.insight("a", 1, 43, 2), self.insight("b", 1, 0, 0)])
         data = await self.call("ads_summary")
         self.assertEqual(data["campaigns"], [dict(id="c", name="сад", spend=43, leads=2,
-            cost_per_lead=22, status="active", budget_share=1)])
+            cost_per_lead=22, status="active", budget_share=1, meta_campaign_id=None, prev_cost_per_lead=None)])
         self.assertEqual(data["spend"], 43)
 
     async def test_campaign_ranking_and_share(self):
@@ -448,6 +448,53 @@ class Connector(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[1]["status"], "paused")
         self.assertEqual(sum(x["spend"] for x in rows), data["spend"])
         self.assertEqual(len((await self.call("ads_summary", days=30))["campaigns"]), 5)
+
+    async def test_campaign_links_and_previous_cost(self):
+        await self.manager()
+        await self.db.events.insert_one({"id": "e", "title": "Кадл"})
+        for i, (status, spend) in enumerate([("active", 0), ("active", 50), ("paused", 30),
+                                               ("paused", 0), ("stopped", 0)]):
+            aid = f"group{i}"
+            await self.db.ad_campaigns.insert_one(dict(
+                id=f"c{i}", event_id="e", dry_run=True, status=status, destination="direct",
+                created_at=m.now().isoformat(), meta={"campaign_id": str(9007199254740993+i),
+                    "adset_ids": [aid], "access_token": "SECRET"},
+                ops=[self.insight(aid, 0, spend, int(bool(spend))),
+                     self.insight(aid, 7, 301+i, 2 if i else 0)]))
+        with patch.dict(os.environ, META_AD_ACCOUNT_ID="act_9007199254740999"):
+            data = await self.call("ads_summary")
+        self.assertEqual(data["ad_account_id"], "9007199254740999")
+        self.assertNotIn("SECRET", json.dumps(data))
+        rows = data["campaigns"]
+        self.assertEqual([r["id"] for r in rows], ["c1", "c2", "c0"])
+        self.assertEqual([r["name"] for r in rows], ["кадл"] * 3)
+        self.assertEqual([r["prev_cost_per_lead"] for r in rows], [151, 152, None])
+        self.assertEqual(rows[0]["meta_campaign_id"], "9007199254740994")
+        self.assertEqual(rows[1]["status"], "paused")
+        self.assertEqual(data["prev"]["spend"], 1515)
+        self.assertEqual(data["spend"], 80)
+        self.assertEqual(rows[1]["budget_share"], 30/80)
+
+    async def test_campaign_previous_week_for_month(self):
+        await self.manager()
+        await self.campaign(ops=[self.insight("a", 30, 90, 1), self.insight("a", 36, 110, 1),
+                                 self.insight("a", 37, 400, 1)])
+        data = await self.call("ads_summary", days=30)
+        self.assertEqual(data["campaigns"][0]["prev_cost_per_lead"], 100)
+        self.assertEqual(data["prev"]["cost_per_lead"], 200)
+
+    async def test_paused_empty_and_missing_ids(self):
+        await self.manager()
+        await self.campaign(status="paused", meta={"adset_ids": ["a"]}, ops=[self.insight("a", 0, 0, 0)])
+        with patch.dict(os.environ, META_AD_ACCOUNT_ID="act_123&token=SECRET"):
+            data = await self.call("ads_summary")
+            self.assertEqual(data["campaigns"], [])
+            self.assertIsNone(data["ad_account_id"])
+        await self.db.ad_campaigns.update_one({"id": "c"}, {"$set": {"status": "active"}})
+        with patch.dict(os.environ, META_AD_ACCOUNT_ID="12345"):
+            data = await self.call("ads_summary")
+            self.assertEqual(data["ad_account_id"], "12345")
+            self.assertIsNone(data["campaigns"][0]["meta_campaign_id"])
 
     async def test_insights_backfill(self):
         dates = [str(self.today - timedelta(days=i)) for i in (2, 1, 0)]

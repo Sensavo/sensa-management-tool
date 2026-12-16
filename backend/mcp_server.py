@@ -961,7 +961,13 @@ def campaign_order(row):
     return rank, -(price or 0), -(row["spend"] or 0), row["id"]
 
 
-async def campaign_breakdown(db, history, events, statuses, total):
+def meta_numeric_id(value):
+    # Keep long Graph IDs exact when consumed by JavaScript.
+    text = str(value)
+    return text if re.fullmatch(r"[1-9][0-9]*", text) else None
+
+
+async def campaign_breakdown(db, history, previous, events, statuses, meta_ids, total):
     # Use the original event title, never the provider's campaign/ad labels.
     ids = list({events[c] for c in history if events[c]})
     titles = {}
@@ -972,8 +978,12 @@ async def campaign_breakdown(db, history, events, statuses, total):
     for cid, days in history.items():
         stats = period_totals(days)
         amount = stats["spend"]
+        if statuses[cid] != "active" and not (amount is not None and amount > 0):
+            continue
         share = None if amount is None else (amount / total if total else 0.0)
         rows.append({"id": cid, "name": titles.get(events[cid], "подія"),
+                     "meta_campaign_id": meta_ids[cid],
+                     "prev_cost_per_lead": period_totals(previous.get(cid, []))["cost_per_lead"],
                      "status": "active" if statuses[cid] == "active" else "paused",
                      "spend": amount, "leads": stats["leads"], "cost_per_lead": stats["cost_per_lead"],
                      "budget_share": share})
@@ -987,6 +997,7 @@ async def ads_summary(srv, days, dry):
     dates = [(today - timedelta(days=i)).isoformat() for i in reversed(range(2 * days))]
     direct = set()
     statuses = {}
+    meta_ids = {}
     events = {}
     failed = set()
     samples, expected = {}, {d: set() for d in dates}
@@ -997,6 +1008,7 @@ async def ads_summary(srv, days, dry):
         ids = set(row["meta"]["adset_ids"])
         cid = row["id"]
         statuses[cid] = row["status"]
+        meta_ids[cid] = meta_numeric_id(row["meta"].get("campaign_id"))
         events[cid] = row.get("event_id")
         if srv.meta_ads.campaign_destination(row) == "direct":
             direct.add(cid)
@@ -1012,7 +1024,7 @@ async def ads_summary(srv, days, dry):
                 if first <= d <= last:
                     expected[d].update((cid, group) for group in ids)
         cached = await srv.db.ad_card_stats.find_one(
-            {"_id": cid, "dry_run": dry, "campaign": row["meta"]["campaign_id"], "day": {"$in": dates}},
+            {"_id": cid, "dry_run": dry, "campaign": row["meta"].get("campaign_id"), "day": {"$in": dates}},
             {"day": 1, "result.adset_stats.adset_id": 1, "result.adset_stats.spend": 1,
              "result.adset_stats.conversations": 1})
         for group in (cached or {}).get("result", {}).get("adset_stats", []):
@@ -1057,7 +1069,8 @@ async def ads_summary(srv, days, dry):
                              sorted({statuses.get(c, "unknown") for c, _ in missing}))
         await fill_insight_gaps(srv, expected, samples, dates[-1])
     daily = []
-    history = {}
+    history = {cid: [] for cid, status in statuses.items() if status == "active"}
+    previous = {}
     for d in dates:
         by_campaign = {}
         for cid, aid in expected[d]:
@@ -1071,14 +1084,16 @@ async def ads_summary(srv, days, dry):
         partial = d == dates[-1]
         day = group_day(values, partial)
         daily.append({"date": d, **day})
-        if d >= dates[days]:
-            # Share the same reporting days as the denominator. Never count
-            # an incomplete closed day in only one side of the budget split.
+        # Per-campaign comparison is always the seven days before the window.
+        # The overall prev object retains its original full-length period.
+        if d < dates[days - 7]:
+            continue
+        bucket = history if d >= dates[days] else previous
+        if None not in day.values():
             for cid, groups in by_campaign.items():
-                rows = history.setdefault(cid, [])
-                if None not in day.values():
-                    rows.append(group_day(groups, partial))
+                bucket.setdefault(cid, []).append(group_day(groups, partial))
     current = period_totals(daily[days:], today_partial=True)
-    campaigns = await campaign_breakdown(srv.db, history, events, statuses, current["spend"])
-    return {**current, "daily": daily[days:], "campaigns": campaigns,
+    campaigns = await campaign_breakdown(srv.db, history, previous, events, statuses, meta_ids, current["spend"])
+    account = meta_numeric_id(srv.meta_ads.Graph().account.removeprefix("act_"))
+    return {**current, "daily": daily[days:], "campaigns": campaigns, "ad_account_id": account,
             "prev": period_totals(daily[:days])}
