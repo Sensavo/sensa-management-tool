@@ -35,7 +35,7 @@ class Connector(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(mongo.close)
         prefix = "wid_" + uuid4().hex + "_"
         names = ("settings", "events", "standalone_tasks", "mcp_clients", "mcp_grants", "mcp_limits",
-                 "ad_campaigns", "ad_card_stats", "ad_locks", "task_runs", "mcp_decisions")
+                 "ad_campaigns", "ad_card_stats", "ad_daily_insights", "ad_locks", "task_runs", "mcp_decisions")
         self.db = SimpleNamespace(**{k: mongo.poriadok_qa[prefix + k] for k in names})
         for collection in vars(self.db).values():
             self.addAsyncCleanup(collection.drop)
@@ -379,7 +379,8 @@ class Connector(unittest.IsolatedAsyncioTestCase):
             "meta": {"adset_ids": ["a"]}, "ops": [self.insight("a", 0, "99", 1)]})
         with patch.object(self.server.meta_ads.Graph, "request", side_effect=AssertionError("no Meta")):
             data = await self.call("ads_summary")
-        self.assertEqual(data["prev"], dict(spend=120, leads=0, cost_per_lead=None))
+        self.assertEqual(data["prev"], dict(spend=120, leads=0, cost_per_lead=None,
+            note="витрати без лідів", days_with_data=7, today_partial=False, sales=None))
         self.assertIsNone(data["sales"])
         self.assertEqual((data["spend"], data["leads"], data["cost_per_lead"]), (361.5, 3, 121))
         self.assertEqual(len(data["daily"]), 7)
@@ -390,8 +391,58 @@ class Connector(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r["error"]["code"], -32602)
         await self.db.ad_card_stats.delete_many({})
         gap = await self.call("ads_summary")
-        self.assertIsNone(gap["spend"])
-        self.assertIsNone(gap["daily"][-1]["leads"])
+        self.assertTrue(gap["today_partial"])
+        self.assertEqual((gap["spend"], gap["leads"], gap["days_with_data"]), (300.25, 2, 7))
+        self.assertEqual(gap["daily"][-1]["leads"], 2)
+
+    async def test_history_gaps_and_zero_days(self):
+        await self.manager()
+        await self.campaign(started_at=str(self.today - timedelta(days=14)), ops=[
+            self.insight("a", 2, 0, 0), self.insight("b", 2, 0, 0),
+            self.insight("a", 1, 17, 2), self.insight("b", 1, 4, 0)])
+        data = await self.call("ads_summary")
+        self.assertEqual(data["days_with_data"], 2)
+        self.assertEqual((data["spend"], data["leads"], data["cost_per_lead"]), (21, 2, 11))
+        self.assertEqual(data["prev"]["days_with_data"], 0)
+        self.assertIsNone(data["prev"]["spend"])
+        self.assertIsNone(data["daily"][0]["spend"])
+        self.assertEqual(data["daily"][-3]["spend"], 0)
+        self.assertIsNone(data["daily"][-1]["spend"])
+        self.assertIsNone(data["daily"][-1]["leads"])
+        self.assertTrue(data["today_partial"])
+
+    async def test_no_campaign_history(self):
+        await self.manager()
+        data = await self.call("ads_summary")
+        for period in (data, data["prev"]):
+            self.assertEqual(period["days_with_data"], 0)
+            self.assertIsNone(period["spend"])
+            self.assertIsNone(period["leads"])
+
+    async def test_insights_backfill(self):
+        dates = [str(self.today - timedelta(days=i)) for i in (2, 1, 0)]
+        expected = {d: {("c", "a")} for d in dates}
+        graph = Mock(dry=False)
+        graph.request = AsyncMock(return_value={"data": [
+            {"date_start": dates[1], "spend": "42.5", "actions": [
+                {"action_type": self.server.meta_ads.CONVERSATION_STARTED, "value": "3"}]},
+            {"date_start": dates[2], "spend": "5"}]})
+        async def read():
+            samples = {}
+            with patch.object(self.server.meta_ads, "Graph", return_value=graph):
+                await m.fill_insight_gaps(self.server, expected, samples, dates[-1])
+            return [samples.get(("c", "a", d)) for d in dates]
+        values = [(0, 0), (42.5, 3), (5, 0)]
+        self.assertEqual(await read(), values)
+        self.assertEqual(await read(), values)
+        graph.request.assert_awaited_once()
+        self.assertEqual(graph.request.call_args.args[:2], ("GET", "a/insights"))
+        self.assertEqual(graph.request.call_args.args[2]["time_increment"], 1)
+        await self.db.ad_daily_insights.delete_many({})
+        graph.request.return_value = {"data": [], "paging": {"next": "more"}}
+        self.assertEqual(await read(), [None] * 3)
+        graph.request.side_effect = self.server.meta_ads.AdsError("offline")
+        self.assertEqual(await read(), [None] * 3)
 
     async def test_decisions(self):
         await self.manager()

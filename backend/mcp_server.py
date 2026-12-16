@@ -1,8 +1,10 @@
 """Stateless MCP Streamable HTTP, JSON response mode (2025-06-18)."""
+import asyncio
 import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -401,7 +403,7 @@ TOOLS = [
 
 DECISION_KINDS = ("ad_operation", "ad_launch", "ad_stop", "ad_edit", "draft")
 MANAGER_TOOLS = [
-    tool("ads_summary", "Показати витрати й розмови в Direct за 7 або 30 днів. null означає брак даних.",
+    tool("ads_summary", "Показати витрати й розмови в Direct за 7 або 30 днів. Підсумки за days_with_data днів, сьогодні дані попередні. Пропуски позначено null.",
          {"days": {"type": "integer", "enum": [7, 30], "default": 7}}),
     tool("week_events", "Показати події на 7 днів, зайняті місця й відкриті задачі.", {}),
     tool("pending_decisions", "Показати запити, які чекають рішення керівника.", {}),
@@ -869,11 +871,72 @@ async def cached_price(srv, row, dry):
     return price
 
 
-def period_totals(rows):
-    spend = None if any(r["spend"] is None for r in rows) else sum(Decimal(str(r["spend"])) for r in rows)
-    leads = None if any(r["leads"] is None for r in rows) else sum(r["leads"] for r in rows)
-    cost = int((spend / leads).quantize(Decimal(1), rounding=ROUND_HALF_UP)) if leads and spend is not None else None
-    return {"spend": float(spend) if spend is not None else None, "leads": leads, "cost_per_lead": cost}
+def period_totals(rows, today_partial=False):
+    known = [r for r in rows if r["spend"] is not None and r["leads"] is not None]
+    spend = sum((Decimal(str(r["spend"])) for r in known), Decimal(0))
+    leads = sum(r["leads"] for r in known)
+    result = {"days_with_data": len(known), "today_partial": today_partial,
+              "spend": float(spend) if known else None, "leads": leads if known else None,
+              "cost_per_lead": int((spend / leads).quantize(Decimal(1), rounding=ROUND_HALF_UP)) if leads else None,
+              "sales": None}
+    if spend > 0 and not leads:
+        result["note"] = "витрати без лідів"
+    return result
+
+
+async def fill_insight_gaps(srv, expected, samples, today):
+    # The nightly review only sees campaigns still active at review time.
+    # Keep closed dates separately from the rolling AD-010 card and its audit log.
+    graph = srv.meta_ads.Graph()
+    if graph.dry:
+        return
+    cache = srv.db.ad_daily_insights
+    pending = {}
+    for day, groups in expected.items():
+        for cid, aid in groups:
+            key = (cid, aid, day)
+            if day == today or None in samples.get(key, (None, None)):
+                pending[f"{aid}:{day}"] = key
+    stamp = now()
+    async for row in cache.find({"_id": {"$in": list(pending)}}):
+        cid, aid, day = key = pending[row["_id"]]
+        if day == today or not row["partial"]:
+            samples[key] = (row["spend"], row["leads"])
+            if row["refresh_at"] > stamp.timestamp():
+                del pending[row["_id"]]
+    by_group = {}
+    for cid, aid, day in pending.values():
+        by_group.setdefault((cid, aid), []).append(day)
+    limit = asyncio.Semaphore(4)
+
+    async def fetch(cid, aid, days):
+        async with limit:
+            try:
+                response = await graph.request("GET", aid + "/insights", {
+                    "fields": "date_start,spend,actions", "time_increment": 1, "limit": 100,
+                    "time_range": {"since": min(days), "until": max(days)}})
+                # Never interpret errors, malformed data or truncated pages as no delivery.
+                if not isinstance(response.get("data"), list) or response.get("paging", {}).get("next"):
+                    return
+                rows = {r["date_start"]: r for r in response["data"]}
+                for day in days:
+                    if day in rows and rows[day].get("spend") is None:
+                        continue
+                    metrics = srv.meta_ads.adset_metrics(rows.get(day, {}))
+                    spend, leads = metrics["spend"], metrics["conversations"]
+                    partial = day == today
+                    samples[cid, aid, day] = (spend, leads)
+                    await cache.update_one({"_id": f"{aid}:{day}"}, {"$set": {
+                        "spend": spend, "leads": leads, "partial": partial,
+                        "refresh_at": stamp.timestamp() + (300 if partial else 86400)}}, upsert=True)
+                    logging.info("WID-003 insights day=%s partial=%s delivery=%s", day, partial, day in rows)
+            except (srv.meta_ads.AdsError, KeyError, TypeError, ValueError, AttributeError):
+                logging.warning("WID-003 insights unavailable for %s..%s", min(days), max(days))
+
+    try:
+        await asyncio.wait_for(asyncio.gather(*(fetch(*group, days) for group, days in by_group.items())), 8)
+    except asyncio.TimeoutError:
+        logging.warning("WID-003 insights timeout")
 
 
 async def ads_summary(srv, days, dry):
@@ -882,6 +945,8 @@ async def ads_summary(srv, days, dry):
     today = now().astimezone(KYIV).date()
     dates = [(today - timedelta(days=i)).isoformat() for i in reversed(range(2 * days))]
     direct = set()
+    statuses = {}
+    failed = set()
     samples, expected = {}, {d: set() for d in dates}
     query = {"dry_run": dry, "meta.adset_ids.0": {"$exists": True}}
     fields = {"id": 1, "destination": 1, "meta.adset_ids": 1, "meta.campaign_id": 1, "activated_at": 1,
@@ -889,6 +954,7 @@ async def ads_summary(srv, days, dry):
     async for row in srv.db.ad_campaigns.find(query, fields):
         ids = set(row["meta"]["adset_ids"])
         cid = row["id"]
+        statuses[cid] = row["status"]
         if srv.meta_ads.campaign_destination(row) == "direct":
             direct.add(cid)
         first = row.get("started_at") or row.get("activated_at")
@@ -918,7 +984,7 @@ async def ads_summary(srv, days, dry):
                 {"$eq": ["$$op.op", "graph"]}, {"$eq": ["$$op.args.method", "GET"]},
                 {"$in": ["$$op.args.body.time_range.since", dates]},
                 {"$eq": ["$$op.args.body.time_range.since", "$$op.args.body.time_range.until"]},
-                {"$isArray": "$$op.result.data"}]}}}}},
+            ]}}}}},
         {"$project": {"id": 1, "meta.adset_ids": 1, "ops.args.path": 1, "ops.args.body.time_range": 1,
                       "ops.args.body.fields": 1, "ops.result.data.spend": 1, "ops.result.data.actions": 1}}]
     async for row in srv.db.ad_campaigns.aggregate(pipeline):
@@ -929,19 +995,42 @@ async def ads_summary(srv, days, dry):
             if not sep or suffix != "insights" or aid not in row["meta"]["adset_ids"]:
                 continue
             d = args["body"]["time_range"]["since"]
-            data = op["result"]["data"]
+            data = (op.get("result") or {}).get("data")
+            if not isinstance(data, list):
+                failed.add((cid, aid, d))
+                continue
             metrics = srv.meta_ads.adset_metrics(data[0] if data else {})
             counts = "actions" in args["body"].get("fields", "").split(",")
             samples[cid, aid, d] = (metrics["spend"], metrics["conversations"] if counts else None)
     for cid, aid, d in samples:
         expected[d].add((cid, aid))
-        if cid not in direct:
-            samples[cid, aid, d] = (samples[cid, aid, d][0], 0)
+    if not dry:
+        for day, groups in expected.items():
+            missing = [(cid, aid) for cid, aid in groups if (cid, aid, day) not in samples]
+            if missing:
+                logging.info("WID-003 day=%s expected=%d missing=%d failed=%d statuses=%s",
+                             day, len(groups), len(missing), sum((c, a, day) in failed for c, a in missing),
+                             sorted({statuses.get(c, "unknown") for c, _ in missing}))
+        await fill_insight_gaps(srv, expected, samples, dates[-1])
     daily = []
     for d in dates:
-        values = [samples.get((cid, aid, d), (None, None)) for cid, aid in expected[d]]
-        spend = None if any(v[0] is None for v in values) else float(sum(Decimal(str(v[0])) for v in values))
-        leads = None if any(v[1] is None for v in values) else sum(v[1] for v in values)
+        values = []
+        for cid, aid in expected[d]:
+            spend, leads = samples.get((cid, aid, d), (None, None))
+            if spend is not None and cid not in direct:
+                leads = 0
+            values.append((spend, leads))
+        # Known campaign history, but no scheduled groups: no delivery.
+        # An empty database or all active groups offline is not evidence of zero.
+        if not values and statuses:
+            values = [(0, 0)]
+        if d == dates[-1]:
+            values = [v for v in values if None not in v]
+        spend = leads = None
+        if values and all(v[0] is not None for v in values):
+            spend = float(sum(Decimal(str(v[0])) for v in values))
+        if values and all(v[1] is not None for v in values):
+            leads = sum(v[1] for v in values)
         daily.append({"date": d, "spend": spend, "leads": leads})
-    return {**period_totals(daily[days:]), "sales": None, "daily": daily[days:],
+    return {**period_totals(daily[days:], today_partial=True), "daily": daily[days:],
             "prev": period_totals(daily[:days])}
