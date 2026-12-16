@@ -400,7 +400,9 @@ const api = {
   getTaskArchive: () => axios.get(`${API}/tasks/archive`),
   getStatistics: () => axios.get(`${API}/statistics`),
   createStandaloneTask: (data) => axios.post(`${API}/tasks/standalone`, data),
-  getStandaloneTasks: () => axios.get(`${API}/tasks/standalone`),
+  getStandaloneTasks: () => axios.get(`${API}/tasks/standalone`, {
+    params: { include_id: new URLSearchParams(window.location.search).get("task") || undefined },
+  }),
   updateStandaloneTask: (id, completed) => axios.put(`${API}/tasks/standalone/${id}?completed=${completed}`),
   updateStandaloneTaskFull: (id, data) => axios.patch(`${API}/tasks/standalone/${id}`, data),
   deleteStandaloneTask: (id) => axios.delete(`${API}/tasks/standalone/${id}`),
@@ -1696,6 +1698,29 @@ const OverlapResolverDialog = ({ task, open, onClose, onResolved }) => {
 };
 
 // Dashboard Page (Mobile)
+// The dashboard mounts after access and initial data loading. Consume the link
+// once so refreshing tasks cannot reopen a dismissed editor.
+function useStandaloneLink(tasks, setTask, setOpen) {
+  const [params, setParams] = useSearchParams();
+  useEffect(() => {
+    const id = params.get("task");
+    if (!id) return;
+    const task = tasks.find(t => t.id === id);
+    if (task) {
+      const assignee = normalizeAssignee(task.assignee, task.type === "smm" ? "smm" : "manager");
+      setTask({ ...task, assignee, _isStandalone: true, _originalDate: task.date,
+        _origAssignee: assignee, _origDate: task.date, _position: null,
+        _key: getTaskDragKey({ event_id: id, task_id: "standalone" }) });
+      setOpen(true);
+    } else {
+      toast.error("Не вдалося знайти задачу");
+    }
+    const next = new URLSearchParams(params);
+    next.delete("task");
+    setParams(next, { replace: true });
+  }, [params, tasks, setTask, setOpen, setParams]);
+}
+
 const Dashboard = ({ initialTab, footer = null }) => {
   const { events, settings, standaloneTasks, smmTasksDefinition, refreshEvents, refreshStandaloneTasks } = useApp();
   const { pushUndo } = useUndo();
@@ -1723,6 +1748,8 @@ const Dashboard = ({ initialTab, footer = null }) => {
   const refreshAnnouncementOverlaps = useCallback(() => {
     axios.get(`${API}/smm/announcement-overlaps`).then(r => setAnnouncementOverlaps(r.data || {})).catch(() => {});
   }, []);
+  useStandaloneLink(standaloneTasks, setEditingTask, setShowEditDialog);
+
   useEffect(() => { refreshAnnouncementOverlaps(); }, [events, refreshAnnouncementOverlaps]);
 
   // Deep links (?event=ID, ?overdue_cleanup=1) — desktop opens popups, mobile goes to pages
@@ -7899,6 +7926,8 @@ const DesktopDashboard = () => {
   const [overlapResolverTask, setOverlapResolverTask] = useState(null);
   const [showOverdueCleanup, setShowOverdueCleanup] = useState(false);
   const [cleanupAssignee, setCleanupAssignee] = useState(() => normalizeAssignee(getActorUser(), "manager"));
+
+  useStandaloneLink(standaloneTasks, setEditingStandaloneTask, setShowEditStandaloneDialog);
 
   useEffect(() => {
     const params = new URLSearchParams(location.search || "");

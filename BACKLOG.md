@@ -69,7 +69,7 @@
 4. Однаковий JSON у structuredContent і текстом.
 5. Тести реєстрації → authorize з кодом → token → refresh, 401 і кожного інструмента. Локально MCP Inspector, DB_NAME=poriadok_qa, порожні токени Telegram/Altegio, без продової бази.
 
-Межі—лише backend (модуль, server.py, requirements.txt, тести) і BACKLOG.md. Фронтенд не змінювати.
+Межі—backend (модуль, server.py, requirements.txt, тести) і BACKLOG.md. Во погодив єдиний виняток для фронтенду—мінімальну зміну App.js для відкриття окремої задачі за ID.
 Здача—зелені тести, деплой Railway, 401 із правильним WWW-Authenticate на https://sensa-management-tool-production.up.railway.app/mcp, 🔵 in-review з хешем, URL та інструкція для Во.
 
 ## F-008 · гроші на телефоні: дві кнопки у формі, приклеєна «додати запис», чистий список · [CODEX]

@@ -35,9 +35,9 @@ from urllib.parse import quote
 import html
 
 if __package__:
-    from . import meta_ads, event_sync
+    from . import meta_ads, event_sync, mcp_server
 else:
-    import meta_ads, event_sync
+    import meta_ads, event_sync, mcp_server
 
 try:
     from telegram import BotCommand, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
@@ -599,6 +599,7 @@ async def stop_telegram_bot(preserve_status: bool = False):
 async def lifespan(app: FastAPI):
     """Startup and shutdown events"""
     global altegio_sync_task, telegram_summary_task, telegram_overdue_cleanup_task, telegram_bot_start_task
+    await mcp_server.ensure_indexes(db)
     # Load any task-definition overrides from DB into in-memory cache
     try:
         await _refresh_task_overrides_cache()
@@ -1648,17 +1649,9 @@ def get_daily_quote():
 
 # ==================== HELPERS ====================
 
-async def get_settings() -> Settings:
-    settings_doc = await db.settings.find_one({"id": "global_settings"}, {"_id": 0})
-    if settings_doc:
-        merged_mappings = {
-            **DEFAULT_ALTEGIO_SERVICE_MAPPINGS,
-            **(settings_doc.get("altegio_service_mappings") or {}),
-        }
-        settings_doc["altegio_service_mappings"] = merged_mappings
-        return Settings(**settings_doc)
+def _default_reminders():
     # Default reminders from actual usage
-    default_reminders = [
+    return [
         ReminderType(id="check_info", name="перевірити чи є вся інфа", days_before=24, icon="circle"),
         ReminderType(id="check_ready_announce", name="перевірити чи все готово до анонсу", days_before=16, icon="circle"),
         ReminderType(id="publish_announce", name="публікація анонсу", days_before=14, icon="bell"),
@@ -1669,7 +1662,18 @@ async def get_settings() -> Settings:
         ReminderType(id="pay_master", name="оплата майстру", days_before=0, icon="circle"),
         ReminderType(id="send_feedback", name="розіслати запрошення в чат і форму фідбеку", days_before=0, icon="send"),
     ]
-    default_settings = Settings(reminder_types=default_reminders)
+
+
+async def get_settings() -> Settings:
+    settings_doc = await db.settings.find_one({"id": "global_settings"}, {"_id": 0})
+    if settings_doc:
+        merged_mappings = {
+            **DEFAULT_ALTEGIO_SERVICE_MAPPINGS,
+            **(settings_doc.get("altegio_service_mappings") or {}),
+        }
+        settings_doc["altegio_service_mappings"] = merged_mappings
+        return Settings(**settings_doc)
+    default_settings = Settings(reminder_types=_default_reminders())
     await db.settings.insert_one(default_settings.model_dump())
     return default_settings
 
@@ -6569,8 +6573,12 @@ async def create_standalone_task(task_data: StandaloneTaskCreate, request: Reque
     return task
 
 @api_router.get("/tasks/standalone", response_model=List[StandaloneTask])
-async def get_standalone_tasks():
+async def get_standalone_tasks(include_id: Optional[str] = None):
     tasks = await db.standalone_tasks.find({}, {"_id": 0}).to_list(1000)
+    if include_id and not any(t.get("id") == include_id for t in tasks):
+        linked = await db.standalone_tasks.find_one({"id": include_id}, {"_id": 0})
+        if linked:
+            tasks.append(linked)
     return tasks
 
 # ==================== DAY-OFFS ====================
@@ -6741,7 +6749,7 @@ async def apply_day_off_shifts(day_off_id: str, plan: dict):
 
 @api_router.put("/tasks/standalone/{task_id}")
 async def update_standalone_task(task_id: str, completed: bool):
-    task = await db.standalone_tasks.find_one({"id": task_id}, {"_id": 0})
+    task = await db.standalone_tasks.find_one({"id": task_id}, {"_id": 1})
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     
@@ -6751,7 +6759,10 @@ async def update_standalone_task(task_id: str, completed: bool):
     else:
         update["completed_at"] = None
     
-    await db.standalone_tasks.update_one({"id": task_id}, {"$set": update})
+    selector = {"id": task_id}
+    if completed:
+        selector["completed"] = {"$ne": True}
+    await db.standalone_tasks.update_one(selector, {"$set": update})
     return {"success": True}
 
 # Each generated meeting has a task per role. Scope the link to its planning month.
@@ -6875,71 +6886,40 @@ async def delete_post(post_id: str):
 
 # ==================== TASK COMPLETION API ====================
 
+async def _set_task_completion(event_id: str, field: str, key: str, completed: bool):
+    # One atomic update per task. Concurrent completions must not replace the entire map.
+    if not key or "." in key or key.startswith("$") or "\x00" in key:
+        raise HTTPException(status_code=400, detail="Invalid task id")
+    path = f"{field}.{key}"
+    selector = {"id": event_id}
+    if completed:
+        selector[path] = {"$in": [None, False, ""]}
+        update = {"$set": {path: datetime.now(timezone.utc).isoformat()}}
+    else:
+        update = {"$unset": {path: ""}}
+    projection = {field: 1, "_id": 0}
+    event = await db.events.find_one_and_update(
+        selector, update, projection=projection, return_document=ReturnDocument.AFTER)
+    if event is None and completed:
+        event = await db.events.find_one({"id": event_id}, projection)
+    if event is None:
+        raise HTTPException(status_code=404, detail="Event not found")
+    return {"success": True, field: event.get(field, {})}
+
+
 @api_router.post("/tasks/complete")
 async def complete_task(request: TaskCompletionRequest):
-    event = await db.events.find_one({"id": request.event_id}, {"_id": 0})
-    if not event:
-        raise HTTPException(status_code=404, detail="Event not found")
-    
-    completed_tasks = event.get("completed_tasks", {})
-    
-    if request.completed:
-        completed_tasks[request.reminder_id] = datetime.now(timezone.utc).isoformat()
-    else:
-        if request.reminder_id in completed_tasks:
-            del completed_tasks[request.reminder_id]
-    
-    await db.events.update_one(
-        {"id": request.event_id},
-        {"$set": {"completed_tasks": completed_tasks}}
-    )
-    
-    return {"success": True, "completed_tasks": completed_tasks}
+    return await _set_task_completion(request.event_id, "completed_tasks", request.reminder_id, request.completed)
 
-# ==================== SMM TASK COMPLETION API ====================
 
 @api_router.post("/tasks/smm/complete")
 async def complete_smm_task(request: SMMTaskCompletionRequest):
-    event = await db.events.find_one({"id": request.event_id}, {"_id": 0})
-    if not event:
-        raise HTTPException(status_code=404, detail="Event not found")
-    
-    completed_smm_tasks = event.get("completed_smm_tasks", {})
-    
-    if request.completed:
-        completed_smm_tasks[request.task_id] = datetime.now(timezone.utc).isoformat()
-    else:
-        if request.task_id in completed_smm_tasks:
-            del completed_smm_tasks[request.task_id]
-    
-    await db.events.update_one(
-        {"id": request.event_id},
-        {"$set": {"completed_smm_tasks": completed_smm_tasks}}
-    )
-    
-    return {"success": True, "completed_smm_tasks": completed_smm_tasks}
+    return await _set_task_completion(request.event_id, "completed_smm_tasks", request.task_id, request.completed)
 
 
 @api_router.post("/tasks/marketing/complete")
 async def complete_marketing_task(request: SMMTaskCompletionRequest):
-    event = await db.events.find_one({"id": request.event_id}, {"_id": 0})
-    if not event:
-        raise HTTPException(status_code=404, detail="Event not found")
-    
-    completed_marketing_tasks = event.get("completed_marketing_tasks", {})
-    
-    if request.completed:
-        completed_marketing_tasks[request.task_id] = datetime.now(timezone.utc).isoformat()
-    else:
-        if request.task_id in completed_marketing_tasks:
-            del completed_marketing_tasks[request.task_id]
-    
-    await db.events.update_one(
-        {"id": request.event_id},
-        {"$set": {"completed_marketing_tasks": completed_marketing_tasks}}
-    )
-    
-    return {"success": True, "completed_marketing_tasks": completed_marketing_tasks}
+    return await _set_task_completion(request.event_id, "completed_marketing_tasks", request.task_id, request.completed)
 
 
 @api_router.patch("/events/{event_id}/tasks/{task_id}")
@@ -13612,6 +13592,7 @@ async def ads_dismiss_operation(campaign_id: str, request_id: str):
 
 
 app.include_router(api_router)
+mcp_server.install(app, _server)
 
 app.add_middleware(
     CORSMiddleware,
