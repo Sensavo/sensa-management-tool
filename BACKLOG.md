@@ -10,7 +10,7 @@
 
 | код | що | статус | чат |
 |---|---|---|---|
-| WID-001 | конектор Порядку для віджета iPhone | 🟡 in-progress | чат: WID-001 · конектор Порядку для віджета iPhone |
+| WID-001 | конектор Порядку для віджета iPhone | 🔵 in-review · `99ed85d` · OAuth заблоковано | чат: WID-001 · конектор Порядку для віджета iPhone |
 | EV-002 | створення відсутньої події в Altegio | прийнято 15.12 · Opus · `c9a5871`, `baefea6` | Виправити створення події |
 | TASK-001 | спільна дата командних задач, статуси в картці та умови таргетингу | ✅ done · 15.12 · Opus · `f9a0102` | Розгреби пропущені таски |
 | F-001 | екран «гроші» | ✅ done · 15.12 · Opus | «Реалізуй F-001 екран грошей» |
@@ -56,7 +56,7 @@
 
 ## WID-001 · конектор Порядку для віджета iPhone · [CODEX]
 
-**Статус:** 🟡 in-progress · чат: WID-001 · конектор Порядку для віджета iPhone
+**Статус:** 🔵 in-review · `99ed85d` · чат: WID-001 · конектор Порядку для віджета iPhone
 
 Во додає віддалений MCP-сервер Порядку в Claude через Settings → Connectors → Add custom connector. Віджет Claude на iPhone читає задачі й події та закриває задачі. Код доступу не потрапляє у віджет чи URL.
 
@@ -71,6 +71,12 @@
 
 Межі—backend (модуль, server.py, requirements.txt, тести) і BACKLOG.md. Во погодив єдиний виняток для фронтенду—мінімальну зміну App.js для відкриття окремої задачі за ID.
 Здача—зелені тести, деплой Railway, 401 із правильним WWW-Authenticate на https://sensa-management-tool-production.up.railway.app/mcp, 🔵 in-review з хешем, URL та інструкція для Во.
+
+**перевірив:** 32 тести пройшли (test_mcp.py, test_team_meeting_dates.py, test_access_health.py). Локальна MongoDB poriadok_qa, порожні токени Telegram та Altegio, синтетичний код у тестовій сесії. MCP Inspector 2.13.0 після OAuth і refresh отримав три інструменти, прочитав задачі й події та закрив тестову задачу. Повторний список підтвердив завершення. Збірка фронтенду пройшла з попередженнями. У Chrome на ширині 390 і 1360 px відкривається потрібна з двох однойменних задач. Після незалежного ревʼю додано захист за ID від читання й закриття перейменованих службових задач скасування.
+
+Railway production—обидва сервіси SUCCESS для `99ed85d`. GET і POST https://sensa-management-tool-production.up.railway.app/mcp без токена повернули 401 та `WWW-Authenticate: Bearer resource_metadata="https://sensa-management-tool-production.up.railway.app/.well-known/oauth-protected-resource"`. Перевірено обидва документи OAuth та обробник ?task=ID в опублікованому JS.
+
+**Блокер підключення.** На сервісі sensa-management-tool не задано PORIADOK_ACCESS_CODE, тому /oauth/authorize відповідає 503. Потрібно погодити зміну коду для команди й повторно перевірити авторизацію. Підключення у Claude на iPhone ще не перевірено.
 
 ## F-008 · гроші на телефоні: дві кнопки у формі, приклеєна «додати запис», чистий список · [CODEX]
 
