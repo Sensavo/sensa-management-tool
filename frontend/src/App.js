@@ -12388,8 +12388,11 @@ const AccessGate = ({ onUnlock }) => {
         <label htmlFor="access-code" className="block text-sm font-semibold mb-2">{demoMode ? "код демодоступу" : "код доступу"}</label>
         <input
           autoFocus
-          autoComplete={demoMode ? "off" : undefined}
-          inputMode="numeric"
+          autoComplete={demoMode ? "off" : "current-password"}
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          inputMode="text"
           value={code}
           onChange={(event) => { setCode(event.target.value); setError(""); }}
           className="w-full h-14 rounded-2xl px-5 text-center text-2xl font-semibold outline-none border border-black/10 bg-white/45 focus:border-black"
