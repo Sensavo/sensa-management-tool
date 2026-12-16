@@ -414,10 +414,40 @@ class Connector(unittest.IsolatedAsyncioTestCase):
     async def test_no_campaign_history(self):
         await self.manager()
         data = await self.call("ads_summary")
+        self.assertEqual(data["campaigns"], [])
         for period in (data, data["prev"]):
             self.assertEqual(period["days_with_data"], 0)
             self.assertIsNone(period["spend"])
             self.assertIsNone(period["leads"])
+
+    async def test_single_campaign_with_gaps(self):
+        await self.manager()
+        await self.campaign(started_at=str(self.today - timedelta(days=4)),
+            ops=[self.insight("a", 1, 43, 2), self.insight("b", 1, 0, 0)])
+        data = await self.call("ads_summary")
+        self.assertEqual(data["campaigns"], [dict(id="c", name="сад", spend=43, leads=2,
+            cost_per_lead=22, status="active", budget_share=1)])
+        self.assertEqual(data["spend"], 43)
+
+    async def test_campaign_ranking_and_share(self):
+        await self.manager()
+        for cid, title, spend, leads, day in [
+                ("cheap", "КАДЛ", 30, 2, 0), ("high", "Body Art", 90, 1, 0),
+                ("none", "Акройога", 80, 0, 0), ("zero", "Тиша", 0, 0, 0),
+                ("old", "Архів", 500, 1, 8)]:
+            await self.db.events.insert_one({"id": cid, "title": title})
+            await self.db.ad_campaigns.insert_one(dict(id=cid, event_id=cid, dry_run=True,
+                status="stopped" if cid in ("old", "high") else "active", destination="direct",
+                created_at=m.now().isoformat(), meta={"campaign_id": "tech", "adset_ids": [cid]},
+                ops=[self.insight(cid, day, spend, leads)]))
+        data = await self.call("ads_summary")
+        rows = data["campaigns"]
+        self.assertEqual([x["name"] for x in rows], ["акройога", "body art", "кадл", "тиша"])
+        self.assertEqual([x["cost_per_lead"] for x in rows], [None, 90, 15, None])
+        self.assertEqual([x["budget_share"] for x in rows], [.4, .45, .15, 0])
+        self.assertEqual(rows[1]["status"], "paused")
+        self.assertEqual(sum(x["spend"] for x in rows), data["spend"])
+        self.assertEqual(len((await self.call("ads_summary", days=30))["campaigns"]), 5)
 
     async def test_insights_backfill(self):
         dates = [str(self.today - timedelta(days=i)) for i in (2, 1, 0)]

@@ -403,7 +403,7 @@ TOOLS = [
 
 DECISION_KINDS = ("ad_operation", "ad_launch", "ad_stop", "ad_edit", "draft")
 MANAGER_TOOLS = [
-    tool("ads_summary", "Показати витрати й розмови в Direct за 7 або 30 днів. Підсумки за days_with_data днів, сьогодні дані попередні. Пропуски позначено null.",
+    tool("ads_summary", "Показати витрати, розмови в Direct і кампанії за 7 або 30 днів. Підсумки за days_with_data днів, сьогодні дані попередні. Пропуски позначено null.",
          {"days": {"type": "integer", "enum": [7, 30], "default": 7}}),
     tool("week_events", "Показати події на 7 днів, зайняті місця й відкриті задачі.", {}),
     tool("pending_decisions", "Показати запити, які чекають рішення керівника.", {}),
@@ -939,6 +939,47 @@ async def fill_insight_gaps(srv, expected, samples, today):
         logging.warning("WID-003 insights timeout")
 
 
+def group_day(values, partial):
+    if partial:
+        values = [v for v in values if None not in v]
+    spend = leads = None
+    if values and all(v[0] is not None for v in values):
+        spend = float(sum(Decimal(str(v[0])) for v in values))
+    if values and all(v[1] is not None for v in values):
+        leads = sum(v[1] for v in values)
+    return {"spend": spend, "leads": leads}
+
+
+def campaign_order(row):
+    price = row["cost_per_lead"]
+    if row["spend"] and row["leads"] == 0:
+        rank = 0
+    elif price is not None:
+        rank = 1
+    else:
+        rank = 2
+    return rank, -(price or 0), -(row["spend"] or 0), row["id"]
+
+
+async def campaign_breakdown(db, history, events, statuses, total):
+    # Use the original event title, never the provider's campaign/ad labels.
+    ids = list({events[c] for c in history if events[c]})
+    titles = {}
+    async for event in db.events.find({"id": {"$in": ids}}, {"id": 1, "title": 1}):
+        if visible(event):
+            titles[event["id"]] = " ".join(event["title"].lower().split())
+    rows = []
+    for cid, days in history.items():
+        stats = period_totals(days)
+        amount = stats["spend"]
+        share = None if amount is None else (amount / total if total else 0.0)
+        rows.append({"id": cid, "name": titles.get(events[cid], "подія"),
+                     "status": "active" if statuses[cid] == "active" else "paused",
+                     "spend": amount, "leads": stats["leads"], "cost_per_lead": stats["cost_per_lead"],
+                     "budget_share": share})
+    return sorted(rows, key=campaign_order)
+
+
 async def ads_summary(srv, days, dry):
     # AD-010 overwrites its single card per campaign. The audit trail preserves
     # successful daily ad-set snapshots. Never sum repeated snapshots or ad rows.
@@ -946,15 +987,17 @@ async def ads_summary(srv, days, dry):
     dates = [(today - timedelta(days=i)).isoformat() for i in reversed(range(2 * days))]
     direct = set()
     statuses = {}
+    events = {}
     failed = set()
     samples, expected = {}, {d: set() for d in dates}
     query = {"dry_run": dry, "meta.adset_ids.0": {"$exists": True}}
-    fields = {"id": 1, "destination": 1, "meta.adset_ids": 1, "meta.campaign_id": 1, "activated_at": 1,
+    fields = {"id": 1, "event_id": 1, "destination": 1, "meta.adset_ids": 1, "meta.campaign_id": 1, "activated_at": 1,
               "started_at": 1, "ends_at": 1, "created_at": 1, "status": 1, "updated_at": 1}
     async for row in srv.db.ad_campaigns.find(query, fields):
         ids = set(row["meta"]["adset_ids"])
         cid = row["id"]
         statuses[cid] = row["status"]
+        events[cid] = row.get("event_id")
         if srv.meta_ads.campaign_destination(row) == "direct":
             direct.add(cid)
         first = row.get("started_at") or row.get("activated_at")
@@ -1003,7 +1046,8 @@ async def ads_summary(srv, days, dry):
             counts = "actions" in args["body"].get("fields", "").split(",")
             samples[cid, aid, d] = (metrics["spend"], metrics["conversations"] if counts else None)
     for cid, aid, d in samples:
-        expected[d].add((cid, aid))
+        if cid in statuses:
+            expected[d].add((cid, aid))
     if not dry:
         for day, groups in expected.items():
             missing = [(cid, aid) for cid, aid in groups if (cid, aid, day) not in samples]
@@ -1013,24 +1057,28 @@ async def ads_summary(srv, days, dry):
                              sorted({statuses.get(c, "unknown") for c, _ in missing}))
         await fill_insight_gaps(srv, expected, samples, dates[-1])
     daily = []
+    history = {}
     for d in dates:
-        values = []
+        by_campaign = {}
         for cid, aid in expected[d]:
             spend, leads = samples.get((cid, aid, d), (None, None))
             if spend is not None and cid not in direct:
                 leads = 0
-            values.append((spend, leads))
-        # Known campaign history, but no scheduled groups: no delivery.
-        # An empty database or all active groups offline is not evidence of zero.
+            by_campaign.setdefault(cid, []).append((spend, leads))
+        values = [v for groups in by_campaign.values() for v in groups]
         if not values and statuses:
             values = [(0, 0)]
-        if d == dates[-1]:
-            values = [v for v in values if None not in v]
-        spend = leads = None
-        if values and all(v[0] is not None for v in values):
-            spend = float(sum(Decimal(str(v[0])) for v in values))
-        if values and all(v[1] is not None for v in values):
-            leads = sum(v[1] for v in values)
-        daily.append({"date": d, "spend": spend, "leads": leads})
-    return {**period_totals(daily[days:], today_partial=True), "daily": daily[days:],
+        partial = d == dates[-1]
+        day = group_day(values, partial)
+        daily.append({"date": d, **day})
+        if d >= dates[days]:
+            # Share the same reporting days as the denominator. Never count
+            # an incomplete closed day in only one side of the budget split.
+            for cid, groups in by_campaign.items():
+                rows = history.setdefault(cid, [])
+                if None not in day.values():
+                    rows.append(group_day(groups, partial))
+    current = period_totals(daily[days:], today_partial=True)
+    campaigns = await campaign_breakdown(srv.db, history, events, statuses, current["spend"])
+    return {**current, "daily": daily[days:], "campaigns": campaigns,
             "prev": period_totals(daily[:days])}
