@@ -10,7 +10,7 @@
 
 | код | що | статус | чат |
 |---|---|---|---|
-| WID-001 | конектор Порядку для віджета iPhone | 🔵 in-review · `99ed85d` · OAuth заблоковано | чат: WID-001 · конектор Порядку для віджета iPhone |
+| WID-001 | конектор Порядку для віджета iPhone | 🔵 in-review · `99ed85d`, `ba938b3`, `adda63c` | чат: WID-001 · конектор Порядку для віджета iPhone |
 | EV-002 | створення відсутньої події в Altegio | прийнято 15.12 · Opus · `c9a5871`, `baefea6` | Виправити створення події |
 | TASK-001 | спільна дата командних задач, статуси в картці та умови таргетингу | ✅ done · 15.12 · Opus · `f9a0102` | Розгреби пропущені таски |
 | F-001 | екран «гроші» | ✅ done · 15.12 · Opus | «Реалізуй F-001 екран грошей» |
@@ -56,7 +56,7 @@
 
 ## WID-001 · конектор Порядку для віджета iPhone · [CODEX]
 
-**Статус:** 🔵 in-review · `99ed85d` · чат: WID-001 · конектор Порядку для віджета iPhone
+**Статус:** 🔵 in-review · `99ed85d`, `ba938b3`, `adda63c` · чат: WID-001 · конектор Порядку для віджета iPhone
 
 Во додає віддалений MCP-сервер Порядку в Claude через Settings → Connectors → Add custom connector. Віджет Claude на iPhone читає задачі й події та закриває задачі. Код доступу не потрапляє у віджет чи URL.
 
@@ -76,7 +76,9 @@
 
 Railway production—обидва сервіси SUCCESS для `99ed85d`. GET і POST https://sensa-management-tool-production.up.railway.app/mcp без токена повернули 401 та `WWW-Authenticate: Bearer resource_metadata="https://sensa-management-tool-production.up.railway.app/.well-known/oauth-protected-resource"`. Перевірено обидва документи OAuth та обробник ?task=ID в опублікованому JS.
 
-**Блокер підключення.** На сервісі sensa-management-tool не задано PORIADOK_ACCESS_CODE, тому /oauth/authorize відповідає 503. Потрібно погодити зміну коду для команди й повторно перевірити авторизацію. Підключення у Claude на iPhone ще не перевірено.
+**Виправлення входу · 16.12.** PORIADOK_ACCESS_CODE задано. У `ba938b3` форма застосунку дозволяє текстову клавіатуру. У `adda63c` виправлено 403 access_denied після натискання «Дозволити доступ». Політика no-referrer спричиняла Origin: null у Chrome. Для форми встановлено strict-origin зі збереженням перевірок Origin, cookie й CSRF.
+
+**перевірив:** 32 тести, локальна форма в Chrome та MCP Inspector пройшли. На production у Chrome з чинним кодом DCR 201, форма 200, POST 303 з правильними адресою повернення Claude, code і state. Тестовий перехід до Claude заблоковано навмисно, підключення у власному акаунті Во й на iPhone не перевірено. Для повторного входу слід відкрити нову форму з Claude → Connectors → Порядок → Connect.
 
 ## F-008 · гроші на телефоні: дві кнопки у формі, приклеєна «додати запис», чистий список · [CODEX]
 
