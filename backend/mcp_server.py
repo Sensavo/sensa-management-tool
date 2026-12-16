@@ -159,7 +159,10 @@ def install(app, srv):
 <form method="post" action="/oauth/authorize"><input type="hidden" name="csrf" value="{csrf}">
 <label>Код доступу Порядку <input name="access_code" type="password" required autocomplete="off"></label>
 <button>Дозволити доступ</button></form></html>""",
-                headers={**NO_STORE, "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"})
+                # no-referrer makes browsers send Origin: null on form POST.
+                # Send only the origin, never the authorization query string.
+                headers={**NO_STORE, "Referrer-Policy": "strict-origin",
+                         "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"})
             page.set_cookie("mcp_flow", nonce, max_age=600, httponly=True, secure=ISSUER.startswith("https:"),
                             samesite="lax", path="/oauth/authorize")
             return page

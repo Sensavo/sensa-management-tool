@@ -63,13 +63,19 @@ class Connector(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.http.get(url, params={**params, **bad})).status_code, 400)
         form = await self.http.get(url, params=params)
         self.assertEqual(form.status_code, 200)
+        self.assertEqual(form.headers["referrer-policy"], "strict-origin")
         csrf = re.search('name="csrf" value="([^"]+)"', form.text)[1]
         bad_form = await self.http.post(url, data={"csrf": "no", "access_code": "no"})
         self.assertEqual(bad_form.json(), {"error": "access_denied"})
         for bad in ({"access_code": "no"}, {"csrf": "no"}):
             r = await self.http.post(url, data={"access_code": PASSWORD, "csrf": csrf, **bad})
             self.assertEqual(r.status_code, 403)
-        r = await self.http.post(url, data=dict(access_code=PASSWORD, csrf=csrf))
+        for origin in ("null", "https://example.org"):
+            denied = await self.http.post(url, headers={"Origin": origin},
+                                          data=dict(access_code=PASSWORD, csrf=csrf))
+            self.assertEqual(denied.status_code, 403)
+        r = await self.http.post(url, headers={"Origin": m.ISSUER},
+                                 data=dict(access_code=PASSWORD, csrf=csrf))
         self.assertEqual(r.status_code, 303)
         location = r.headers["location"]
         self.assertEqual(location.split("?")[0], callback)
