@@ -42,3 +42,13 @@ class AdsMonitor(TestCase):
         self.assertIn("попередньо", watch.describe(dict(self.base, spend=900)))
         self.assertIn("попередньо", watch.describe(dict(self.base, spend=400, leads=1), mature=True))
         self.assertIn("дорого", watch.describe(dict(self.base, spend=900), mature=True))
+
+    def test_authoritative_group_state(self):
+        row = {"meta": {"adset_ids": ["1", "2"]}, "paused_targets": ["1", "9"]}
+        active = {"status": "ACTIVE", "effective_status": "CAMPAIGN_PAUSED"}
+        for bad in [{}, {"1": active}, {"1": active, "2": {"status": "ARCHIVED"}},
+                    {"1": active, "2": active, "3": active}]:
+            self.assertIsNone(watch.group_changes(row, bad))
+        _, paused, changes = watch.group_changes(row, {"1": active, "2": active})
+        self.assertEqual(paused, ["9"])
+        self.assertEqual(len(changes), 1)

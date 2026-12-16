@@ -13438,11 +13438,11 @@ async def _ads_reconcile(executor):
              "$or": [{"reconciled_at": {"$exists": False}}, {"reconciled_at": {"$lte": now - timedelta(hours=1)}}]}
     if not executor.graph.dry:
         # One immediate check after rollout, claimed atomically across replicas.
-        query["$or"].append({"status": "active", "monitor_claimed": {"$exists": False}})
+        query["$or"].append({"status": "active", "status_sync_claimed": {"$exists": False}})
     async for row in db.ad_campaigns.find(query, {"ops": 0, "plan": 0}):
         try:
             claimed = await db.ad_campaigns.update_one({**query, "_id": row["_id"]},
-                                                       {"$set": {"reconciled_at": now, "monitor_claimed": True}})
+                                                       {"$set": {"reconciled_at": now, "monitor_claimed": True, "status_sync_claimed": True}})
             if claimed.modified_count:
                 row["reconciled_at"] = now
                 try:
@@ -13460,7 +13460,10 @@ async def _ads_compare_campaign(executor, row):
     remote = await request("GET", campaign, {"fields": "status"})
     status = remote.get("status")
     active = not executor.graph.dry and row["status"] == "active" and not row.get("activation_pending")
-    fields = "id,daily_budget" + (",name,status,effective_status,targeting,end_time" if active else "")
+    sync = not executor.graph.dry and not row.get("activation_pending") and (active or row.get("activated_at"))
+    fields = "id,daily_budget" + (",name,status" if sync else "")
+    if active:
+        fields += ",effective_status,targeting,end_time"
     groups = await request("GET", campaign + "/adsets", {"fields": fields, "limit": 100})
     if not status or not isinstance(groups.get("data"), list) or (groups.get("paging") or {}).get("next"):
         raise meta_ads.AdsError("Meta не повернула повний стан кампанії", 502)
@@ -13481,24 +13484,27 @@ async def _ads_compare_campaign(executor, row):
         differences.append(f"на день у боті {expected:g} ₴, у Meta {actual:g} ₴")
     if set(cents) != set(row["meta"]["adset_ids"]):
         differences.append("відрізняється перелік груп")
-    if active:
+    if sync:
         now = executor.clock()
-        expected_groups = _ads_groups(row)
         inventory = ads_monitor.index(groups)
+        changes = ads_monitor.group_changes(row, inventory)
         issues = {}
+        if changes is None:
+            issues["group_state"] = "Склад груп або статуси неповні. Збережено попередні дані."
+        if not active:
+            await _ads_monitor_alert(row, issues, now, changes=changes)
+        expected_groups = _ads_groups(row)
+    if active:
         for gid, group in sorted(inventory.items()):
             if gid not in expected_groups:
                 continue
             expected_group = expected_groups[gid]
             name = " ".join(str(group.get("name") or gid).split())[:55]
-            if group.get("name") and name != expected_group["name"][:55]:
+            if group.get("name") and name.casefold() != expected_group["name"][:55].casefold():
                 issues[gid + "/name"] = f"У Meta «{name}», у плані «{expected_group['name']}»"
             if expected_group["cents"] != cents[gid]:
                 issues[gid + "/budget/" + str(cents[gid])] = (
                     f"{name} · на день у Порядку {expected_group['cents']/100:g} ₴, у Meta {cents[gid]/100:g} ₴")
-            expected_status = "PAUSED" if expected_group["paused"] else "ACTIVE"
-            if group.get("status") != expected_status:
-                issues[gid + "/status"] = f"{name} · статус групи не збігається з Порядком"
         try:
             snapshot, problems = await ads_monitor.read(request, row, inventory, now)
         except (meta_ads.AdsError, KeyError, TypeError, ValueError, AttributeError):
@@ -13507,7 +13513,8 @@ async def _ads_compare_campaign(executor, row):
             snapshot = None
         else:
             issues.update(problems)
-        await _ads_monitor_alert(row, issues, now, snapshot)
+        await _ads_monitor_alert(row, issues, now, snapshot, changes)
+    guard["control_version"] = row.get("control_version")
     if not differences:
         if row.get("reconcile_alert"):
             await db.ad_campaigns.update_one(guard, {"$unset": {"reconcile_alert": ""}})
@@ -13522,37 +13529,91 @@ async def _ads_compare_campaign(executor, row):
         await db.ad_campaigns.update_one(guard, {"$set": {"reconcile_alert": summary}})
 
 
-async def _ads_monitor_alert(row, issues, now, snapshot=None):
-    guard = {"_id": row["_id"], "status": row["status"], "control_version": row.get("control_version"),
-             "daily_budget": row["daily_budget"], "reconciled_at": row["reconciled_at"]}
+async def _ads_monitor_alert(row, issues, now, snapshot=None, changes=None):
+    if row["dry_run"]:
+        return
+    guard = {"_id": row["_id"], "dry_run": False, "status": row["status"],
+             "control_version": row.get("control_version"), "paused_targets": row.get("paused_targets"),
+             "daily_budget": row["daily_budget"], "reconciled_at": row["reconciled_at"],
+             "activation_pending": {"$ne": True}, "meta.adset_ids": row["meta"]["adset_ids"]}
     previous = set(row.get("monitor_notified", []))
-    pending = [message for code, message in issues.items() if code not in previous]
+    queued = {code for batch in row.get("monitor_queue", []) for code in batch["codes"]}
+    pending = {code: text for code, text in issues.items() if code not in previous and code not in queued}
     fields = {"monitor_checked_at": now.isoformat(), "monitor_issues": list(issues)}
+    update = {"$set": fields}
     if snapshot is not None:
         fields["delivery_monitor"] = snapshot
-    # Preserve prior notifications through partial reads. Retry only undelivered alerts.
-    keep = previous if snapshot is None else previous.intersection(issues)
-    fields["monitor_notified"] = sorted(keep)
-    if not (await db.ad_campaigns.update_one(guard, {"$set": fields})).matched_count:
-        return
-    logging.info("AD-021 checked groups=%d issues=%d complete=%s",
-                 len((snapshot or {}).get("groups", {})), len(issues), snapshot is not None)
-    if pending and telegram_app:
+    if snapshot is not None:
+        update["$pull"] = {"monitor_notified": {"$nin": list(issues)}}
+    changed = []
+    if changes is not None:
+        statuses, paused, changed = changes
+        fields["group_sync"] = {"at": now.isoformat(), "statuses": statuses}
+        if changed:
+            fields["paused_targets"] = paused
+            update["$inc"] = {"control_version": 1}
+            update["$unset"] = {"report_review": "", "edit_preview": "", "edit_prompt": ""}
+    if pending or changed:
         event = await db.events.find_one({"id": row["event_id"]}, {"title": 1})
         title = str((event or {}).get("title") or row["event_id"])[:140]
-        lines = [f"Перевір рекламу «{title}»", *pending, "Покази й бюджет не змінено."]
-        for page in _ads_blocks(lines, "blockquote"):
-            if not await send_telegram("marketer", page):
-                return
-        await db.ad_campaigns.update_one(guard, {"$set": {"monitor_notified": sorted(keep.union(issues))}})
+        lines = [f"Реклама «{title}» · {now.astimezone(meta_ads.KYIV):%d.%m о %H:%M}"]
+        if changed:
+            lines.extend(["Порядок оновив статуси груп за даними Meta.", *changed])
+        if pending:
+            lines.extend(["Потребує уваги", *pending.values()])
+        lines.append("Покази й бюджет у Meta не змінено.")
+        pages = list(_ads_blocks(lines, "blockquote"))
+        # Append atomically with the local correction. A concurrent sender only pops the head.
+        update["$push"] = {"monitor_queue": {"id": uuid.uuid4().hex, "pages": pages, "next": 0,
+                                             "codes": list(pending), "retry_at": now, "sync": bool(changed)}}
+    if not (await db.ad_campaigns.update_one(guard, update)).matched_count:
+        return
+    if changed:
+        row["control_version"] = row.get("control_version", 0) + 1
+    logging.info("AD-022 checked groups=%d changes=%d issues=%d complete=%s",
+                 len((snapshot or {}).get("groups", {})), len(changed), len(issues), snapshot is not None)
+
+
+async def _ads_flush_monitor(now):
+    """Only the polling replica sends. A failed page is retried without repeating earlier pages."""
+    if not telegram_app or telegram_bot_status != "polling":
+        return
+    query = {"dry_run": False, "monitor_queue.0.retry_at": {"$lte": now}}
+    async for row in db.ad_campaigns.find(query, {"monitor_queue": 1}):
+        queue = row["monitor_queue"][0]
+        guard = {"_id": row["_id"], "monitor_queue.0.id": queue["id"], "monitor_queue.0.next": queue["next"]}
+        claimed = await db.ad_campaigns.update_one({**query, **guard}, {"$set": {
+            "monitor_queue.0.retry_at": now + timedelta(minutes=3)}})
+        if not claimed.modified_count:
+            continue
+        for index in range(queue["next"], len(queue["pages"])):
+            result = await _send_telegram_message("marketer", queue["pages"][index])
+            if not result or not result.message_id:
+                logging.warning("AD-022 Telegram pending")
+                break
+            fields = {"monitor_receipt": {"at": now.isoformat(), "message_id": result.message_id,
+                                          "sync": bool(queue.get("sync"))}}
+            if index + 1 == len(queue["pages"]):
+                if queue.get("sync"):
+                    fields["last_sync_receipt"] = fields["monitor_receipt"]
+                change = {"$set": fields, "$pop": {"monitor_queue": -1},
+                          "$addToSet": {"monitor_notified": {"$each": queue["codes"]}}}
+            else:
+                fields["monitor_queue.0.next"] = index + 1
+                change = {"$set": fields}
+            if not (await db.ad_campaigns.update_one(guard, change)).matched_count:
+                break
+            guard["monitor_queue.0.next"] += 1
+            logging.info("AD-022 Telegram accepted")
 
 
 async def ads_reconcile_loop():
-    logging.info("AD-021 monitor started")
+    logging.info("AD-022 monitor started")
     while True:
         try:
             if not meta_ads.Graph().dry:
                 await _ads_reconcile(await _ads_executor())
+                await _ads_flush_monitor(meta_ads.now())
         except Exception:
             logging.exception("Ads hourly comparison failed")
         await asyncio.sleep(60)

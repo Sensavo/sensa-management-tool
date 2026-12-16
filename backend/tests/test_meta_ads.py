@@ -2371,13 +2371,15 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
                              for g in ("11", "12")]}
 
         executor = SimpleNamespace(graph=SimpleNamespace(dry=False, request=request), clock=lambda: self.fixed)
-        send = AsyncMock(return_value=True)
-        with (patch.object(self.server, "telegram_app", object()), patch.object(self.server, "send_telegram", send),
+        send = AsyncMock(return_value=SimpleNamespace(message_id=123))
+        with (patch.object(self.server, "telegram_app", object()), patch.object(self.server, "_send_telegram_message", send),
+              patch.object(self.server, "telegram_bot_status", "polling"),
               patch.object(self.server, "_llm_text", side_effect=AssertionError("Unexpected AI"))):
             for minute, phase, count in [(0, 0, 1), (10, 0, 1), (60, 0, 1), (120, 1, 2),
                                          (180, 2, 3), (240, 2, 3), (300, 1, 3)]:
                 executor.clock = lambda: self.fixed + timedelta(minutes=minute)
                 await self.server._ads_reconcile(executor)
+                await self.server._ads_flush_monitor(executor.clock())
                 self.assertEqual(send.await_count, count)
                 if minute == 120:
                     snapshot = await self.db.ad_campaigns.find_one({"id": cid})
@@ -2391,3 +2393,80 @@ class MetaAdsQA(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(current["status"], "active")
         self.assertEqual(current["daily_budget"], 500)
         self.assertEqual(current["delivery_monitor"]["groups"]["11"]["today"]["leads"], 2)
+
+    async def test_ad022_status_sync_and_telegram(self):
+        cid = uuid.uuid4().hex
+        row = dict(id=cid, event_id=self.eid, dry_run=False, status="active", daily_budget=500,
+                   meta=dict(campaign_id="100", adset_ids=["11", "12"]), paused_targets=["11", "99"],
+                   prepared_audiences=[dict(name="Теплі"), dict(name="Нові")], control_version=2,
+                   edit_preview={"version": 2}, report_review={"control_version": 2},
+                   reconciled_at=self.fixed-timedelta(minutes=5), monitor_claimed=True)
+        await self.db.ad_campaigns.insert_one(row)
+
+        async def request(method, path, args):
+            self.assertEqual(method, "GET")
+            if path == "100":
+                return {"status": "ACTIVE"}
+            if path == "100/adsets":
+                return {"data": [dict(id=gid, status=status, effective_status=status, name=name, daily_budget="25000")
+                                 for gid, status, name in [("11", "ACTIVE", "теплі"), ("12", "PAUSED", "Нові")]]}
+            if path == "100/ads":
+                return {"data": [dict(id="111", adset_id="11", status="ACTIVE", effective_status="ACTIVE")]}
+            return {"data": [dict(adset_id="11", spend="99", impressions="500")]}
+
+        executor = SimpleNamespace(graph=SimpleNamespace(dry=False, request=request), clock=lambda: self.fixed)
+        await self.server._ads_reconcile(executor)
+        campaign = self.db.ad_campaigns
+        saved = await campaign.find_one({"id": cid})
+        self.assertEqual(saved["paused_targets"], ["99", "12"])
+        self.assertEqual(saved["control_version"], 3)
+        self.assertNotIn("edit_preview", saved)
+        self.assertNotIn("report_review", saved)
+        self.assertEqual(saved["monitor_issues"], [])
+        self.assertEqual(saved["group_sync"]["statuses"], {"11": "ACTIVE", "12": "PAUSED"})
+        self.assertIn("увімкнена", saved["monitor_queue"][0]["pages"][0])
+        self.assertIn("на паузі", saved["monitor_queue"][0]["pages"][0])
+        send = AsyncMock(side_effect=[None, SimpleNamespace(message_id=5678)])
+        with (patch.object(self.server, "telegram_app", object()),
+              patch.object(self.server, "_send_telegram_message", send),
+              patch.object(self.server, "telegram_bot_status", "waiting_for_lock")):
+            await self.server._ads_flush_monitor(self.fixed)
+            send.assert_not_awaited()
+            self.server.telegram_bot_status = "polling"
+            for minutes in (0, 1, 4, 8):
+                await self.server._ads_flush_monitor(self.fixed+timedelta(minutes=minutes))
+            self.assertEqual(send.await_count, 2)
+            self.assertEqual(send.await_args.args[0], "marketer")
+        current = await campaign.find_one({"id": cid})
+        self.assertEqual(current["monitor_queue"], [])
+        self.assertEqual(current["monitor_receipt"]["message_id"], 5678)
+        self.assertTrue(current["monitor_receipt"]["sync"])
+        # An old snapshot must not overwrite a more recent manual action.
+        await campaign.update_one({"id": cid}, {"$inc": {"control_version": 1}})
+        await self.server._ads_monitor_alert(current, {}, self.fixed, changes=({}, [], ["stale"]))
+        self.assertEqual((await campaign.find_one({"id": cid}))["paused_targets"], ["99", "12"])
+
+    async def test_ad022_concurrent_alert_and_stop(self):
+        row = dict(id=uuid.uuid4().hex, event_id=self.eid, dry_run=False, status="active", daily_budget=500,
+                   meta=dict(adset_ids=["11"]), paused_targets=["11"], reconciled_at=self.fixed)
+        campaigns = self.db.ad_campaigns
+        await campaigns.insert_one(row)
+        await self.server._ads_monitor_alert(row, {}, self.fixed, changes=({"11": "ACTIVE"}, [], ["теплі"]))
+        async def send(user, text):
+            if "теплі" in text:
+                current = await campaigns.find_one({"_id": row["_id"]})
+                await self.server._ads_monitor_alert(current, {"insights": "недоступно"}, self.fixed)
+                return SimpleNamespace(message_id=101)
+            return SimpleNamespace(message_id=102)
+        await campaigns.update_one({"_id": row["_id"]}, {"$set": {"status": "stopped"}})
+        with (patch.object(self.server, "telegram_app", object()),
+              patch.object(self.server, "_send_telegram_message", side_effect=send) as sender,
+              patch.object(self.server, "telegram_bot_status", "polling")):
+            for i in range(3):
+                await self.server._ads_flush_monitor(self.fixed + timedelta(minutes=i))
+            self.assertEqual(sender.await_count, 2)
+        saved = await campaigns.find_one({"_id": row["_id"]})
+        self.assertEqual(saved["last_sync_receipt"]["message_id"], 101)
+        self.assertEqual(saved["monitor_receipt"]["message_id"], 102)
+        self.assertEqual(saved["monitor_notified"], ["insights"])
+        self.assertEqual(saved["monitor_queue"], [])

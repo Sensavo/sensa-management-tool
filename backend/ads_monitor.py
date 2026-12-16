@@ -140,3 +140,24 @@ async def read(request, row, groups, now):
         elif alert:
             warn(*alert)
     return dict(at=now.isoformat(), date=today, groups=states), issues
+
+
+def group_changes(row, inventory):
+    """Only explicit configured states are authoritative. Preserve per-ad pauses."""
+    ids = row["meta"]["adset_ids"]
+    if not ids or len(ids) != len(inventory) or set(ids) != set(inventory):
+        return None
+    statuses = {gid: inventory[gid].get("status") for gid in ids}
+    if any(value not in ("ACTIVE", "PAUSED") for value in statuses.values()):
+        return None
+    previous = row.get("paused_targets") or []
+    paused = [target for target in previous if target not in statuses]
+    changed = []
+    for gid, status in statuses.items():
+        if status == "PAUSED":
+            paused.append(gid)
+        if (status == "PAUSED") != (gid in previous):
+            name = " ".join(str(inventory[gid].get("name") or gid).split())[:80]
+            state = "увімкнена" if status == "ACTIVE" else "на паузі"
+            changed.append(f"«{name}» · {state} в Meta")
+    return statuses, paused, changed
