@@ -67,15 +67,20 @@ class Connector(unittest.IsolatedAsyncioTestCase):
         csrf = re.search('name="csrf" value="([^"]+)"', form.text)[1]
         bad_form = await self.http.post(url, data={"csrf": "no", "access_code": "no"})
         self.assertEqual(bad_form.json(), {"error": "access_denied"})
-        for bad in ({"access_code": "no"}, {"csrf": "no"}):
+        for bad in ({"access_code": "wrong-qa-input"}, {"csrf": "no"}):
             r = await self.http.post(url, data={"access_code": PASSWORD, "csrf": csrf, **bad})
             self.assertEqual(r.status_code, 403)
+            if "access_code" in bad:
+                self.assertNotIn(bad["access_code"], r.text)
+                self.assertIn(f'name="csrf" value="{csrf}"', r.text)
+                self.assertIn('type="password"', r.text)
+                self.assertEqual(r.headers["referrer-policy"], "strict-origin")
         for origin in ("null", "https://example.org"):
             denied = await self.http.post(url, headers={"Origin": origin},
                                           data=dict(access_code=PASSWORD, csrf=csrf))
             self.assertEqual(denied.status_code, 403)
         r = await self.http.post(url, headers={"Origin": m.ISSUER},
-                                 data=dict(access_code=PASSWORD, csrf=csrf))
+                                 data=dict(access_code=" " + PASSWORD + "\u00a0", csrf=csrf))
         self.assertEqual(r.status_code, 303)
         location = r.headers["location"]
         self.assertEqual(location.split("?")[0], callback)

@@ -85,6 +85,33 @@ async def read_json(request):
         return None
 
 
+def authorization_form(csrf, *, retry=False):
+    # Only render the server-generated token after validating its hash on retry.
+    script_nonce = secrets.token_urlsafe(24)
+    message = ('<p role="alert">Код не підходить. Перевір розкладку клавіатури й регістр літер '
+               'та введи чинний код Порядку ще раз.</p>' if retry else '')
+    # no-referrer would make browsers send Origin: null on POST.
+    headers = {**NO_STORE, "Referrer-Policy": "strict-origin",
+               "Content-Security-Policy": f"default-src 'none'; script-src 'nonce-{script_nonce}'; "
+                                          "frame-ancestors 'none'; base-uri 'none'"}
+    return HTMLResponse(f"""<!doctype html><html lang="uk"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Порядок · Claude</title>
+<h1>Підключити Порядок до Claude</h1>
+<p>Claude зможе переглядати задачі й події та позначати задачі виконаними.</p>
+{message}
+<form method="post" action="/oauth/authorize"><input type="hidden" name="csrf" value="{csrf}">
+<label>Код доступу Порядку <input id="code" name="access_code" type="password" required
+autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+<label><input id="show" type="checkbox">Показати код</label>
+<button>Дозволити доступ</button></form>
+<script nonce="{script_nonce}">
+const field = document.getElementById("code");
+document.getElementById("show").addEventListener("change", event => {{
+    field.type = event.target.checked ? "text" : "password";
+}});
+</script></html>""", status_code=403 if retry else 200, headers=headers)
+
+
 def install(app, srv):
     router = APIRouter(include_in_schema=False)
 
@@ -152,17 +179,7 @@ def install(app, srv):
                 "_id": digest(nonce), "type": "form", "csrf": digest(csrf), "client": client["_id"],
                 "uri": p["redirect_uri"], "state": p.get("state", ""), "challenge": p["code_challenge"],
                 "expires": now() + timedelta(minutes=10)})
-            page = HTMLResponse(f"""<!doctype html><html lang="uk"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Порядок · Claude</title>
-<h1>Підключити Порядок до Claude</h1>
-<p>Claude зможе переглядати задачі й події та позначати задачі виконаними.</p>
-<form method="post" action="/oauth/authorize"><input type="hidden" name="csrf" value="{csrf}">
-<label>Код доступу Порядку <input name="access_code" type="password" required autocomplete="off"></label>
-<button>Дозволити доступ</button></form></html>""",
-                # no-referrer makes browsers send Origin: null on form POST.
-                # Send only the origin, never the authorization query string.
-                headers={**NO_STORE, "Referrer-Policy": "strict-origin",
-                         "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"})
+            page = authorization_form(csrf)
             page.set_cookie("mcp_flow", nonce, max_age=600, httponly=True, secure=ISSUER.startswith("https:"),
                             samesite="lax", path="/oauth/authorize")
             return page
@@ -174,8 +191,8 @@ def install(app, srv):
             return error("access_denied", 403)
         if await limited(db, request, "login", 12):
             return error("slow_down", 429)
-        if not hmac.compare_digest(password.encode(), p.get("access_code", "").encode()):
-            return HTMLResponse("Код не підходить. Повернись і введи код Порядку ще раз.", 403, headers=NO_STORE)
+        if not hmac.compare_digest(password.encode(), p.get("access_code", "").strip().encode()):
+            return authorization_form(p["csrf"], retry=True)
         flow = await db.mcp_grants.find_one_and_delete(selector)
         if not flow:
             return error("access_denied", 403)
