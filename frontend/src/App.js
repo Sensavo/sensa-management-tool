@@ -3642,8 +3642,21 @@ function useDictation(text, setText, { isBusy, onStart, onFinal, serverFallback 
   return { recognitionRef, voicePhase, listening, voiceHint, toggleVoice };
 }
 
+function voiceTaskDraft(task, parsed, id) {
+  const suggested = parsed.assignee === "self" ? getActorUser() : parsed.assignee;
+  const needsChoice = parsed.assignee === "clarify" || (parsed.assignee === "self" && !suggested);
+  const assignee = needsChoice ? "" : normalizeAssignee(suggested, normalizeAssignee(task.assignee));
+  return {
+    ...task, id, title: parsed.title, date: parsed.date || "", note: task.note || "",
+    assignee, type: assignee === "manager" ? "regular" : "smm",
+    icon: task.icon || "coffee", color: task.color || "manager",
+    assigneeHint: needsChoice ? parsed.assignee_hint : "",
+  };
+}
+
 function VoiceTaskDetails({ row, index, setRows, saving, recording, shared }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!row.assignee);
+  const label = row.assignee ? getAssigneeLabel(row.assignee) : "обери виконавця";
   const id = row.id;
   const setRow = useCallback(update => {
     setRows(list => {
@@ -3657,23 +3670,25 @@ function VoiceTaskDetails({ row, index, setRows, saving, recording, shared }) {
   return (
     <section className="vt-details vt-item">
       <button type="button" className="vt-toggle" aria-expanded={open}
-        aria-label={`деталі завдання ${index + 1}, ${getAssigneeLabel(row.assignee)}`}
+        aria-label={`деталі завдання ${index + 1}, ${label}`}
         disabled={saving || row._dictatingNote} onClick={() => setOpen(value => !value)}>
         деталі
         <span className="vt-preview">
           {row.note?.trim() && <Pencil size={14} aria-label="є нотатка" />}
           <i style={{ background: M_TASK_COLOR_MAP[row.teamwork ? TEAMWORK_COLOR : row.color] }} />
           <Icon size={17} aria-hidden="true" />
-          {getAssigneeLabel(row.assignee)}
+          {label}
         </span>
         <ChevronDown size={17} aria-hidden="true" />
       </button>
       {open && <fieldset className="vt-fields" disabled={saving}>
-        <label className="task-field">виконавець
+        <label className="task-field">{!row.assignee && row.assigneeHint
+          ? `хто виконує? У записі «${row.assigneeHint}»` : "виконавець"}
           <select value={row.assignee} onChange={e => {
             const assignee = e.target.value;
             setRow(previous => ({ ...previous, assignee, type: assignee === "manager" ? "regular" : "smm" }));
           }}>
+            {!row.assignee && <option disabled value="">обери виконавця</option>}
             {ASSIGNEE_OPTIONS.map(role => <option value={role.id} key={role.id}>{role.label}</option>)}
           </select>
         </label>
@@ -3725,11 +3740,7 @@ function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitI
       const { data } = await axios.post(`${API}/tasks/parse`, { text: text.trim() }, { signal: request.signal, timeout: 45000 });
       if (request.signal.aborted) return;
       if (!data.tasks.length) setError("не знайшли завдань. уточни, що потрібно зробити");
-      setRows(data.tasks.map(({ title, date }, id) => ({
-        ...task, id, title, date: date || "", note: task.note || "",
-        assignee: normalizeAssignee(task.assignee, "manager"),
-        icon: task.icon || "coffee", color: task.color || "manager",
-      })));
+      setRows(data.tasks.map((parsed, id) => voiceTaskDraft(task, parsed, id)));
     } catch (err) {
       if (!request.signal.aborted) {
         const detail = err.response?.data?.detail;
@@ -3740,7 +3751,7 @@ function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitI
     }
   }
 
-  const valid = rows.length && rows.every(row => row.title.trim() && row.date);
+  const valid = rows.length && rows.every(row => row.title.trim() && row.date && row.assignee);
   const edit = (id, patch) => setRows(list => list.map(row => row.id === id ? { ...row, ...patch } : row));
   async function save() {
     if (!valid || writing.current) return;
@@ -3827,7 +3838,7 @@ function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitI
         </section>
       </> : <section className="vt-panel">
           <button type="button" disabled={saving || recordingNote} className="vt-back" onClick={() => { setRows([]); setError(""); }}>← до тексту</button>
-          <p>Перевір назви й дати завдань</p>
+          <p>Перевір завдання, дати й виконавців</p>
           <ol>{rows.map((row, index) => <li key={row.id}>
             <span>{index + 1}</span>
             <textarea rows={2} disabled={saving} aria-label={`назва завдання ${index + 1}`} value={row.title} onChange={e => edit(row.id, { title: e.target.value })} />

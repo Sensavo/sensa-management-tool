@@ -97,3 +97,38 @@ def test_partial_quote_does_not_resolve_choice(quote):
     assert server._verified_voice_date(
         {"deadline": quote, "date": "2026-12-18" if quote == "завтра" else "2026-12-20"},
         "прибрати завтра чи в неділю", date(2026, 12, 17)) is None
+
+
+@pytest.mark.parametrize("quote,role,expected", [
+    ("Юлі", "fairy", "fairy"), ("Юлії", "fairy", "fairy"),
+    ("феєчці", "fairy", "fairy"), ("Во", "marketer", "marketer"),
+    ("менеджеру", "manager", "manager"), ("ес ем ем", "smm", "smm"),
+    ("Алі", "smm", "smm"), ("Алі", "manager", "manager"),
+    ("Алі", "clarify", "clarify"), ("Алі", "fairy", "clarify"),
+    ("мені", "self", "self"), ("Олі", "manager", "clarify"),
+    ("Юлі", "marketer", "clarify"), ("Юлі", "admin", "clarify"),
+    ("Юлі або Во", "fairy", "clarify"), (None, "fairy", "clarify"),
+])
+def test_voice_assignment(quote, role, expected):
+    assignment = server._voice_assignment(
+        {"assignee": role, "assigned_to": quote}, f"Завтра {quote} перевірити список")
+    assert assignment["assignee"] == expected
+
+
+def test_missing_or_invented_assignee():
+    assert server._voice_assignment({"assignee": None, "assigned_to": None}, "подзвонити Юлі") == {}
+    assert server._voice_assignment({"assignee": "marketer", "assigned_to": "Во"}, "Вода") == {"assignee": "clarify"}
+
+
+def test_independent_voice_assignees(monkeypatch):
+    rows = [
+        {"title": "Подзвонити Во", "assignee": "fairy", "assigned_to": "Юлі"},
+        {"title": "Зняти сторіс", "assignee": "smm", "assigned_to": "Алі"},
+        {"title": "Звірити бронювання", "assignee": "manager", "assigned_to": "Алі"},
+        {"title": "Перевірити список", "assignee": "clarify", "assigned_to": "Алі"},
+    ]
+    monkeypatch.setattr(server, "_extract_voice_tasks", AsyncMock(return_value=rows))
+    request = server.VoiceTaskRequest(text="Юлі подзвонити Во, Алі зняти сторіс, звірити бронювання і перевірити список")
+    tasks = asyncio.run(server.parse_voice_tasks(request))["tasks"]
+    assert [task["assignee"] for task in tasks] == ["fairy", "smm", "manager", "clarify"]
+    assert tasks[-1]["assignee_hint"] == "Алі"
