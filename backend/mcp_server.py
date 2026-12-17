@@ -391,10 +391,10 @@ def tool(name, description, properties, required=()):
                             "idempotentHint": True, "openWorldHint": name == "decide"}}
 
 
-TASK_COLUMNS = ("all", "manager", "smm", "marketing")
+TASK_COLUMNS = ("all", "manager", "smm", "fairy", "marketing")
 
 TOOLS = [
-    tool("list_today", "До 40 відкритих задач на сьогодні та прострочених у вибраній колонці Порядку.",
+    tool("list_today", "До 40 відкритих задач на сьогодні та прострочених у вибраній колонці Порядку. fairy — феєчка, marketing — во.",
          {"column": {"type": "string", "enum": list(TASK_COLUMNS), "default": "all"}}),
     tool("list_upcoming_events", "Показати події від сьогодні та кількість відкритих задач.",
          {"days": {"type": "integer", "minimum": 1, "maximum": 14, "default": 7}}),

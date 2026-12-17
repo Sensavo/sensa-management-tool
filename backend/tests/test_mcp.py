@@ -219,6 +219,32 @@ class Connector(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.call("complete_task", kind="reminder", id="e:check_info"))["ok"])
         self.assertEqual(await ids("smm"), ["b"])
 
+    async def test_fairy_and_vo_columns(self):
+        await self.login("client_secret_post")
+        today = self.today.isoformat()
+        tools = (await self.rpc("tools/list"))["result"]["tools"]
+        schema = next(t for t in tools if t["name"] == "list_today")["inputSchema"]
+        self.assertIn("fairy", schema["properties"]["column"]["enum"])
+
+        async def ids(column):
+            return [t["id"] for t in (await self.call("list_today", column=column))["tasks"]]
+
+        self.assertEqual(await ids("fairy"), [])
+        await self.db.events.insert_one(dict(
+            id="e", title="Сад", date=today, reminders={"check_info": today},
+            task_overrides={"check_info": {"assignee": "fairy"}},
+            marketing_tasks={"mktg_check_announce": today}))
+        await self.db.standalone_tasks.insert_many([
+            dict(id="f", date=today, title="Квіти", assignee="fairy"),
+            dict(id="v", date=today, title="План", assignee="vo"),
+            dict(id="t", date=today, title="Разом", teamwork=True, assignee="marketer",
+                 team_members=["fairy", "vo"])])
+        self.assertEqual(await ids("fairy"), ["e:check_info", "f", "t"])
+        self.assertEqual(await ids("marketing"), ["e:mktg_check_announce", "t", "v"])
+        self.assertEqual(await ids("manager"), [])
+        self.assertEqual(await ids("smm"), [])
+        self.assertEqual(await ids("all"), ["e:check_info", "e:mktg_check_announce", "f", "t", "v"])
+
     async def test_tools(self):
         await self.login("client_secret_post")
         today = self.today.isoformat()
