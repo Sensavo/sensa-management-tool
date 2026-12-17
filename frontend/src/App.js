@@ -1043,9 +1043,6 @@ const TASK_ICONS = [
   { value: "target", label: "мішень", Icon: Target },
 ];
 
-// Keep aliases for backward compat
-const CUSTOM_TASK_ICONS = TASK_ICONS;
-const SMM_TASK_ICONS = TASK_ICONS;
 
 // SMM task icons mapping
 const SMM_ICONS = {
@@ -2274,7 +2271,7 @@ function TaskNote({ task, setTask, blockMic = false }) {
   );
 }
 
-const MobileNewTaskForm = ({ heading, task, setTask, loading, onSubmit, onCancel, onPickDate, onPickIcon }) => {
+const MobileNewTaskForm = ({ heading, task, setTask, loading, onSubmit, onCancel, onPickDate }) => {
   const todayStr = formatDateLocal(new Date());
   const dateChips = [
     { label: 'сьогодні', value: todayStr },
@@ -2284,7 +2281,6 @@ const MobileNewTaskForm = ({ heading, task, setTask, loading, onSubmit, onCancel
   ];
   const isChip = dateChips.some(c => c.value === task.date);
   const assigneeOptions = TEAM_USER_OPTIONS;
-  const SelectedIcon = getIconComponent(task.icon);
   return (
     <div className="m-ui m-ui--no-nav animate-fade-in">
       <div className="m-page">
@@ -2294,8 +2290,8 @@ const MobileNewTaskForm = ({ heading, task, setTask, loading, onSubmit, onCancel
         <h1 className="m-d" style={{ marginTop: 12 }}>{heading}</h1>
         <VoiceTasks task={task} setTask={setTask} onDone={onCancel} onSubmit={onSubmit} loading={loading}
           titleId="m-new-task-title" submitId="m-new-task-submit">
-        <div className="m-c" style={{ marginTop: 20 }}>коли</div>
-        <div className="m-chips" style={{ marginTop: 8 }}>
+        <div className="m-c m-task-label">коли</div>
+        <div className="m-chips">
           {dateChips.map(chip => (
             <button key={chip.value} type="button" className="m-ghost" aria-pressed={task.date === chip.value} onClick={() => setTask({ ...task, date: chip.value })}>{chip.label}</button>
           ))}
@@ -2304,20 +2300,13 @@ const MobileNewTaskForm = ({ heading, task, setTask, loading, onSubmit, onCancel
           </button>
         </div>
 
-        <div className="m-c" style={{ marginTop: 20 }}>кому</div>
-        <div role="radiogroup" aria-label="кому" className="m-chips" style={{ marginTop: 8 }}>
+        <div className="m-c m-task-label">виконавець</div>
+        <div role="radiogroup" aria-label="кому" className="m-chips">
           {assigneeOptions.map(o => (
             <button key={o.id} type="button" role="radio" className="m-ghost" aria-checked={normalizeAssignee(task.assignee, 'manager') === o.id} onClick={() => setTask({ ...task, assignee: o.id })}>{o.label}</button>
           ))}
         </div>
 
-        <div className="m-list" style={{ marginTop: 20 }}>
-          <button type="button" className="m-row" onClick={onPickIcon}>
-            <span className="m-b" style={{ flex: 1 }}>іконка</span>
-            <SelectedIcon strokeWidth={1.5} width={20} height={20} aria-hidden="true" />
-            <ChevronRight className="m-more-chev" strokeWidth={1.5} aria-hidden="true" />
-          </button>
-        </div>
         <div className="m-new-task-teamwork">
           <TeamworkTaskFields task={task} setTask={setTask} />
         </div>
@@ -2333,7 +2322,6 @@ const NewTaskPage = () => {
   const { refreshStandaloneTasks } = useApp();
   const [newTask, setNewTask] = useState({ title: "", date: formatDateLocal(new Date()), icon: "coffee", assignee: "manager", teamwork: false, team_members: [] });
   const [showCalendar, setShowCalendar] = useState(false);
-  const [showIconPicker, setShowIconPicker] = useState(false);
   const [loading, setLoading] = useState(false);
 
   const handleCreateTask = async () => {
@@ -2351,7 +2339,6 @@ const NewTaskPage = () => {
     }
   };
 
-  const SelectedIcon = getIconComponent(newTask.icon);
   const isMobile = useIsMobileLayout();
   const dialogClass = isMobile ? "m-sheet" : "dialog-content";
 
@@ -2368,28 +2355,12 @@ const NewTaskPage = () => {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={showIconPicker} onOpenChange={setShowIconPicker}>
-        <DialogContent className={dialogClass}>
-          <DialogHeader><DialogTitle>обери іконку</DialogTitle></DialogHeader>
-          <div className="grid grid-cols-6 gap-2 pt-4">
-            {CUSTOM_TASK_ICONS.map(({ value, Icon }) => (
-              <button
-                key={value}
-                className={`icon-selector-btn ${newTask.icon === value ? 'selected' : ''}`}
-                onClick={() => { setNewTask({ ...newTask, icon: value }); setShowIconPicker(false); }}
-              >
-                <Icon className="w-5 h-5" />
-              </button>
-            ))}
-          </div>
-        </DialogContent>
-      </Dialog>
     </>
   );
 
   if (isMobile) return (
     <>
-      <MobileNewTaskForm heading="нове завдання" task={newTask} setTask={setNewTask} loading={loading} onSubmit={handleCreateTask} onCancel={() => goBackOr(navigate, "/")} onPickDate={() => setShowCalendar(true)} onPickIcon={() => setShowIconPicker(true)} />
+      <MobileNewTaskForm heading="нове завдання" task={newTask} setTask={setNewTask} loading={loading} onSubmit={handleCreateTask} onCancel={() => goBackOr(navigate, "/")} onPickDate={() => setShowCalendar(true)} />
       {pickerDialogs}
     </>
   );
@@ -2401,22 +2372,9 @@ const NewTaskPage = () => {
         <VoiceTasks task={newTask} setTask={setNewTask} onSubmit={handleCreateTask} loading={loading}
           onDone={() => goBackOr(navigate, "/")}>
         <div className="space-y-4">
-          <div className="form-field">
-            <Label className="text-sm text-secondary">іконка</Label>
-            <button
-              type="button"
-              className="form-input w-full text-left flex items-center gap-3"
-              onClick={() => setShowIconPicker(true)}
-            >
-              <div className="w-8 h-8 rounded-full bg-[#1A1717] flex items-center justify-center">
-                <SelectedIcon className="w-4 h-4 text-[#F6F5F1]" />
-              </div>
-              <span className="text-secondary">змінити іконку</span>
-            </button>
-          </div>
 
           <div className="form-field">
-            <Label className="text-sm text-secondary">дата</Label>
+            <Label className="text-sm text-secondary">коли</Label>
             <button
               type="button"
               className="form-input w-full text-left flex items-center justify-between"
@@ -2426,6 +2384,12 @@ const NewTaskPage = () => {
               <CalendarIcon className="w-5 h-5 text-secondary" />
             </button>
           </div>
+          <label className="task-field">виконавець
+            <select className="form-input w-full" value={newTask.assignee}
+              onChange={e => setNewTask({ ...newTask, assignee: e.target.value })}>
+              {ASSIGNEE_OPTIONS.map(role => <option key={role.id} value={role.id}>{role.label}</option>)}
+            </select>
+          </label>
           <TeamworkTaskFields task={newTask} setTask={setNewTask} />
         </div>
 
@@ -2443,7 +2407,6 @@ const NewSMMTaskPage = () => {
   const { refreshStandaloneTasks } = useApp();
   const [newTask, setNewTask] = useState({ title: "", date: formatDateLocal(new Date()), icon: "instagram", type: "smm", assignee: "smm", teamwork: false, team_members: [] });
   const [showCalendar, setShowCalendar] = useState(false);
-  const [showIconPicker, setShowIconPicker] = useState(false);
   const [loading, setLoading] = useState(false);
 
   const handleCreateTask = async () => {
@@ -2461,7 +2424,6 @@ const NewSMMTaskPage = () => {
     }
   };
 
-  const SelectedIcon = getIconComponent(newTask.icon);
   const isMobile = useIsMobileLayout();
   const dialogClass = isMobile ? "m-sheet" : "dialog-content";
 
@@ -2478,28 +2440,12 @@ const NewSMMTaskPage = () => {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={showIconPicker} onOpenChange={setShowIconPicker}>
-        <DialogContent className={dialogClass}>
-          <DialogHeader><DialogTitle>обери іконку</DialogTitle></DialogHeader>
-          <div className="grid grid-cols-5 gap-2 pt-4">
-            {SMM_TASK_ICONS.map(({ value, Icon }) => (
-              <button
-                key={value}
-                className={`icon-selector-btn ${newTask.icon === value ? 'selected' : ''}`}
-                onClick={() => { setNewTask({ ...newTask, icon: value }); setShowIconPicker(false); }}
-              >
-                <Icon className="w-5 h-5" />
-              </button>
-            ))}
-          </div>
-        </DialogContent>
-      </Dialog>
     </>
   );
 
   if (isMobile) return (
     <>
-      <MobileNewTaskForm heading="нове smm завдання" task={newTask} setTask={setNewTask} loading={loading} onSubmit={handleCreateTask} onCancel={() => goBackOr(navigate, "/")} onPickDate={() => setShowCalendar(true)} onPickIcon={() => setShowIconPicker(true)} />
+      <MobileNewTaskForm heading="нове smm завдання" task={newTask} setTask={setNewTask} loading={loading} onSubmit={handleCreateTask} onCancel={() => goBackOr(navigate, "/")} onPickDate={() => setShowCalendar(true)} />
       {pickerDialogs}
     </>
   );
@@ -2512,21 +2458,7 @@ const NewSMMTaskPage = () => {
           onDone={() => goBackOr(navigate, "/")}>
         <div className="space-y-4">
           <div className="form-field">
-            <Label className="text-sm text-secondary">іконка</Label>
-            <button
-              type="button"
-              className="form-input w-full text-left flex items-center gap-3"
-              onClick={() => setShowIconPicker(true)}
-            >
-              <div className="w-8 h-8 rounded-full flex items-center justify-center bg-[#1A1717]">
-                <SelectedIcon className="w-4 h-4 text-[#F6F5F1]" />
-              </div>
-              <span className="text-secondary">змінити іконку</span>
-            </button>
-          </div>
-
-          <div className="form-field">
-            <Label className="text-sm text-secondary">дата</Label>
+            <Label className="text-sm text-secondary">коли</Label>
             <button
               type="button"
               className="form-input w-full text-left flex items-center justify-between"
@@ -2536,6 +2468,12 @@ const NewSMMTaskPage = () => {
               <CalendarIcon className="w-5 h-5 text-secondary" />
             </button>
           </div>
+          <label className="task-field">виконавець
+            <select className="form-input w-full" value={newTask.assignee}
+              onChange={e => setNewTask({ ...newTask, assignee: e.target.value })}>
+              {ASSIGNEE_OPTIONS.map(role => <option key={role.id} value={role.id}>{role.label}</option>)}
+            </select>
+          </label>
           <TeamworkTaskFields task={newTask} setTask={setNewTask} />
         </div>
 
@@ -3707,9 +3645,11 @@ function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitI
   const { refreshStandaloneTasks } = useApp();
   const text = task.title || "";
   const [dictated, setDictated] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(true);
+  const receivedSpeech = useRef(false);
   const setText = value => {
     setTask(previous => ({ ...previous, title: value }));
-    setDictated(Boolean(value.trim()));
+    receivedSpeech.current = Boolean(value.trim()) && value.trim() !== text.trim();
   };
   const [rows, setRows] = useState([]);
   const [error, setError] = useState("");
@@ -3721,6 +3661,12 @@ function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitI
     isBusy: () => !!pending.current || writing.current,
     serverFallback: true,
   });
+  useLayoutEffect(() => {
+    if (listening || !receivedSpeech.current) return;
+    receivedSpeech.current = false;
+    setDictated(true);
+    setDetailsOpen(false);
+  }, [listening, text]);
   useEffect(() => () => pending.current?.abort(), []);
 
   async function parse() {
@@ -3786,13 +3732,16 @@ function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitI
       {!review ? <>
         <div className="vt-entry">
           <div className="vt-compose">
-            <textarea aria-label="що треба зробити?" placeholder={listening ? "" : "що треба зробити?"} rows={1}
+            <textarea aria-label="що треба зробити?" placeholder={listening ? "" : "що треба зробити?"} rows={2}
               autoFocus={titleId === "new-task-title"} data-testid={titleId}
               readOnly={listening || busy || loading} value={text} maxLength={6000}
               onChange={e => {
                 const title = e.target.value;
                 setTask(previous => ({ ...previous, title }));
-                if (!title.trim()) setDictated(false);
+                if (!title.trim()) {
+                  setDictated(false);
+                  setDetailsOpen(true);
+                }
                 setError("");
               }}
               onKeyDown={e => {
@@ -3814,8 +3763,17 @@ function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitI
           </div>
           {voiceHint && voiceHint !== "перевір запис перед збереженням" && <small role="status">{voiceHint}</small>}
         </div>
-        <TaskNote task={task} setTask={setTask} blockMic={listening || busy} />
-        {children}
+        <section className="vt-details">
+          <button type="button" className="vt-toggle" aria-expanded={detailsOpen}
+            disabled={task._dictatingNote || busy} onClick={() => setDetailsOpen(open => !open)}>
+            деталі <ChevronDown size={18} aria-hidden="true" />
+          </button>
+          <div className="vt-fields" hidden={!detailsOpen}>
+            <TaskNote task={task} setTask={setTask} blockMic={listening || busy} />
+            {children}
+            <TaskAppearance task={task} setTask={setTask} />
+          </div>
+        </section>
       </> : <section className="vt-panel">
           <button type="button" disabled={saving} className="vt-back" onClick={() => { setRows([]); setError(""); }}>← до тексту</button>
           <p>Перевір назви й дати завдань</p>
@@ -7253,7 +7211,7 @@ const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, ev
   const eventLabel = isNew
     ? (selectedEvent ? `${selectedEvent.title}, ${formatDateUkrainian(selectedEvent.date)}` : 'без події')
     : (linkedEventTitle || 'без події');
-  const moreHint = isNew ? 'колір, іконка, teamwork' : 'колір, іконка, позиція';
+  const moreHint = 'колір, іконка, позиція';
   const options = <>
         <div className="m-c m-task-label">коли</div>
         <div className="m-chips">
@@ -7268,7 +7226,7 @@ const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, ev
         {calendarOpen && <GardenDatePicker selected={parseYmdLocal(task.date)}
                            onSelect={(d) => { if (d) { setTask({ ...task, date: formatDateLocal(d) }); } setCalendarOpen(false); }} />}
 
-        <div className="m-c m-task-label">кому</div>
+        <div className="m-c m-task-label">{isNew ? "виконавець" : "кому"}</div>
         <div className="m-chips" role="radiogroup" aria-label="кому">
           {M_ASSIGNEE_CHIPS.map(opt => (
             <button key={opt.v} type="button" role="radio" className="m-ghost" aria-checked={normalizeAssignee(task.assignee, 'manager') === opt.v} onClick={() => setTask({ ...task, assignee: opt.v })}>{opt.l}</button>
@@ -7301,12 +7259,12 @@ const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, ev
               <span className="m-c m-task-row-value m-ellipsis">{eventLabel}</span>
             </div>
           )}
-          <button type="button" className="m-row m-task-row" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>
+          {!isNew && <button type="button" className="m-row m-task-row" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>
             <span className="m-b m-task-row-label">ще налаштування</span>
             <span className="m-c m-task-row-value m-ellipsis">{moreHint}</span>
             <ChevronDown className="m-task-chev" strokeWidth={1.6} style={{ transform: moreOpen ? 'rotate(180deg)' : 'none' }} />
-          </button>
-          {moreOpen && (
+          </button>}
+          {!isNew && moreOpen && (
             <div className="m-task-settings">
               <div className="m-c m-task-label">колір</div>
               <div className="m-task-swatches">
@@ -7330,13 +7288,13 @@ const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, ev
                   </div>
                 </div>
               )}
-              {isNew && <div className="m-task-teamwork"><TeamworkTaskFields task={task} setTask={setTask} /></div>}
               {onDelete && (
                 <button type="button" className="m-btn m-btn--danger m-task-delete" onClick={onDelete} data-testid={`${testPrefix}-delete`}><Trash2 className="w-[18px] h-[18px]" strokeWidth={1.5} />видалити задачу</button>
               )}
             </div>
           )}
         </div>
+        {isNew && <TeamworkTaskFields task={task} setTask={setTask} />}
   </>;
   return (
     <Dialog open={open} onOpenChange={value => { if (!savingList) onOpenChange(value); }}>
@@ -7986,6 +7944,24 @@ const TASK_COLOR_LABELS = {
   blue: "синій", orange: "помаранчевий", pink: "рожевий", teal: "бірюзовий",
 };
 
+function TaskAppearance({ task, setTask }) {
+  const update = (field, value) => setTask(previous => ({ ...previous, [field]: value }));
+  return <>
+    <fieldset className="vt-choices">
+      <legend>іконка</legend>
+      <div className="vt-icons">{TASK_ICONS.map(({ value, label, Icon }) =>
+        <button type="button" key={value} aria-label={label} title={label} aria-pressed={task.icon === value}
+          onClick={() => update("icon", value)} data-testid={`new-task-icon-${value}`}><Icon size={18} /></button>)}</div>
+    </fieldset>
+    <fieldset className="vt-choices">
+      <legend>колір</legend>
+      <div className="vt-colors">{Object.entries(TASK_COLOR_LABELS).map(([color, label]) =>
+        <button type="button" key={color} aria-label={label} title={label} aria-pressed={(task.color || "manager") === color}
+          onClick={() => update("color", color)} data-testid={`new-task-color-${color}`}><i style={{ background: M_TASK_COLOR_MAP[color] }} /></button>)}</div>
+    </fieldset>
+  </>;
+}
+
 const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave, onDone, onSavingChange }) => {
   const today = formatDateLocal(new Date());
   const days = [["сьогодні", 0], ["завтра", 1], ["+3д", 3], ["+1 тиж", 7]];
@@ -8021,15 +7997,7 @@ const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave, onDon
         </label>
       </div>
       <TeamworkTaskFields task={task} setTask={setTask} />
-      <details className="task-appearance">
-        <summary>іконка й колір</summary>
-        <div className="task-icons">{TASK_ICONS.map(({ value, label, Icon }) =>
-          <button type="button" key={value} aria-label={label} title={label} aria-pressed={task.icon === value}
-            onClick={() => update("icon", value)} data-testid={`new-task-icon-${value}`}><Icon size={18} /></button>)}</div>
-        <div className="task-colors">{Object.entries(TASK_COLOR_LABELS).map(([color, label]) =>
-          <button type="button" key={color} aria-label={label} title={label} aria-pressed={task.color === color}
-            onClick={() => update("color", color)} data-testid={`new-task-color-${color}`}><i style={{ background: M_TASK_COLOR_MAP[color] }} /></button>)}</div>
-      </details>
+
       </VoiceTasks>
     </div>
   );
