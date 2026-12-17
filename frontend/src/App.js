@@ -2244,7 +2244,8 @@ function TaskNote({ task, setTask }) {
   const input = useRef(null);
   const { listening, toggleVoice, voicePhase, voiceHint } = useDictation(
     task.note || "",
-    note => setTask(previous => ({ ...previous, note }))
+    note => setTask(previous => ({ ...previous, note })),
+    { serverOnly: true }
   );
   useEffect(() => {
     setTask(previous => previous && Boolean(previous._dictatingNote) !== listening
@@ -3524,7 +3525,7 @@ const MobileEarlyBird = ({ tiers, onChange, eventDate, regularPrice }) => {
   );
 };
 
-function useDictation(text, setText, { isBusy, onStart, onFinal, serverFallback = false } = {}) {
+function useDictation(text, setText, { isBusy, onStart, onFinal, serverFallback = false, serverOnly = false } = {}) {
   const recognitionRef = useRef(null);
   const [voicePhase, setVoicePhase] = useState("idle");
   const listening = voicePhase !== "idle";
@@ -3600,7 +3601,11 @@ function useDictation(text, setText, { isBusy, onStart, onFinal, serverFallback 
             signal: controller.signal, timeout: 45000,
           });
           if (!current()) return;
-          const transcript = data.text.trim();
+          const transcript = typeof data?.text === "string" ? data.text.trim() : "";
+          if (!transcript) {
+            finish("не вдалося розпізнати запис. спробуй ще раз або введи текст");
+            return;
+          }
           setText(baseText + (baseText && !/\s$/.test(baseText) ? " " : "") + transcript);
           onFinal?.(transcript);
           finish("перевір запис перед збереженням");
@@ -3611,7 +3616,7 @@ function useDictation(text, setText, { isBusy, onStart, onFinal, serverFallback 
       recorder.start(500);
       timer = setTimeout(control.stop, 59500);
       setVoicePhase("recording");
-      setVoiceHint("триває диктування");
+      setVoiceHint(serverOnly ? "записую до 60 секунд. натисни стоп, щоб отримати текст" : "триває диктування");
     } catch (error) {
       finish(error.name === "NotAllowedError" ? "дозволь доступ до мікрофона в налаштуваннях сайту"
         : "не вдалося ввімкнути мікрофон. перевір, чи його підключено");
@@ -3623,6 +3628,9 @@ function useDictation(text, setText, { isBusy, onStart, onFinal, serverFallback 
       recognitionRef.current.stop();
       return;
     }
+    // Chrome can end a Ukrainian session without a result or an error.
+    // Capture the original note from the start so the user need not repeat it.
+    if (serverOnly) { recordOnServer(text); return; }
     if (!Recognition) {
       if (serverFallback) { recordOnServer(text); return; }
       setVoiceHint("цей браузер не підтримує диктування. введи опис або скористайся мікрофоном клавіатури");
