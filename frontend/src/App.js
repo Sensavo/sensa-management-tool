@@ -136,8 +136,8 @@ const anyOverlayOpen = () => {
 const TEAM_USER_OPTIONS = [
   { id: "manager", label: "менеджер" },
   { id: "smm", label: "smm" },
-  { id: "fairy", label: "Феєчка" },
-  { id: "marketer", label: "CEO" },
+  { id: "fairy", label: "феєчка" },
+  { id: "marketer", label: "во" },
 ];
 const ASSIGNEE_OPTIONS = TEAM_USER_OPTIONS;
 const ASSIGNEE_LABELS = Object.fromEntries(ASSIGNEE_OPTIONS.map(({ id, label }) => [id, label]));
@@ -2078,8 +2078,8 @@ const Dashboard = ({ initialTab, footer = null }) => {
   })();
 
   const actor = getActorUser();
-  const ACTOR_INITIALS = { manager: 'М', smm: 'S', fairy: 'Ф', marketer: 'CEO' };
-  const ACTOR_NAMES = { manager: 'менеджер', smm: 'smm', fairy: 'Феєчка', marketer: 'CEO' };
+  const ACTOR_INITIALS = { manager: 'М', smm: 'S', fairy: 'ф', marketer: 'во' };
+  const ACTOR_NAMES = { manager: 'менеджер', smm: 'smm', fairy: 'феєчка', marketer: 'во' };
 
   return (
     <div className="animate-fade-in m-page m-dash">
@@ -3152,7 +3152,7 @@ const EventDetailPage = () => {
     const roles = [
       { key: "manager", label: "менеджер", tasks: managementTasks, onToggle: handleToggleTask },
       { key: "smm", label: "smm", tasks: smmTasks, onToggle: handleToggleSMMTask },
-      { key: "marketer", label: "CEO", tasks: marketingTasks, onToggle: handleToggleMarketingTask },
+      { key: "marketer", label: "во", tasks: marketingTasks, onToggle: handleToggleMarketingTask },
     ];
     const allTasks = [...managementTasks, ...smmTasks, ...marketingTasks];
     const doneAll = allTasks.filter(t => t.completed).length;
@@ -3419,7 +3419,7 @@ const EventDetailPage = () => {
         <EventTaskColumn title="smm" panelClass="panel-moss" tasks={smmTasks} colorCls="emerald" onToggle={handleToggleSMMTask} />
 
         {/* Column 4: MARKETER */}
-        <EventTaskColumn title="CEO" tasks={marketingTasks} colorCls="orange" onToggle={handleToggleMarketingTask} />
+        <EventTaskColumn title="во" tasks={marketingTasks} colorCls="orange" onToggle={handleToggleMarketingTask} />
       </div>
 
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
@@ -6326,7 +6326,7 @@ const TaskDefEditor = ({ draft, setDraft, mui = false }) => {
   const COLS = [
     { v: "management", l: "менеджер" },
     { v: "smm",        l: "SMM" },
-    { v: "marketing",  l: "CEO" },
+    { v: "marketing",  l: "во" },
   ];
   // Backwards-compat: treat missing frequency as "event" (legacy hardcoded tasks)
   const freq = draft.frequency || "event";
@@ -6359,7 +6359,7 @@ const TaskDefEditor = ({ draft, setDraft, mui = false }) => {
     const M_COLS = [
       { v: "management", l: "менеджер" },
       { v: "smm",        l: "smm" },
-      { v: "marketing",  l: "CEO" },
+      { v: "marketing",  l: "во" },
     ];
     const flags = freq === "event" ? [
       { f: "is_announcement",    l: "анонс",              hint: "зсув на постинговий день" },
@@ -6594,12 +6594,12 @@ const SettingsPage = () => {
   const M_TABS = [
     { v: "management", l: "менеджмент" },
     { v: "smm",        l: "smm" },
-    { v: "marketing",  l: "CEO" },
+    { v: "marketing",  l: "во" },
   ];
   const LEADS = {
     management: "завдання менеджменту для кожної події",
     smm: "автоматичні завдання для smm команди",
-    marketing: "завдання CEO для кожної події",
+    marketing: "завдання во для кожної події",
   };
   const freqLabel = (task) => {
     const f = task.frequency || "event";
@@ -6867,7 +6867,7 @@ const ArchiveContent = ({ archive, completedSMMTasksDesktop, archivedEvents, sta
       })}
 
       {/* Marketer */}
-      {renderArchiveColumn("CEO", null, marketerByWeek, "marketer", (item, idx) => {
+      {renderArchiveColumn("во", null, marketerByWeek, "marketer", (item, idx) => {
         const IconComponent = getIconComponent(item.icon || "instagram");
         return (
           <div key={idx} className="task-item">
@@ -7450,7 +7450,7 @@ const OverdueCleanupBoard = ({ tasksByTeam, assignee, todayStr, onOpenTask, mobi
     const oldest = allOverdue.map(getTaskDate).sort()[0];
     const n = allOverdue.length;
     const word = n % 10 === 1 && n % 100 !== 11 ? "задача" : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? "задачі" : "задач";
-    const roleGen = { manager: "менеджера", smm: "smm", fairy: "Феєчки", marketer: "CEO" }[normalizeAssignee(assignee)] || "";
+    const roleGen = { manager: "менеджера", smm: "smm", fairy: "феєчки", marketer: "во" }[normalizeAssignee(assignee)] || "";
 
     const onTouchStart = (key) => (e) => { const t = e.touches[0]; mSwipeRef.current = { key, x: t.clientX, y: t.clientY, locked: null }; };
     const onTouchMove = (e) => {
@@ -7627,7 +7627,7 @@ const DayOffDialog = ({ open, onOpenChange, mobile = false }) => {
   const handleDayOffOpenChange = (o) => { onOpenChange(o); if (!o) { setDayOffPlan(null); setReviewChoices({}); setDayOffAutoOpen(false); } };
 
   if (mobile) {
-    const roleLabel = { manager: "менеджер", smm: "smm", fairy: "Феєчка", marketer: "CEO" };
+    const roleLabel = { manager: "менеджер", smm: "smm", fairy: "феєчка", marketer: "во" };
     const autoShifts = dayOffPlan?.auto_shifts || [];
     const needsReview = dayOffPlan?.needs_review || [];
     return (
@@ -8441,7 +8441,7 @@ const DesktopDashboard = () => {
       }
       return;
     }
-    const labels = { manager: "менеджер", smm: "smm", fairy: "Феєчка", marketer: "CEO" };
+    const labels = { manager: "менеджер", smm: "smm", fairy: "феєчка", marketer: "во" };
     if (task.assignee === newAssignee) return;
     try {
       if (task.is_standalone) {
@@ -8829,7 +8829,7 @@ const DesktopDashboard = () => {
             </div>
           </div>
 
-          {/* MANAGER + SMM + FAIRY + CEO — drag between days/columns */}
+          {/* MANAGER + SMM + FAIRY + во — drag between days/columns */}
           <TeamColumn
             name="менеджер"
             tasks={tasksByTeam.manager}
@@ -8890,7 +8890,7 @@ const DesktopDashboard = () => {
           />
 
           <TeamColumn
-            name="Феєчка"
+            name="феєчка"
             tasks={tasksByTeam.fairy}
             colorClass=""
             colorHex={null}
@@ -8915,7 +8915,7 @@ const DesktopDashboard = () => {
           />
 
           <TeamColumn
-            name="CEO"
+            name="во"
             tasks={tasksByTeam.marketer}
             colorClass="orange"
             colorHex="#C4703D"
@@ -9122,7 +9122,7 @@ const DesktopDashboard = () => {
 
             <EventTaskColumn title="менеджер" tasks={eventColumnTasks(selectedEvent, allTaskDefs.management || [], "reminders", "completed_tasks")} onToggle={handleToggleTaskInPopup} />
             <EventTaskColumn title="smm" panelClass="panel-moss" tasks={eventColumnTasks(selectedEvent, allTaskDefs.smm || [], "smm_tasks", "completed_smm_tasks")} onToggle={handleToggleSMMTaskInPopup} />
-            <EventTaskColumn title="CEO" tasks={eventColumnTasks(selectedEvent, allTaskDefs.marketing || [], "marketing_tasks", "completed_marketing_tasks")}
+            <EventTaskColumn title="во" tasks={eventColumnTasks(selectedEvent, allTaskDefs.marketing || [], "marketing_tasks", "completed_marketing_tasks")}
               onToggle={async (taskId, completed) => {
                 try {
                   await api.completeMarketingTask({ event_id: selectedEvent.id, task_id: taskId, completed });
@@ -9206,8 +9206,8 @@ const DesktopDashboard = () => {
             const getAssigneeName = () => {
               const a = editingStandaloneTask.assignee;
               if (a === 'smm') return 'SMM';
-              if (a === 'fairy') return 'Феєчка';
-              if (a === 'marketer') return 'CEO';
+              if (a === 'fairy') return 'феєчка';
+              if (a === 'marketer') return 'во';
               return 'Manager';
             };
             const assigneeName = getAssigneeName();
@@ -9242,8 +9242,8 @@ const DesktopDashboard = () => {
                     >
                       <option value="manager">менеджер</option>
                       <option value="smm">SMM</option>
-                      <option value="fairy">Феєчка</option>
-                      <option value="marketer">CEO</option>
+                      <option value="fairy">феєчка</option>
+                      <option value="marketer">во</option>
                     </select>
                     <ChevronDown className="w-3 h-3 absolute right-0 top-1/2 -translate-y-1/2 pointer-events-none" />
                   </span>
@@ -9859,13 +9859,13 @@ const SettingsContent = () => {
   const allTasks = useMemo(() => {
     const mgmt = (allTaskDefs.management || []).map(t => ({ ...t, _col: 'менеджмент' }));
     const smm = (allTaskDefs.smm || []).map(t => ({ ...t, _col: 'smm' }));
-    const mktg = (allTaskDefs.marketing || []).map(t => ({ ...t, _col: 'CEO' }));
-    const monthly = (allTaskDefs.monthly || []).map(t => ({ ...t, _col: 'щомісяця', _colTarget: t.column === 'smm' ? 'smm' : t.column === 'marketing' ? 'CEO' : 'менеджмент' }));
+    const mktg = (allTaskDefs.marketing || []).map(t => ({ ...t, _col: 'во' }));
+    const monthly = (allTaskDefs.monthly || []).map(t => ({ ...t, _col: 'щомісяця', _colTarget: t.column === 'smm' ? 'smm' : t.column === 'marketing' ? 'во' : 'менеджмент' }));
     const daily = (allTaskDefs.daily || []).map(t => ({ ...t, _col: 'щоденно' }));
     // Split monthly by target column
     const monthlyMgmt = monthly.filter(t => t._colTarget === 'менеджмент');
     const monthlySMM = monthly.filter(t => t._colTarget === 'smm');
-    const monthlyMktg = monthly.filter(t => t._colTarget === 'CEO');
+    const monthlyMktg = monthly.filter(t => t._colTarget === 'во');
     // Split daily by column
     const dailyMgmt = daily.filter(t => t.column === 'management');
     const dailySMM = daily.filter(t => t.column === 'smm');
@@ -9883,7 +9883,7 @@ const SettingsContent = () => {
     return (
       <div className="reminder-item cursor-pointer hover:bg-black/3 transition-colors" data-testid={`settings-task-${task.id}`} onClick={() => setEditTask({
         ...task,
-        column: task.column || (task._col === 'smm' ? 'smm' : task._col === 'CEO' ? 'marketing' : 'management'),
+        column: task.column || (task._col === 'smm' ? 'smm' : task._col === 'во' ? 'marketing' : 'management'),
       })}>
         <div className="flex items-center gap-3 flex-1 min-w-0">
           <div className="task-icon"><IconComponent /></div>
@@ -9973,7 +9973,7 @@ const SettingsContent = () => {
       <div className="desktop-column work-panel panel-sand">
         <div className="px-4 py-3 flex items-center justify-between">
           <div>
-            <span className="text-sm font-semibold tracking-wide">CEO</span>
+            <span className="text-sm font-semibold tracking-wide">во</span>
             <span className="text-xs text-secondary ml-2">({allTasks.mktg.length})</span>
           </div>
           <button className="add-btn" title="новий таск" onClick={() => { setNewTaskDraft({ name: "", days_before: 7, column: "marketing", is_announcement: false, is_teamwork: false, series_master_only: false }); setShowAddTaskDialog(true); }}>
@@ -12001,7 +12001,7 @@ const StatsContent = ({ onClose, settings }) => {
         {renderStatsColumn("smm", smmOnTime, smmLate, smmUncompleted)}
 
         {/* MARKETER */}
-        {renderStatsColumn("CEO", marketerOnTime, marketerLate, marketerUncompleted)}
+        {renderStatsColumn("во", marketerOnTime, marketerLate, marketerUncompleted)}
       </div>
 
       {/* Task Detail Dialog */}
@@ -12381,7 +12381,7 @@ const EventsDesktopExpanded = () => {
                 {[
                   { key: 'management', label: 'MANAGER' },
                   { key: 'smm', label: 'SMM' },
-                  { key: 'marketing', label: 'CEO' },
+                  { key: 'marketing', label: 'во' },
                 ].map(({ key, label }) => {
                   const list = tasksByRole[key];
                   const isOpen = openRoles[key];
