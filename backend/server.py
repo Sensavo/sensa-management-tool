@@ -100,15 +100,19 @@ telegram_bot_start_task = None
 telegram_bot_status = "not_started"
 telegram_bot_last_error = None
 telegram_bot_started_at = None
-TEAM_USERS = ("manager", "smm", "marketer")
+OPERATIONS_USERS = ("manager", "smm", "marketer")
+TEAM_USERS = ("manager", "smm", "fairy", "marketer")
+FAIRY_TELEGRAM_USERNAME = "lebedianska"
 TEAM_USER_LABELS = {
     "manager": "менеджер",
     "smm": "smm",
-    "marketer": "маркетинг",
+    "fairy": "Феєчка",
+    "marketer": "CEO",
 }
 TEAM_PERSON_LABELS = {
     "manager": "аля",
     "smm": "аля",
+    "fairy": "юля",
     "marketer": "во",
 }
 TELEGRAM_MORNING_HOUR_MIN = 7
@@ -168,11 +172,13 @@ LEGACY_ASSIGNEE_ALIASES = {
     "marketer": "marketer",
     "marketing": "marketer",
     "vo": "marketer",
+    "fairy": "fairy",
 }
 ASSIGNEE_STORAGE_ALIASES = {
     "manager": ["manager", "karolina"],
     "smm": ["smm", "kasya"],
     "marketer": ["marketer", "vo"],
+    "fairy": ["fairy"],
 }
 
 
@@ -1908,14 +1914,17 @@ def _event_task_owner(column: str, override: dict) -> str:
 
 async def _collect_user_tasks(user_id: str, *, target_date: Optional[str] = None, overdue: bool = False) -> List[dict]:
     user_id = normalize_assignee(user_id, "")
-    column = ASSIGNEE_TO_COLUMN.get(user_id)
-    if not column:
+    if user_id not in TEAM_USERS:
         return []
 
     today = _today_kyiv()
     tasks: List[dict] = []
 
-    standalone_filter = {"assignee": {"$in": assignee_storage_aliases(user_id)}, "completed": {"$ne": True}}
+    aliases = assignee_storage_aliases(user_id)
+    standalone_filter = {
+        "$or": [{"assignee": {"$in": aliases}}, {"teamwork": True, "team_members": {"$in": aliases}}],
+        "completed": {"$ne": True},
+    }
     standalone = await db.standalone_tasks.find(standalone_filter, {"_id": 0}).to_list(2000)
     for task in standalone:
         task_date = (task.get("date") or "")[:10]
@@ -1932,31 +1941,32 @@ async def _collect_user_tasks(user_id: str, *, target_date: Optional[str] = None
 
     event_query = {"cancelled": {"$ne": True}, "archived": {"$ne": True}}
     events = await db.events.find(event_query, {"_id": 0}).to_list(3000)
-    field = COLUMN_TO_FIELD[column]
-    completed_field = COLUMN_TO_COMPLETED_FIELD[column]
+    # Власник може змінитися вручну, але джерело і статус залишаються в події.
     for event in events:
-        event_tasks = event.get(field, {}) or {}
-        completed = event.get(completed_field, {}) or {}
-        overrides = event.get("task_overrides", {}) or {}
-        for task_id, task_date in event_tasks.items():
-            task_date = (task_date or "")[:10]
-            if not task_date or completed.get(task_id):
-                continue
-            override = overrides.get(task_id, {}) or {}
-            if _event_task_owner(column, override) != user_id:
-                continue
-            if target_date and task_date != target_date:
-                continue
-            if overdue and task_date >= today:
-                continue
-            definition = _task_def_for_event_task(column, task_id)
-            tasks.append({
-                "title": override.get("title") or definition.get("name") or task_id,
-                "date": task_date,
-                "source": "event",
-                "event_title": event.get("title", ""),
-                "event_id": event.get("id", ""),
-            })
+        for column, field in COLUMN_TO_FIELD.items():
+            completed_field = COLUMN_TO_COMPLETED_FIELD[column]
+            event_tasks = event.get(field, {}) or {}
+            completed = event.get(completed_field, {}) or {}
+            overrides = event.get("task_overrides", {}) or {}
+            for task_id, task_date in event_tasks.items():
+                task_date = (task_date or "")[:10]
+                if not task_date or completed.get(task_id):
+                    continue
+                override = overrides.get(task_id, {}) or {}
+                if _event_task_owner(column, override) != user_id:
+                    continue
+                if target_date and task_date != target_date:
+                    continue
+                if overdue and task_date >= today:
+                    continue
+                definition = _task_def_for_event_task(column, task_id)
+                tasks.append({
+                    "title": override.get("title") or definition.get("name") or task_id,
+                    "date": task_date,
+                    "source": "event",
+                    "event_title": event.get("title", ""),
+                    "event_id": event.get("id", ""),
+                })
 
     tasks.sort(key=lambda item: (item.get("date") or "9999-99-99", item.get("title") or ""))
     return tasks
@@ -2169,7 +2179,7 @@ def _cancellation_guard_detail(event: dict, action: str) -> dict:
 def _notify_team(actor: str, text: str) -> None:
     if not actor:
         return
-    for user_id in TEAM_USERS:
+    for user_id in OPERATIONS_USERS:
         if user_id != actor:
             enqueue_telegram(user_id, text)
 
@@ -2605,7 +2615,7 @@ async def telegram_start_command(update, context):
     args = getattr(context, "args", None) or []
     if args and args[0].startswith("ads_"):
         if not await _telegram_is_marketer(update):
-            return await update.message.reply_text("Картка доступна в особистому чаті маркетолога.")
+            return await update.message.reply_text("Картка доступна в особистому чаті CEO.")
         return await _widget_report(update.message, args[0][4:])
     await update.message.reply_text(
         "ага, порядок пише. надішли 6-значний код або тисни кнопку.",
@@ -2640,15 +2650,22 @@ async def _telegram_link_chat(update, code: str):
 
     chat = update.effective_chat
     username = update.effective_user.username if update.effective_user else ""
-    # Одна людина може вести кілька ролей: Аля—і менеджер, і смм. Тому чат
-    # лишається привʼязаним до попередніх ролей, знімаємо тільки ту саму роль
-    # з чужого чату.
-    await db.user_settings.update_many(
-        {"telegram_chat_id": chat.id, "user_id": normalize_assignee(doc["user_id"])},
-        {"$set": {"telegram_chat_id": None, "telegram_username": ""}},
-    )
-    await db.user_settings.update_one(
-        {"user_id": normalize_assignee(doc["user_id"])},
+    linked_user = normalize_assignee(doc["user_id"])
+    is_fairy = linked_user == "fairy"
+    is_yulia = (username or "").casefold() == FAIRY_TELEGRAM_USERNAME
+    if is_fairy != is_yulia or (is_fairy and (chat.type != "private" or chat.id != update.effective_user.id)):
+        await update.message.reply_text("цей код не підходить для цього акаунта або чату")
+        return
+    # Не поєднуємо чат Юлі з іншими ролями. Аля може мати дві ролі.
+    other = await db.user_settings.find_one({
+        "telegram_chat_id": chat.id,
+        "user_id": {"$ne": "fairy"} if is_fairy else "fairy",
+    })
+    if other:
+        await update.message.reply_text("цей чат уже привʼязаний до іншої ролі")
+        return
+    result = await db.user_settings.update_one(
+        {"user_id": doc["user_id"], "link_code": code, "link_expires_at": {"$gt": datetime.now(timezone.utc)}},
         {"$set": {
             "telegram_chat_id": chat.id,
             "telegram_username": username or "",
@@ -2657,7 +2674,9 @@ async def _telegram_link_chat(update, code: str):
             "link_expires_at": None,
         }},
     )
-    linked_user = normalize_assignee(doc["user_id"])
+    if not result.modified_count:
+        await update.message.reply_text("код уже використано або строк його дії минув")
+        return
     await update.message.reply_text(f"привʼязано до {TEAM_PERSON_LABELS.get(linked_user, linked_user)}", reply_markup=_telegram_main_keyboard())
 
 
@@ -2797,7 +2816,7 @@ async def update_telegram_preferences(user_id: str, payload: TelegramPreferences
 async def create_telegram_link_code(user_id: str):
     user_id = normalize_assignee(user_id, "")
     await _ensure_user_setting(user_id)
-    code = f"{random.randint(0, 999999):06d}"
+    code = f"{secrets.randbelow(1000000):06d}"
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
     await db.user_settings.update_one(
         {"user_id": user_id},
@@ -4300,7 +4319,7 @@ async def _check_unpaid_bookings() -> dict:
                     f"{_html_escape(entry.get('client'))} · {int(entry.get('amount') or 0)} ₴ · "
                     f"{entry.get('seats')} місць · висіла {age} хв"
                 )
-                for user_id in TEAM_USERS:
+                for user_id in OPERATIONS_USERS:
                     enqueue_telegram(user_id, text)
             continue
         # Покрито депозитом — стан самого візиту вже нічого не додає до повідомлення.
@@ -4325,7 +4344,7 @@ async def _check_unpaid_bookings() -> dict:
                 f"{_html_escape(entry.get('title'))} {_format_task_date((entry.get('date') or '')[:10])}\n"
                 f"{_html_escape(entry.get('client'))} · {entry.get('seats')} місць"
             )
-            for user_id in TEAM_USERS:
+            for user_id in OPERATIONS_USERS:
                 enqueue_telegram(user_id, text)
             continue
         if entry.get("covered_by_deposit"):
@@ -4335,7 +4354,7 @@ async def _check_unpaid_bookings() -> dict:
                 f"{_html_escape(entry.get('client'))}: {int(entry.get('deposit_credit') or 0)} ₴ лежать на депозиті. "
                 f"проведи оплату в записі, бо місце рахується непроданим"
             )
-            for user_id in TEAM_USERS:
+            for user_id in OPERATIONS_USERS:
                 enqueue_telegram(user_id, text)
             continue
         text = (
@@ -4344,7 +4363,7 @@ async def _check_unpaid_bookings() -> dict:
             f"{_html_escape(entry.get('client'))} · {int(entry.get('amount') or 0)} ₴ · "
             f"{entry.get('seats')} місць · місце тримається вже {age} хв"
         )
-        for user_id in TEAM_USERS:
+        for user_id in OPERATIONS_USERS:
             enqueue_telegram(user_id, text)
 
     return {"ok": True, "unpaid": len(entries), "released": len(released), "notified": len(notified)}
@@ -5190,7 +5209,7 @@ async def telegram_task_run_callback(update, context):
     run = await db.task_runs.find_one({"id": run_id}, {"_id": 0})
     if run and run.get("task_id") in TARGETING_TASK_KINDS:
         if not await _telegram_is_marketer(update):
-            await query.answer("ця кнопка доступна лише маркетологу")
+            await query.answer("ця кнопка доступна лише CEO")
             return
         if TARGETING_TASK_KINDS[run["task_id"]] == "start":
             await _telegram_ad_plan_decision(query, context, run, decision)
@@ -10639,8 +10658,13 @@ async def _reply_recurring_list(message):
         await message.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons))
 
 
+async def _operations_chat(chat_id):
+    user = await _find_user_by_chat(chat_id)
+    return user if user and user.get("user_id") in OPERATIONS_USERS else None
+
+
 async def telegram_recurring_command(update, context):
-    if not await _find_user_by_chat(update.effective_chat.id):
+    if not await _operations_chat(update.effective_chat.id):
         await update.message.reply_text("Спершу прив’яжи цей чат до Poriadok.")
         return
     if not context.args:
@@ -10665,7 +10689,7 @@ async def telegram_recurring_command(update, context):
 
 async def telegram_recurring_callback(update, context):
     query = update.callback_query
-    if not query.message or not await _find_user_by_chat(query.message.chat.id):
+    if not query.message or not await _operations_chat(query.message.chat.id):
         await query.answer("Спершу прив’яжи чат до Poriadok.")
         return
     if query.data == "rec:add":
@@ -11307,7 +11331,7 @@ async def _finance_reply_with_card(update, entry: dict, user_id: str) -> None:
 
 async def telegram_voice_entry(update, context):
     """Голосова нотатка про гроші—головний канал внесення витрат."""
-    user = await _find_user_by_chat(update.effective_chat.id)
+    user = await _operations_chat(update.effective_chat.id)
     if not user or not user.get("user_id"):
         await update.message.reply_text("спершу привʼяжи акаунт: надішли 6-значний код з poriadok")
         return
@@ -11383,7 +11407,7 @@ async def _telegram_finance_text(update, text: str) -> bool:
     Спершу пробуємо дорозібрати те, що бот щойно перепитав, і лише тоді—
     чи це взагалі репліка про гроші.
     """
-    user = await _find_user_by_chat(update.effective_chat.id)
+    user = await _operations_chat(update.effective_chat.id)
     if not user or not user.get("user_id"):
         return False
     user_id = user["user_id"]
@@ -11429,6 +11453,9 @@ async def telegram_finance_callback(update, context):
     parts = (query.data or "").split(":")
     if len(parts) != 3 or parts[0] != "fin":
         await query.answer()
+        return
+    if not query.message or not await _operations_chat(query.message.chat.id):
+        await query.answer("немає доступу")
         return
     _, decision, entry_id = parts
     entry = await db.cash_entries.find_one({"id": entry_id}, {"_id": 0})
@@ -12169,7 +12196,7 @@ async def _telegram_ads_reply(update, context) -> bool:
                 return False
         run = active[0]
     elif not await _telegram_is_marketer(update):
-        await message.reply_text("цю відповідь може надіслати лише маркетолог")
+        await message.reply_text("цю відповідь може надіслати лише CEO")
         return True
 
     prompt = run.get("ads_prompt") or {}
@@ -12234,7 +12261,7 @@ async def _telegram_ads_reply(update, context) -> bool:
 
 async def telegram_ads_command(update, context):
     if not await _telegram_is_marketer(update):
-        await update.message.reply_text("меню реклами доступне лише маркетологу")
+        await update.message.reply_text("меню реклами доступне лише CEO")
         return
     await db.ad_campaigns.update_many({"edit_prompt.chat": update.effective_chat.id}, {"$unset": {"edit_prompt": ""}})
     await _ads_menu(update.message)
@@ -12408,7 +12435,7 @@ async def _widget_report(message, target):
 async def telegram_ads_callback(update, context):
     query = update.callback_query
     if not await _telegram_is_marketer(update):
-        await query.answer("ця кнопка доступна лише маркетологу")
+        await query.answer("ця кнопка доступна лише CEO")
         return
     parts = (query.data or "").split(":", 2)
     operations = {

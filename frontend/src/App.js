@@ -136,7 +136,8 @@ const anyOverlayOpen = () => {
 const TEAM_USER_OPTIONS = [
   { id: "manager", label: "менеджер" },
   { id: "smm", label: "smm" },
-  { id: "marketer", label: "маркетинг" },
+  { id: "fairy", label: "Феєчка" },
+  { id: "marketer", label: "CEO" },
 ];
 const ASSIGNEE_OPTIONS = TEAM_USER_OPTIONS;
 const ASSIGNEE_LABELS = Object.fromEntries(ASSIGNEE_OPTIONS.map(({ id, label }) => [id, label]));
@@ -146,6 +147,7 @@ const normalizeAssignee = (value, fallback = "manager") => {
     manager: "manager",
     management: "manager",
     smm: "smm",
+    fairy: "fairy",
     marketer: "marketer",
     marketing: "marketer",
     karolina: "manager",
@@ -1824,7 +1826,7 @@ const Dashboard = ({ initialTab, footer = null }) => {
         const taskInfo = smmTasksMap[taskId]; if (!taskInfo) return;
         const taskDate = new Date(taskDateStr); taskDate.setHours(0, 0, 0, 0);
         const ov = (event.task_overrides || {})[taskId] || {};
-        const task = { event_id: event.id, event_title: event.title, task_id: taskId, task_name: ov.title || taskInfo.name, condition: taskInfo.condition, task_date: taskDateStr, completed: !!(completedDict || {})[taskId], color: ov.color || taskInfo.color || "standard", icon: ov.icon || taskInfo.icon, assignee: normalizeAssignee(ov.assignee, ""), order: ov.order || 0, _kind: kind };
+        const task = { event_id: event.id, event_title: event.title, task_id: taskId, task_name: ov.title || taskInfo.name, condition: taskInfo.condition, task_date: taskDateStr, completed: !!(completedDict || {})[taskId], color: ov.color || taskInfo.color || "standard", icon: ov.icon || taskInfo.icon, assignee: normalizeAssignee(ov.assignee, kind === "marketing" ? "marketer" : "smm"), order: ov.order || 0, _kind: kind };
         if (taskDateStr === todayStr) todayTasks.push(task);
         else if (taskDate < today && !task.completed) overdueTasks.push(task);
         else if (taskDate > today && taskDateStr <= twoWeeksStr) soonTasks.push(task);
@@ -1852,12 +1854,15 @@ const Dashboard = ({ initialTab, footer = null }) => {
   const tasksByTeam = useMemo(() => {
     const isManager = (t) => normalizeAssignee(t.assignee, "") === "manager";
     const isSMM = (t) => { if (t.assignee) return normalizeAssignee(t.assignee, "") === "smm"; if (t.is_standalone) return false; return normalizeAssignee(t.color, "") === "smm"; };
+    const isFairy = (t) => t.assignee === 'fairy';
     const isMarketer = (t) => { if (t.assignee) return normalizeAssignee(t.assignee, "") === "marketer"; if (t.is_standalone) return false; return !isSMM(t) && !isManager(t); };
+    const fairyR = { overdue: [], today: [], soon: [] };
     const smmR = { overdue: [], today: [], soon: [] }, managerR = { overdue: [], today: [], soon: [] }, marketerR = { overdue: [], today: [], soon: [] };
     ['overdue', 'today', 'soon'].forEach(k => {
       regularTasks[k].forEach(t => {
         const assignee = normalizeAssignee(t.assignee);
         if (assignee === 'smm') smmR[k].push(t);
+        else if (assignee === 'fairy') fairyR[k].push(t);
         else if (assignee === 'marketer') marketerR[k].push(t);
         else managerR[k].push(t);
       });
@@ -1865,6 +1870,7 @@ const Dashboard = ({ initialTab, footer = null }) => {
     return {
       smm: { overdue: [...allSmmTasks.overdue.filter(isSMM), ...smmR.overdue], today: [...allSmmTasks.today.filter(isSMM), ...smmR.today], soon: [...allSmmTasks.soon.filter(isSMM), ...smmR.soon] },
       manager: { overdue: [...allSmmTasks.overdue.filter(isManager), ...managerR.overdue], today: [...allSmmTasks.today.filter(isManager), ...managerR.today], soon: [...allSmmTasks.soon.filter(isManager), ...managerR.soon] },
+      fairy: { overdue: [...allSmmTasks.overdue.filter(isFairy), ...fairyR.overdue], today: [...allSmmTasks.today.filter(isFairy), ...fairyR.today], soon: [...allSmmTasks.soon.filter(isFairy), ...fairyR.soon] },
       marketer: { overdue: [...allSmmTasks.overdue.filter(isMarketer), ...marketerR.overdue], today: [...allSmmTasks.today.filter(isMarketer), ...marketerR.today], soon: [...allSmmTasks.soon.filter(isMarketer), ...marketerR.soon] },
     };
   }, [allSmmTasks, regularTasks]);
@@ -1989,7 +1995,7 @@ const Dashboard = ({ initialTab, footer = null }) => {
   };
 
   const handleNewTaskOpen = () => {
-    const isSMM = activeTab === 'smm' || activeTab === 'marketer';
+    const isSMM = activeTab === 'smm' || activeTab === 'fairy' || activeTab === 'marketer';
     setNewTaskData({ title: '', date: todayStr, icon: isSMM ? 'instagram' : 'coffee', color: 'manager', assignee: activeTab, type: isSMM ? 'smm' : 'regular', event_id: '', teamwork: false, team_members: [] });
     setShowNewTaskCalendar(false);
     setShowNewTask(true);
@@ -2041,9 +2047,7 @@ const Dashboard = ({ initialTab, footer = null }) => {
   const currentTasks = activeTab === 'events' ? null : tasksByTeam[activeTab] || { overdue: [], today: [], soon: [] };
   const tabs = [
     ...(initialTab === 'events' ? [{ id: 'events', label: 'події' }] : []),
-    { id: 'manager', label: 'менеджер' },
-    { id: 'smm', label: 'smm' },
-    { id: 'marketer', label: 'маркетинг' },
+    ...TEAM_USER_OPTIONS,
   ];
 
   // Українська множина: 1 задача / 2 задачі / 5 задач
@@ -2073,8 +2077,8 @@ const Dashboard = ({ initialTab, footer = null }) => {
   })();
 
   const actor = getActorUser();
-  const ACTOR_INITIALS = { manager: 'М', smm: 'S', marketer: 'Мк' };
-  const ACTOR_NAMES = { manager: 'менеджер', smm: 'smm', marketer: 'маркетинг' };
+  const ACTOR_INITIALS = { manager: 'М', smm: 'S', fairy: 'Ф', marketer: 'CEO' };
+  const ACTOR_NAMES = { manager: 'менеджер', smm: 'smm', fairy: 'Феєчка', marketer: 'CEO' };
 
   return (
     <div className="animate-fade-in m-page m-dash">
@@ -2243,7 +2247,7 @@ const MobileNewTaskForm = ({ heading, task, setTask, loading, onSubmit, onCancel
     { label: 'тиждень', value: shiftDateLocal(todayStr, 7) },
   ];
   const isChip = dateChips.some(c => c.value === task.date);
-  const assigneeOptions = [{ id: 'manager', label: 'менеджер' }, { id: 'smm', label: 'smm' }, { id: 'marketer', label: 'маркетинг' }];
+  const assigneeOptions = TEAM_USER_OPTIONS;
   const SelectedIcon = getIconComponent(task.icon);
   return (
     <div className="m-ui m-ui--no-nav animate-fade-in">
@@ -3109,7 +3113,7 @@ const EventDetailPage = () => {
     const roles = [
       { key: "manager", label: "менеджер", tasks: managementTasks, onToggle: handleToggleTask },
       { key: "smm", label: "smm", tasks: smmTasks, onToggle: handleToggleSMMTask },
-      { key: "marketer", label: "маркетинг", tasks: marketingTasks, onToggle: handleToggleMarketingTask },
+      { key: "marketer", label: "CEO", tasks: marketingTasks, onToggle: handleToggleMarketingTask },
     ];
     const allTasks = [...managementTasks, ...smmTasks, ...marketingTasks];
     const doneAll = allTasks.filter(t => t.completed).length;
@@ -3376,7 +3380,7 @@ const EventDetailPage = () => {
         <EventTaskColumn title="smm" panelClass="panel-moss" tasks={smmTasks} colorCls="emerald" onToggle={handleToggleSMMTask} />
 
         {/* Column 4: MARKETER */}
-        <EventTaskColumn title="маркетинг" tasks={marketingTasks} colorCls="orange" onToggle={handleToggleMarketingTask} />
+        <EventTaskColumn title="CEO" tasks={marketingTasks} colorCls="orange" onToggle={handleToggleMarketingTask} />
       </div>
 
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
@@ -5102,7 +5106,7 @@ const TelegramSettingsSection = ({ mui = false }) => {
       ? "перевіряю..."
       : status?.linked
         ? `привʼязано${status.telegram_username ? ` як @${status.telegram_username}` : ""}${status.muted ? " · mute" : ""}`
-        : "не привʼязано";
+        : currentUser === "fairy" ? "надішли код боту з @lebedianska" : "не привʼязано";
   const preview = previewData?.previews?.[0];
   const previewMessage = preview?.message ? preview.message.replace(/<[^>]+>/g, "") : "";
 
@@ -6276,7 +6280,7 @@ const TaskDefEditor = ({ draft, setDraft, mui = false }) => {
   const COLS = [
     { v: "management", l: "менеджер" },
     { v: "smm",        l: "SMM" },
-    { v: "marketing",  l: "маркетинг" },
+    { v: "marketing",  l: "CEO" },
   ];
   // Backwards-compat: treat missing frequency as "event" (legacy hardcoded tasks)
   const freq = draft.frequency || "event";
@@ -6309,7 +6313,7 @@ const TaskDefEditor = ({ draft, setDraft, mui = false }) => {
     const M_COLS = [
       { v: "management", l: "менеджер" },
       { v: "smm",        l: "smm" },
-      { v: "marketing",  l: "маркетинг" },
+      { v: "marketing",  l: "CEO" },
     ];
     const flags = freq === "event" ? [
       { f: "is_announcement",    l: "анонс",              hint: "зсув на постинговий день" },
@@ -6544,12 +6548,12 @@ const SettingsPage = () => {
   const M_TABS = [
     { v: "management", l: "менеджмент" },
     { v: "smm",        l: "smm" },
-    { v: "marketing",  l: "маркетинг" },
+    { v: "marketing",  l: "CEO" },
   ];
   const LEADS = {
     management: "завдання менеджменту для кожної події",
     smm: "автоматичні завдання для smm команди",
-    marketing: "завдання маркетингу для кожної події",
+    marketing: "завдання CEO для кожної події",
   };
   const freqLabel = (task) => {
     const f = task.frequency || "event";
@@ -6817,7 +6821,7 @@ const ArchiveContent = ({ archive, completedSMMTasksDesktop, archivedEvents, sta
       })}
 
       {/* Marketer */}
-      {renderArchiveColumn("маркетинг", null, marketerByWeek, "marketer", (item, idx) => {
+      {renderArchiveColumn("CEO", null, marketerByWeek, "marketer", (item, idx) => {
         const IconComponent = getIconComponent(item.icon || "instagram");
         return (
           <div key={idx} className="task-item">
@@ -7094,7 +7098,7 @@ const getCleanupQuickActions = (task, todayStr) => {
 
 // Mobile task bottom sheet (new + edit) — used only by mobile Dashboard
 const M_TASK_COLOR_MAP = {'manager':'#1A1717','red':'#FF8370','purple':'#9333EA','blue':'#3B82F6','orange':'#C4703D','emerald':'#059669','teal':'#14B8A6','smm':'#059669','pink':'#FF8370'};
-const M_ASSIGNEE_CHIPS = [{ v: 'manager', l: 'менеджер' }, { v: 'smm', l: 'smm' }, { v: 'marketer', l: 'маркетинг' }];
+const M_ASSIGNEE_CHIPS = TEAM_USER_OPTIONS.map(({ id, label }) => ({ v: id, l: label }));
 const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, events = [], calendarOpen, setCalendarOpen, onSubmit, onDelete, positionChips = null, linkedEventTitle = '', onOpenEvent = null, testPrefix }) => {
   const [moreOpen, setMoreOpen] = useState(false);
   const isNew = mode === 'new';
@@ -7399,7 +7403,7 @@ const OverdueCleanupBoard = ({ tasksByTeam, assignee, todayStr, onOpenTask, mobi
     const oldest = allOverdue.map(getTaskDate).sort()[0];
     const n = allOverdue.length;
     const word = n % 10 === 1 && n % 100 !== 11 ? "задача" : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? "задачі" : "задач";
-    const roleGen = { manager: "менеджера", smm: "smm", marketer: "маркетингу" }[normalizeAssignee(assignee)] || "";
+    const roleGen = { manager: "менеджера", smm: "smm", fairy: "Феєчки", marketer: "CEO" }[normalizeAssignee(assignee)] || "";
 
     const onTouchStart = (key) => (e) => { const t = e.touches[0]; mSwipeRef.current = { key, x: t.clientX, y: t.clientY, locked: null }; };
     const onTouchMove = (e) => {
@@ -7576,7 +7580,7 @@ const DayOffDialog = ({ open, onOpenChange, mobile = false }) => {
   const handleDayOffOpenChange = (o) => { onOpenChange(o); if (!o) { setDayOffPlan(null); setReviewChoices({}); setDayOffAutoOpen(false); } };
 
   if (mobile) {
-    const roleLabel = { manager: "менеджер", smm: "smm", marketer: "маркетинг" };
+    const roleLabel = { manager: "менеджер", smm: "smm", fairy: "Феєчка", marketer: "CEO" };
     const autoShifts = dayOffPlan?.auto_shifts || [];
     const needsReview = dayOffPlan?.needs_review || [];
     return (
@@ -7680,7 +7684,7 @@ const DayOffDialog = ({ open, onOpenChange, mobile = false }) => {
               <div>
                 <div className="text-[11px] font-medium uppercase tracking-wider text-[#1A1717]/50 mb-2">хто</div>
                 <div className="grid grid-cols-3 gap-2">
-                  {[{v:'manager',l:'менеджер'},{v:'smm',l:'smm'},{v:'marketer',l:'маркетинг'}].map(opt => (
+                  {M_ASSIGNEE_CHIPS.map(opt => (
                     <button
                       key={opt.v}
                       type="button"
@@ -7732,7 +7736,7 @@ const DayOffDialog = ({ open, onOpenChange, mobile = false }) => {
             <DialogHeader>
               <DialogTitle>перерозподіл задач</DialogTitle>
               <DialogDescription>
-                вихідний {formatDateUkrainian(dayOffPlan.day_off.date)} • {dayOffPlan.day_off.assignee === "manager" ? "менеджер" : dayOffPlan.day_off.assignee === "smm" ? "smm" : "маркетинг"}
+                вихідний {formatDateUkrainian(dayOffPlan.day_off.date)} • {getAssigneeLabel(dayOffPlan.day_off.assignee)}
               </DialogDescription>
             </DialogHeader>
             <div className="mt-5 space-y-4 max-h-[60vh] overflow-y-auto pr-1">
@@ -7947,6 +7951,8 @@ const DesktopDashboard = () => {
   const [smmSoon, setSMMSoon] = useState(true);
   const [managerOverdue, setManagerOverdue] = useState(false);
   const [managerSoon, setManagerSoon] = useState(true);
+  const [fairyOverdue, setFairyOverdue] = useState(false);
+  const [fairySoon, setFairySoon] = useState(true);
   const [marketerOverdue, setVoOverdue] = useState(false);
   const [marketerSoon, setVoSoon] = useState(true);
 
@@ -8034,7 +8040,7 @@ const DesktopDashboard = () => {
         const taskInfo = smmTasksMap[taskId]; if (!taskInfo) return;
         const taskDate = new Date(taskDateStr); taskDate.setHours(0, 0, 0, 0);
         const ov2 = (event.task_overrides || {})[taskId] || {};
-        const task = { event_id: event.id, event_title: event.title, task_id: taskId, task_name: ov2.title || taskInfo.name, condition: taskInfo.condition, task_date: taskDateStr, completed: !!(completedDict || {})[taskId], color: ov2.color || taskInfo.color || "standard", icon: ov2.icon || taskInfo.icon, assignee: normalizeAssignee(ov2.assignee, ""), order: ov2.order || 0, _kind: kind };
+        const task = { event_id: event.id, event_title: event.title, task_id: taskId, task_name: ov2.title || taskInfo.name, condition: taskInfo.condition, task_date: taskDateStr, completed: !!(completedDict || {})[taskId], color: ov2.color || taskInfo.color || "standard", icon: ov2.icon || taskInfo.icon, assignee: normalizeAssignee(ov2.assignee, kind === "marketing" ? "marketer" : "smm"), order: ov2.order || 0, _kind: kind };
         if (taskDateStr === todayStr) todayTasks.push(task);
         else if (taskDate < today && !task.completed) overdueTasks.push(task);
         else if (taskDate > today && taskDateStr <= twoWeeksStr) soonTasks.push(task);
@@ -8073,6 +8079,7 @@ const DesktopDashboard = () => {
     // Task column assignment by ID prefix or explicit assignee
     const getColumn = (t) => {
       const assignee = normalizeAssignee(t.assignee, "");
+      if (assignee === 'fairy') return 'fairy';
       if (assignee) return assignee === 'smm' ? 'smm' : assignee === 'marketer' ? 'marketing' : 'management';
       const id = t.task_id || '';
       if (id.startsWith('mgmt_')) return 'management';
@@ -8084,16 +8091,19 @@ const DesktopDashboard = () => {
     };
     const isSMM = (t) => getColumn(t) === 'smm';
     const isManager = (t) => getColumn(t) === 'management';
+    const isFairy = (t) => getColumn(t) === 'fairy';
     const isMarketer = (t) => getColumn(t) === 'marketing';
 
     // Regular tasks: split by assignee
     const smmRegular = { overdue: [], today: [], soon: [] };
     const managerRegular = { overdue: [], today: [], soon: [] };
+    const fairyRegular = { overdue: [], today: [], soon: [] };
     const marketerRegular = { overdue: [], today: [], soon: [] };
     ['overdue', 'today', 'soon'].forEach(k => {
       regularTasks[k].forEach(t => {
         const assignee = normalizeAssignee(t.assignee);
         if (assignee === 'smm') smmRegular[k].push(t);
+        else if (assignee === 'fairy') fairyRegular[k].push(t);
         else if (assignee === 'marketer') marketerRegular[k].push(t);
         else managerRegular[k].push(t);
       });
@@ -8129,6 +8139,11 @@ const DesktopDashboard = () => {
         overdue: sortByType([...allSmmTasks.overdue.filter(t => isManager(t)), ...managerRegular.overdue]),
         today: sortByType([...allSmmTasks.today.filter(t => isManager(t)), ...managerRegular.today]),
         soon: sortByType([...allSmmTasks.soon.filter(t => isManager(t)), ...managerRegular.soon]),
+      },
+      fairy: {
+        overdue: sortByType([...allSmmTasks.overdue.filter(t => isFairy(t)), ...fairyRegular.overdue]),
+        today: sortByType([...allSmmTasks.today.filter(t => isFairy(t)), ...fairyRegular.today]),
+        soon: sortByType([...allSmmTasks.soon.filter(t => isFairy(t)), ...fairyRegular.soon]),
       },
       marketer: {
         overdue: sortByType([...allSmmTasks.overdue.filter(t => isMarketer(t)), ...marketerRegular.overdue]),
@@ -8344,7 +8359,7 @@ const DesktopDashboard = () => {
     const targetTask = overData.type === "task" ? (overData.task || findTaskByKey(overData.taskKey)) : null;
     const newAssignee = targetTask?.assignee || overData.assignee; // "manager" | "smm" | "marketer"
     const newDate = targetTask ? getTaskDate(targetTask) : (overData.date || getTaskDate(task));
-    if (!["manager", "smm", "marketer"].includes(newAssignee)) return;
+    if (!ASSIGNEE_OPTIONS.some(({ id }) => id === newAssignee)) return;
     if (overData.type === "task" || overData.type === "date") {
       const activeKey = getTaskDragKey(task);
       const targetKey = targetTask ? getTaskDragKey(targetTask) : null;
@@ -8378,7 +8393,7 @@ const DesktopDashboard = () => {
       }
       return;
     }
-    const labels = { manager: "менеджер", smm: "smm", marketer: "маркетинг" };
+    const labels = { manager: "менеджер", smm: "smm", fairy: "Феєчка", marketer: "CEO" };
     if (task.assignee === newAssignee) return;
     try {
       if (task.is_standalone) {
@@ -8516,7 +8531,7 @@ const DesktopDashboard = () => {
 
   const handleCreateTask = async () => {
     if (!newTask.title.trim()) return;
-    const assignee = newTask.assignee || (dialogColumnName === "SMM" ? "smm" : dialogColumnName === "Marketer" ? "marketer" : "manager");
+    const assignee = newTask.assignee || (dialogColumnName === "SMM" ? "smm" : dialogColumnName === "Fairy" ? "fairy" : dialogColumnName === "Marketer" ? "marketer" : "manager");
     try { const r = await api.createStandaloneTask(getStandaloneTaskPayload(newTask, { type: "regular", assignee })); if (r.data?.id) pushUndo({ label: "створення таска", run: async () => { await api.deleteStandaloneTask(r.data.id); refreshStandaloneTasks(); } }); toast.success("додано!"); refreshStandaloneTasks(); setShowTaskDialog(false); setNewTask({ title: "", date: todayStr, icon: "coffee", color: "manager", event_id: "", assignee: "manager", teamwork: false, team_members: [] }); }
     catch (error) { toast.error(getApiErrorMessage(error)); }
   };
@@ -8526,7 +8541,7 @@ const DesktopDashboard = () => {
     try {
       const r = await api.createStandaloneTask(getStandaloneTaskPayload(newSMMTask, {
         type: "smm",
-        assignee: newSMMTask.assignee || (dialogColumnName === "SMM" ? "smm" : dialogColumnName === "Marketer" ? "marketer" : "manager"),
+        assignee: newSMMTask.assignee || (dialogColumnName === "SMM" ? "smm" : dialogColumnName === "Fairy" ? "fairy" : dialogColumnName === "Marketer" ? "marketer" : "manager"),
       }));
       if (r.data?.id) pushUndo({ label: "створення таска", run: async () => { await api.deleteStandaloneTask(r.data.id); refreshStandaloneTasks(); } });
       toast.success("додано!");
@@ -8706,7 +8721,7 @@ const DesktopDashboard = () => {
         </div>
       </header>}
 
-      {/* Main Content - 4 columns */}
+      {/* Events and four task columns */}
       <div className="desktop-columns-4 dsk-grid">
           {/* Events Column */}
           <div className="desktop-column dsk-col dsk-col-events">
@@ -8766,7 +8781,7 @@ const DesktopDashboard = () => {
             </div>
           </div>
 
-          {/* MANAGER + SMM + MARKETER — drag between days/columns */}
+          {/* MANAGER + SMM + FAIRY + CEO — drag between days/columns */}
           <TeamColumn
             name="менеджер"
             tasks={tasksByTeam.manager}
@@ -8826,9 +8841,33 @@ const DesktopDashboard = () => {
             dragOver={dragOver}
           />
 
-          {/* MARKETER Column (orange) - Third */}
           <TeamColumn
-            name="маркетинг"
+            name="Феєчка"
+            tasks={tasksByTeam.fairy}
+            colorClass=""
+            colorHex={null}
+            onToggle={handleToggleByKind(handleToggleSMMTask)}
+            onEventClick={handleEventClick}
+            onStandaloneClick={handleStandaloneTaskClick}
+            onTaskEdit={handleTaskEdit}
+            onAddClick={() => { setNewSMMTask({ title: "", date: todayStr, icon: "instagram", color: "manager", event_id: "", assignee: "fairy", teamwork: false, team_members: [] }); setDialogColumnName("Fairy"); setShowSMMTaskDialog(true); }}
+            onCleanupClick={() => { setCleanupAssignee("fairy"); setShowOverdueCleanup(true); }}
+            overdueExpanded={fairyOverdue}
+            setOverdueExpanded={setFairyOverdue}
+            soonExpanded={fairySoon}
+            setSoonExpanded={setFairySoon}
+            smmTasksDefinition={smmTasksDefinition}
+            columnAssignee="fairy"
+            todayStr={todayStr}
+            onTaskDragStart={handleTaskDragStart}
+            onTaskDragMove={handleTaskDragMove}
+            onTaskDragEnd={handleTaskDragEnd}
+            onTaskDrop={handleTaskDrop}
+            dragOver={dragOver}
+          />
+
+          <TeamColumn
+            name="CEO"
             tasks={tasksByTeam.marketer}
             colorClass="orange"
             colorHex="#C4703D"
@@ -9035,7 +9074,7 @@ const DesktopDashboard = () => {
 
             <EventTaskColumn title="менеджер" tasks={eventColumnTasks(selectedEvent, allTaskDefs.management || [], "reminders", "completed_tasks")} onToggle={handleToggleTaskInPopup} />
             <EventTaskColumn title="smm" panelClass="panel-moss" tasks={eventColumnTasks(selectedEvent, allTaskDefs.smm || [], "smm_tasks", "completed_smm_tasks")} onToggle={handleToggleSMMTaskInPopup} />
-            <EventTaskColumn title="маркетинг" tasks={eventColumnTasks(selectedEvent, allTaskDefs.marketing || [], "marketing_tasks", "completed_marketing_tasks")}
+            <EventTaskColumn title="CEO" tasks={eventColumnTasks(selectedEvent, allTaskDefs.marketing || [], "marketing_tasks", "completed_marketing_tasks")}
               onToggle={async (taskId, completed) => {
                 try {
                   await api.completeMarketingTask({ event_id: selectedEvent.id, task_id: taskId, completed });
@@ -9119,7 +9158,8 @@ const DesktopDashboard = () => {
             const getAssigneeName = () => {
               const a = editingStandaloneTask.assignee;
               if (a === 'smm') return 'SMM';
-              if (a === 'marketer') return 'Marketer';
+              if (a === 'fairy') return 'Феєчка';
+              if (a === 'marketer') return 'CEO';
               return 'Manager';
             };
             const assigneeName = getAssigneeName();
@@ -9154,7 +9194,8 @@ const DesktopDashboard = () => {
                     >
                       <option value="manager">менеджер</option>
                       <option value="smm">SMM</option>
-                      <option value="marketer">маркетинг</option>
+                      <option value="fairy">Феєчка</option>
+                      <option value="marketer">CEO</option>
                     </select>
                     <ChevronDown className="w-3 h-3 absolute right-0 top-1/2 -translate-y-1/2 pointer-events-none" />
                   </span>
@@ -9769,13 +9810,13 @@ const SettingsContent = () => {
   const allTasks = useMemo(() => {
     const mgmt = (allTaskDefs.management || []).map(t => ({ ...t, _col: 'менеджмент' }));
     const smm = (allTaskDefs.smm || []).map(t => ({ ...t, _col: 'smm' }));
-    const mktg = (allTaskDefs.marketing || []).map(t => ({ ...t, _col: 'маркетинг' }));
-    const monthly = (allTaskDefs.monthly || []).map(t => ({ ...t, _col: 'щомісяця', _colTarget: t.column === 'smm' ? 'smm' : t.column === 'marketing' ? 'маркетинг' : 'менеджмент' }));
+    const mktg = (allTaskDefs.marketing || []).map(t => ({ ...t, _col: 'CEO' }));
+    const monthly = (allTaskDefs.monthly || []).map(t => ({ ...t, _col: 'щомісяця', _colTarget: t.column === 'smm' ? 'smm' : t.column === 'marketing' ? 'CEO' : 'менеджмент' }));
     const daily = (allTaskDefs.daily || []).map(t => ({ ...t, _col: 'щоденно' }));
     // Split monthly by target column
     const monthlyMgmt = monthly.filter(t => t._colTarget === 'менеджмент');
     const monthlySMM = monthly.filter(t => t._colTarget === 'smm');
-    const monthlyMktg = monthly.filter(t => t._colTarget === 'маркетинг');
+    const monthlyMktg = monthly.filter(t => t._colTarget === 'CEO');
     // Split daily by column
     const dailyMgmt = daily.filter(t => t.column === 'management');
     const dailySMM = daily.filter(t => t.column === 'smm');
@@ -9793,7 +9834,7 @@ const SettingsContent = () => {
     return (
       <div className="reminder-item cursor-pointer hover:bg-black/3 transition-colors" data-testid={`settings-task-${task.id}`} onClick={() => setEditTask({
         ...task,
-        column: task.column || (task._col === 'smm' ? 'smm' : task._col === 'маркетинг' ? 'marketing' : 'management'),
+        column: task.column || (task._col === 'smm' ? 'smm' : task._col === 'CEO' ? 'marketing' : 'management'),
       })}>
         <div className="flex items-center gap-3 flex-1 min-w-0">
           <div className="task-icon"><IconComponent /></div>
@@ -9883,7 +9924,7 @@ const SettingsContent = () => {
       <div className="desktop-column work-panel panel-sand">
         <div className="px-4 py-3 flex items-center justify-between">
           <div>
-            <span className="text-sm font-semibold tracking-wide">маркетинг</span>
+            <span className="text-sm font-semibold tracking-wide">CEO</span>
             <span className="text-xs text-secondary ml-2">({allTasks.mktg.length})</span>
           </div>
           <button className="add-btn" title="новий таск" onClick={() => { setNewTaskDraft({ name: "", days_before: 7, column: "marketing", is_announcement: false, is_teamwork: false, series_master_only: false }); setShowAddTaskDialog(true); }}>
@@ -11481,8 +11522,7 @@ const StatsContent = ({ onClose, settings }) => {
       if (date >= periodStart && date <= periodEnd) {
         const taskColor = task.color || 'standard';
         const isSMMTask = taskColor === 'smm';
-        const isMatch = (color === 'smm' && isSMMTask) ||
-                        (color === 'marketer' && !isSMMTask && task.type === 'smm');
+        const isMatch = task.type === 'smm' && normalizeAssignee(task.assignee, isSMMTask ? 'smm' : 'marketer') === color;
         if (isMatch) {
           const completedDate = new Date(task.completed_at || task.date);
           const dueDate = new Date(task.date);
@@ -11539,8 +11579,7 @@ const StatsContent = ({ onClose, settings }) => {
       if (date >= periodStart && date <= periodEnd) {
         const taskColor = task.color || 'standard';
         const isSMMTask = taskColor === 'smm';
-        const isMatch = (color === 'smm' && isSMMTask) ||
-                        (color === 'marketer' && !isSMMTask && task.type === 'smm');
+        const isMatch = task.type === 'smm' && normalizeAssignee(task.assignee, isSMMTask ? 'smm' : 'marketer') === color;
         if (isMatch) {
           const completedDate = new Date(task.completed_at || task.date);
           const dueDate = new Date(task.date);
@@ -11913,7 +11952,7 @@ const StatsContent = ({ onClose, settings }) => {
         {renderStatsColumn("smm", smmOnTime, smmLate, smmUncompleted)}
 
         {/* MARKETER */}
-        {renderStatsColumn("маркетинг", marketerOnTime, marketerLate, marketerUncompleted)}
+        {renderStatsColumn("CEO", marketerOnTime, marketerLate, marketerUncompleted)}
       </div>
 
       {/* Task Detail Dialog */}
@@ -12293,7 +12332,7 @@ const EventsDesktopExpanded = () => {
                 {[
                   { key: 'management', label: 'MANAGER' },
                   { key: 'smm', label: 'SMM' },
-                  { key: 'marketing', label: 'MARKETER' },
+                  { key: 'marketing', label: 'CEO' },
                 ].map(({ key, label }) => {
                   const list = tasksByRole[key];
                   const isOpen = openRoles[key];

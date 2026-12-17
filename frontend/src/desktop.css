@@ -369,11 +369,15 @@
   }
   .dsk-avatar:hover { box-shadow: inset 0 0 0 1.5px var(--d-ink); }
 
-  .dsk-grid {
+  .desktop-columns-4.dsk-grid {
+    --events-width: 360px; --board-gap: 20px; --board-inset: 24px;
     flex: 1; min-height: 0; height: auto;
-    display: grid; grid-template-columns: 360px repeat(3, minmax(0, 1fr));
-    gap: 20px; padding: 0 24px; overflow: hidden;
+    display: grid;
+    --task-width: calc((100% - var(--events-width)) / 3 - var(--board-gap));
+    grid-template-columns: var(--events-width) repeat(3, var(--task-width)) calc(var(--task-width) + var(--board-inset));
+    gap: var(--board-gap); padding: 0 var(--board-inset); overflow: auto hidden;
   }
+  .dsk-grid > [data-assignee="marketer"] { margin-left: var(--board-inset); }
   .desktop-columns-4 .dsk-col,
   .dsk-col { background: transparent; border-radius: 0; min-width: 0; height: 100%; overflow: hidden; display: flex; flex-direction: column; }
   .dsk-col.is-drop-over { box-shadow: inset 0 0 0 2px rgba(20, 20, 20, 0.18); border-radius: 24px; }
@@ -544,7 +548,7 @@
 
 /* вужчі десктопи: ліва колонка трохи вужча */
 @media (min-width: 1024px) and (max-width: 1279px) {
-  .dsk-grid { grid-template-columns: 300px repeat(3, minmax(0, 1fr)); gap: 14px; padding: 0 16px; }
+  .desktop-columns-4.dsk-grid { --events-width: 300px; --board-gap: 14px; --board-inset: 16px; }
   .dsk-top { padding: 20px 20px 16px; }
   .dsk-list { padding: 0 14px; }
 }
