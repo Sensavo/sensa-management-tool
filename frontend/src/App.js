@@ -3808,7 +3808,7 @@ function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitI
                 disabled={busy || loading || task._dictatingNote || voicePhase === "stopping"}>
                 {listening ? <span className="vt-stop" /> : <MoneyIcon name="mic" />}
               </button>
-              {text.trim() && !listening && <button type="button" className="vt-send" aria-label="розділити на завдання з ШІ"
+              {text.trim() && !dictated && !listening && <button type="button" className="vt-send" aria-label="розділити на завдання з ШІ"
                 title="розділити на завдання з ШІ" disabled={locked} onClick={parse}><ArrowUp size={21} /></button>}
             </div>
           </div>
