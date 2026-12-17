@@ -1404,3 +1404,39 @@
 .task-note-field .mic svg { width: 22px; height: 22px; }
 .task-note-field .mic.on { background: var(--garden-moss, #386228); color: white; }
 .task-note-field .voice-stop-icon { width: 12px; height: 12px; border-radius: 2px; background: currentColor; }
+
+/* TASK-002 */
+.vt-start, .vt-panel .vt-submit {
+  display:flex; align-items:center; justify-content:center; gap:9px; width:100%;
+  min-height:46px; border-radius:24px; background:var(--ink,#1a1717); color:var(--paper,#faf9f5);
+  font-size:16px; font-weight:500;
+}
+.vt-start { margin:8px 0; }
+.vt-start svg, .vt-record svg { width:20px; height:20px; }
+.poriadok-dialog.vt-panel { display:flex; flex-direction:column; gap:14px; background:#f8f7f3; color:#1a1717; padding:24px; max-height:90dvh; }
+.vt-panel > * { flex-shrink:0; }
+.vt-panel header, .vt-panel label { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.vt-panel header h2 { font-size:25px; font-weight:500; letter-spacing:-.04em; }
+.vt-panel button:not(.vt-record,.vt-send,.vt-submit) { display:grid; place-items:center; width:36px; height:36px; }
+.vt-panel button:disabled { opacity:.47; }
+.vt-panel p, .vt-panel small, .vt-panel details { font-size:15px; line-height:1.4; color:#595751; overflow-wrap:anywhere; }
+.vt-panel summary { cursor:pointer; text-decoration:underline; }
+.vt-panel textarea, .vt-panel input { width:100%; min-width:0; background:white; padding:12px; border-radius:12px; font-size:16px; line-height:1.35; resize:vertical; }
+.vt-panel li { display:grid; grid-template-columns:18px minmax(0,1fr) 36px; gap:6px; align-items:start; padding:12px 0; border-top:1px solid #dedcd6; }
+.vt-panel li span { padding-top:8px; color:#65615c; }
+.vt-panel li textarea { padding:7px; }
+.vt-panel label { grid-column:2 / -1; justify-content:start; font-size:14px; }
+.vt-panel input { width:158px; padding:7px; }
+ .vt-compose { background:#fff; padding:14px 10px 10px 16px; border-radius:22px; }
+.vt-compose:focus-within { box-shadow:0 0 0 1.5px #373d2a; }
+.vt-panel .vt-compose textarea { display:block; padding:0 6px 0 0; resize:none; border-radius:0; outline:none; border:0; box-shadow:none; field-sizing:content; min-height:76px; max-height:32dvh; }
+.vt-tools { display:flex; align-items:center; justify-content:flex-end; gap:6px; margin-top:6px; }
+.vt-tools small { margin-right:auto; font-size:13px; }
+.vt-tools button { flex:none; width:42px; height:42px; border-radius:50%; display:grid; place-items:center; }
+.vt-tools .vt-send { background:#1a1717; color:white; }
+.vt-tools .vt-record:hover { background:#f3f1ed; }
+.vt-tools .vt-record[aria-pressed=true] { background:#313c25; }
+.vt-stop { width:14px; height:14px; border-radius:3px; background:#fff; }
+.vt-panel .vt-submit { position:sticky; bottom:0; }
+.vt-panel [role=alert] { color:#9b3222; }
+@media(max-width:520px){.poriadok-dialog.vt-panel { padding:18px; gap:10px; }}

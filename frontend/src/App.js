@@ -1,4 +1,4 @@
-import { useState, useEffect, createContext, useContext, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, createContext, useContext, useCallback, useMemo, useRef } from "react";
 import "@/App.css";
 import "@/mobile.css";
 import "@/desktop.css";
@@ -81,7 +81,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { uk } from "date-fns/locale";
-import { MoreHorizontal, Search, ArrowUpRight, Paperclip } from "lucide-react";
+import { MoreHorizontal, Search, ArrowUpRight, ArrowUp, Paperclip } from "lucide-react";
 
 // Garden-тема (затверджена 10.11 для головної) — на всьому застосунку, мобайл і десктоп.
 // Клас на <html>, щоб тема діставала й до шторок і діалогів, які рендеряться в портал поза маршрутом.
@@ -2246,7 +2246,7 @@ function TaskNote({ task, setTask }) {
     task.note || "",
     note => setTask(previous => ({ ...previous, note }))
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     setTask(previous => previous && Boolean(previous._dictatingNote) !== listening
       ? { ...previous, _dictatingNote: listening } : previous);
   }, [listening, setTask]);
@@ -2291,6 +2291,7 @@ const MobileNewTaskForm = ({ heading, task, setTask, loading, onSubmit, onCancel
           <button type="button" className="m-txt" style={{ padding: 0, fontWeight: 400 }} onClick={onCancel}>скасувати</button>
         </div>
         <h1 className="m-d" style={{ marginTop: 12 }}>{heading}</h1>
+        <VoiceTasks task={task} onDone={onCancel} />
 
         <label className="m-field" style={{ marginTop: 8 }}>
           <span>що треба зробити?</span>
@@ -2405,6 +2406,7 @@ const NewTaskPage = () => {
   return (
     <div className="animate-fade-in min-h-screen bg-[#F6F5F1]">
       <DesktopScreenHeader title="нове завдання" />
+      <div className="page-content"><VoiceTasks task={newTask} onDone={() => goBackOr(navigate, "/")} /></div>
 
       <div className="page-content pt-8 space-y-6">
         <div className="space-y-4">
@@ -2532,6 +2534,7 @@ const NewSMMTaskPage = () => {
   return (
     <div className="animate-fade-in min-h-screen bg-[#F6F5F1]">
       <DesktopScreenHeader title="нове smm завдання" />
+      <div className="page-content"><VoiceTasks task={newTask} onDone={() => goBackOr(navigate, "/")} /></div>
 
       <div className="page-content pt-8 space-y-6">
         <div className="space-y-4">
@@ -3737,6 +3740,137 @@ function useDictation(text, setText, { isBusy, onStart, onFinal, serverFallback 
   }, []);
   return { recognitionRef, voicePhase, listening, voiceHint, toggleVoice };
 }
+
+function VoiceTasks({ task, onDone }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <button type="button" className="vt-start" disabled={task._dictatingNote} onClick={() => setOpen(true)}>
+      <MoneyIcon name="mic" />надиктувати завдання
+    </button>
+    {open && <VoiceTaskDialog task={task} onDone={onDone} dismiss={() => setOpen(false)} />}
+  </>;
+}
+
+function VoiceTaskDialog({ task, onDone, dismiss }) {
+  const { refreshStandaloneTasks } = useApp();
+  const [text, setText] = useState(task.title || "");
+  const [rows, setRows] = useState([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const pending = useRef(null);
+  const writing = useRef(false);
+  const { listening, toggleVoice, voicePhase, voiceHint } = useDictation(text, setText, {
+    isBusy: () => !!pending.current || writing.current,
+    serverFallback: true,
+  });
+  useEffect(() => () => pending.current?.abort(), []);
+
+  function close() {
+    if (writing.current) return;
+    pending.current?.abort();
+    pending.current = null;
+    dismiss();
+  }
+
+  async function parse() {
+    if (pending.current || !text.trim() || listening) return;
+    const request = new AbortController();
+    pending.current = request;
+    setBusy(true);
+    setError("");
+    try {
+      const { data } = await axios.post(`${API}/tasks/parse`, { text: text.trim() }, { signal: request.signal, timeout: 45000 });
+      if (request.signal.aborted) return;
+      if (!data.tasks.length) setError("не знайшли завдань. уточни, що потрібно зробити");
+      setRows(data.tasks.map((row, id) => ({ ...row, id, date: row.date || "" })));
+    } catch (err) {
+      if (!request.signal.aborted) {
+        const detail = err.response?.data?.detail;
+        setError(typeof detail === "string" ? detail : "Не вдалося отримати список. Текст лишився в полі. Спробуй надіслати ще раз.");
+      }
+    } finally {
+      if (pending.current === request) { pending.current = null; setBusy(false); }
+    }
+  }
+
+  const valid = rows.length && rows.every(row => row.title.trim() && row.date);
+  const edit = (id, patch) => setRows(list => list.map(row => row.id === id ? { ...row, ...patch } : row));
+  async function save() {
+    if (!valid || writing.current) return;
+    writing.current = true;
+    setSaving(true);
+    setError("");
+    let saved = 0;
+    try {
+      for (const row of rows) {
+        await api.createStandaloneTask(getStandaloneTaskPayload(task, { title: row.title.trim(), date: row.date }));
+        saved++;
+      }
+    } catch (err) {
+      setRows(rows.slice(saved));
+      setError(`Створено ${saved} з ${rows.length}. Для решти немає підтвердження. Перевір список перед повторною спробою.`);
+    } finally {
+      writing.current = false;
+      setSaving(false);
+      if (saved) refreshStandaloneTasks();
+    }
+    if (saved === rows.length) {
+      toast.success(`додано завдань: ${saved}`);
+      close();
+      onDone();
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={value => { if (!value) close(); }}>
+      <DialogContent className="vt-panel" hideClose onOpenAutoFocus={e => e.preventDefault()}
+        onInteractOutside={e => e.preventDefault()}>
+        <header><DialogTitle>{rows.length ? "перевір завдання" : "завдання голосом"}</DialogTitle>
+          <button type="button" disabled={saving} aria-label="закрити" onClick={close}><X size={20} /></button>
+        </header>
+        <DialogDescription>{rows.length ? "Виправ назви й дати, якщо потрібно." : "Розкажи або напиши, що й коли треба зробити."}</DialogDescription>
+        {!rows.length ? <>
+          <div className="vt-compose">
+            <textarea aria-label="текст завдань" placeholder={listening ? "" : "Що треба зробити?"} rows={3}
+              readOnly={listening || busy} value={text} maxLength={6000}
+              onChange={e => { setText(e.target.value); setError(""); }}
+              onKeyDown={e => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  parse();
+                }
+              }} />
+            <div className="vt-tools">
+              <small role="status">{busy ? "розбираю…" : listening ? voiceHint : ""}</small>
+              <button type="button" className="vt-record" onClick={() => { setError(""); toggleVoice(); }}
+                aria-pressed={listening} aria-label={listening ? "зупинити диктування" : "почати диктування"}
+                disabled={busy || voicePhase === "stopping"}>
+                {listening ? <span className="vt-stop" /> : <MoneyIcon name="mic" />}
+              </button>
+              <button type="button" className="vt-send" aria-label="надіслати" title="розділити на завдання"
+                disabled={listening || busy || !text.trim()} onClick={parse}><ArrowUp size={22} /></button>
+            </div>
+          </div>
+          {!listening && voiceHint && voiceHint !== "перевір запис перед збереженням" && <small role="status">{voiceHint}</small>}
+        </> : <>
+          <details><summary>текст запису</summary>{text}</details>
+          <ol>{rows.map((row, index) => <li key={row.id}>
+            <span>{index + 1}</span>
+            <textarea rows={2} disabled={saving} aria-label={`назва завдання ${index + 1}`} value={row.title} onChange={e => edit(row.id, { title: e.target.value })} />
+            <button type="button" disabled={saving} aria-label={`прибрати завдання ${index + 1}`} onClick={() => setRows(rows.filter(item => item !== row))}><X size={17} /></button>
+            <label>{row.date ? "до" : "на коли?"}<input type="date" disabled={saving} value={row.date} onChange={e => edit(row.id, { date: e.target.value })} /></label>
+          </li>)}</ol>
+          <button type="button" className="vt-submit" disabled={saving || !valid} onClick={save}>
+            {saving ? "створюю…" : `створити завдання (${rows.length})`}
+          </button>
+        </>}
+        {error && <p role="alert">{error}</p>}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 
 function DictationMic({ listening, toggleVoice, disabled }) {
   const micLabel = listening ? "завершити диктування" : "надиктувати українською";
@@ -7162,6 +7296,7 @@ const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, ev
           <button type="button" className="m-ico" style={{ marginRight: -12 }} onClick={() => onOpenChange(false)} aria-label="закрити"><X strokeWidth={1.5} /></button>
         </div>
         <DialogDescription className="sr-only">{isNew ? 'створення завдання' : 'редагування завдання'}</DialogDescription>
+        {isNew && <VoiceTasks task={task} onDone={() => onOpenChange(false)} />}
         <textarea
           className="m-task-title"
           rows={2}
@@ -7877,7 +8012,7 @@ const TASK_COLOR_LABELS = {
   blue: "синій", orange: "помаранчевий", pink: "рожевий", teal: "бірюзовий",
 };
 
-const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave }) => {
+const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave, onDone }) => {
   const today = formatDateLocal(new Date());
   const days = [["сьогодні", 0], ["завтра", 1], ["+3д", 3], ["+1 тиж", 7]];
   const otherDate = !days.some(([, offset]) => shiftDateLocal(today, offset) === task.date);
@@ -7885,6 +8020,7 @@ const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave }) => 
   return (
     <div className="dsk-new-task">
       <DialogTitle>нове завдання</DialogTitle>
+      <VoiceTasks task={task} onDone={onDone} />
       <label className="task-field">назва
         <input autoFocus value={task.title} placeholder="що треба зробити?" onChange={e => update("title", e.target.value)} data-testid="new-task-title" />
       </label>
@@ -8953,7 +9089,7 @@ const DesktopDashboard = () => {
       {/* Dialogs */}
       <Dialog open={showTaskDialog} onOpenChange={setShowTaskDialog}>
         <DialogContent className="dsk-task-dialog dsk-create-dialog">
-          <DesktopNewTaskFields task={newTask} setTask={setNewTask} events={events}
+          <DesktopNewTaskFields onDone={() => setShowTaskDialog(false)} task={newTask} setTask={setNewTask} events={events}
             onCalendar={() => setShowTaskCalendar(true)} onSave={handleCreateTask} />
         </DialogContent>
       </Dialog>
@@ -9129,7 +9265,7 @@ const DesktopDashboard = () => {
 
       <Dialog open={showSMMTaskDialog} onOpenChange={setShowSMMTaskDialog}>
         <DialogContent className="dsk-task-dialog dsk-create-dialog">
-          <DesktopNewTaskFields task={newSMMTask} setTask={setNewSMMTask} events={events}
+          <DesktopNewTaskFields onDone={() => setShowSMMTaskDialog(false)} task={{ ...newSMMTask, type: "smm" }} setTask={setNewSMMTask} events={events}
             onCalendar={() => setShowSMMCalendar(true)} onSave={handleCreateSMMTask} />
         </DialogContent>
       </Dialog>
