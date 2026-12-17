@@ -1121,6 +1121,7 @@ class StandaloneTask(BaseModel):
 
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     title: str
+    note: str = ""
     date: str
     icon: str = "coffee"
     type: str = "regular"  # "regular" or "smm"
@@ -1166,6 +1167,7 @@ class Post(BaseModel):
 
 class StandaloneTaskCreate(BaseModel):
     title: str
+    note: str = ""
     date: str
     icon: str = "coffee"
     type: str = "regular"
@@ -6826,6 +6828,9 @@ async def update_standalone_task_full(task_id: str, task_data: StandaloneTaskEdi
         "start_time": task_data.start_time or ("14:00" if task_data.teamwork else None),
         "end_time": task_data.end_time or ("15:00" if task_data.teamwork else None),
     }
+
+    if "note" in task_data.model_fields_set:
+        update["note"] = task_data.note
 
     updated_preview = {**existing, **update}
     existing_google_id = _google_calendar_task_id(existing)

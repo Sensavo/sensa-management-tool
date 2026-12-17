@@ -1383,3 +1383,24 @@
 .money-screen .phone-entry .money-phone-pinned button {
   min-height: 44px;
 }
+
+.task-note { min-width: 0; text-align: left; }
+.dsk-new-task .task-note { margin-top: -12px; }
+.task-note .task-note-toggle, .task-note-hint {
+  color: var(--d-muted, #625e56); font-size: 13px; line-height: 1.4; padding: 8px 0;
+}
+.task-note .task-note-toggle:hover { text-decoration: underline; }
+.task-note-field { position: relative; }
+.task-note .task-note-field textarea {
+  display: block; width: 100%; padding: 12px 54px 12px 14px; resize: vertical;
+  min-height: 84px; background: var(--d-soft, #f1eee7); color: var(--d-ink, #1a1717);
+  border-radius: 14px; font: inherit; font-size: 16px; line-height: 1.4;
+}
+.task-note-field textarea:focus-visible { outline: 2px solid var(--garden-moss, #386228); }
+.task-note-field .mic {
+  position: absolute; top: 4px; right: 4px; display: grid; place-items: center;
+  width: 44px; height: 44px; border-radius: 50%; color: var(--garden-moss, #386228);
+}
+.task-note-field .mic svg { width: 22px; height: 22px; }
+.task-note-field .mic.on { background: var(--garden-moss, #386228); color: white; }
+.task-note-field .voice-stop-icon { width: 12px; height: 12px; border-radius: 2px; background: currentColor; }

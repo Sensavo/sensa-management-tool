@@ -992,6 +992,7 @@ const getStandaloneTaskPayload = (task, overrides = {}) => {
   const assignee = normalizeAssignee(source.assignee, 'manager');
   return {
     title: source.title || '',
+    note: source.note?.trim(),
     date: source.date,
     move_date: source.move_date ?? (source._originalDate == null ? undefined : source.date !== source._originalDate),
     icon: source.teamwork ? TEAMWORK_ICON : (source.icon || 'coffee'),
@@ -1937,7 +1938,7 @@ const Dashboard = ({ initialTab, footer = null }) => {
   const isSamePlacement = (task) => normalizeAssignee(task.assignee, "manager") === task._origAssignee && task.date === task._origDate;
 
   const handleSaveTask = async () => {
-    if (!editingTask?.title?.trim()) return;
+    if (editingTask?._dictatingNote || !editingTask?.title?.trim()) return;
     const beforeStandalone = editingTask._isStandalone === false ? null : standaloneTasks.find(t => t.id === editingTask.id);
     const beforeEventTask = editingTask._isStandalone === false ? { ...editingTask } : null;
     // Reorder the target day like desktop drag&drop: siblings get (index + 1) * 1000
@@ -1995,7 +1996,7 @@ const Dashboard = ({ initialTab, footer = null }) => {
     setShowNewTask(true);
   };
   const handleCreateTask = async () => {
-    if (!newTaskData?.title?.trim()) return;
+    if (newTaskData?._dictatingNote || !newTaskData?.title?.trim()) return;
     try {
       const r = await api.createStandaloneTask(getStandaloneTaskPayload(newTaskData, { type: newTaskData.type === 'smm' ? 'smm' : 'regular' }));
       if (r.data?.id) pushUndo({ label: "створення таска", run: async () => { await api.deleteStandaloneTask(r.data.id); refreshStandaloneTasks(); } });
@@ -2234,6 +2235,40 @@ const Dashboard = ({ initialTab, footer = null }) => {
 };
 
 // Мобільна форма нового завдання (NewTaskPage / NewSMMTaskPage) — дизайн-система .m-*
+function TaskNote({ task, setTask }) {
+  const [expanded, setExpanded] = useState(Boolean(task.note));
+  const input = useRef(null);
+  const { listening, toggleVoice, voicePhase, voiceHint } = useDictation(
+    task.note || "",
+    note => setTask(previous => ({ ...previous, note }))
+  );
+  useEffect(() => {
+    setTask(previous => previous && Boolean(previous._dictatingNote) !== listening
+      ? { ...previous, _dictatingNote: listening } : previous);
+  }, [listening, setTask]);
+
+  return (
+    <div className="task-note">
+      <button type="button" className="task-note-toggle" aria-expanded={expanded} disabled={listening}
+        onClick={() => {
+          setExpanded(!expanded);
+          if (!expanded) requestAnimationFrame(() => input.current?.focus());
+        }}>
+        {expanded ? "Згорнути нотатку" : task.note?.trim() ? "Показати нотатку" : "Додати нотатку"}
+      </button>
+      {expanded && <>
+        <div className="task-note-field">
+          <textarea ref={input} rows={3} aria-label="Нотатка" placeholder="Деталі завдання"
+            value={task.note || ""} readOnly={listening}
+            onChange={e => setTask({ ...task, note: e.target.value })} />
+          <DictationMic listening={listening} toggleVoice={toggleVoice} disabled={voicePhase === "stopping"} />
+        </div>
+        {voiceHint && <div className="task-note-hint" role="status">{voiceHint}</div>}
+      </>}
+    </div>
+  );
+}
+
 const MobileNewTaskForm = ({ heading, task, setTask, loading, onSubmit, onCancel, onPickDate, onPickIcon }) => {
   const todayStr = formatDateLocal(new Date());
   const dateChips = [
@@ -2258,6 +2293,7 @@ const MobileNewTaskForm = ({ heading, task, setTask, loading, onSubmit, onCancel
           <textarea rows={2} autoFocus placeholder="назва завдання" value={task.title} onChange={(e) => setTask({ ...task, title: e.target.value })} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') onSubmit(); }} data-testid="m-new-task-title" />
         </label>
 
+        <TaskNote task={task} setTask={setTask} />
         <div className="m-c" style={{ marginTop: 20 }}>коли</div>
         <div className="m-chips" style={{ marginTop: 8 }}>
           {dateChips.map(chip => (
@@ -2287,7 +2323,7 @@ const MobileNewTaskForm = ({ heading, task, setTask, loading, onSubmit, onCancel
         </div>
       </div>
       <div className="m-sticky-cta">
-        <button type="button" className="m-btn" onClick={onSubmit} disabled={loading || !task.title.trim()} data-testid="m-new-task-submit">
+        <button type="button" className="m-btn" onClick={onSubmit} disabled={loading || task._dictatingNote || !task.title.trim()} data-testid="m-new-task-submit">
           {loading ? "додаю…" : "додати завдання"}
         </button>
       </div>
@@ -2305,7 +2341,7 @@ const NewTaskPage = () => {
   const [loading, setLoading] = useState(false);
 
   const handleCreateTask = async () => {
-    if (!newTask.title.trim()) return;
+    if (newTask?._dictatingNote || !newTask.title.trim()) return;
     setLoading(true);
     try {
       await api.createStandaloneTask(getStandaloneTaskPayload(newTask));
@@ -2379,6 +2415,7 @@ const NewTaskPage = () => {
             />
           </div>
 
+          <TaskNote task={newTask} setTask={setNewTask} />
           <div className="form-field">
             <Label className="text-sm text-secondary">іконка</Label>
             <button
@@ -2410,7 +2447,7 @@ const NewTaskPage = () => {
         <button
           className="btn-dark w-full h-14 text-lg"
           onClick={handleCreateTask}
-          disabled={loading || !newTask.title.trim()}
+          disabled={loading || newTask._dictatingNote || !newTask.title.trim()}
         >
           {loading ? "додаю..." : "додати завдання"}
         </button>
@@ -2431,7 +2468,7 @@ const NewSMMTaskPage = () => {
   const [loading, setLoading] = useState(false);
 
   const handleCreateTask = async () => {
-    if (!newTask.title.trim()) return;
+    if (newTask?._dictatingNote || !newTask.title.trim()) return;
     setLoading(true);
     try {
       await api.createStandaloneTask(getStandaloneTaskPayload(newTask, { type: "smm", assignee: newTask.assignee || "smm" }));
@@ -2505,6 +2542,7 @@ const NewSMMTaskPage = () => {
             />
           </div>
 
+          <TaskNote task={newTask} setTask={setNewTask} />
           <div className="form-field">
             <Label className="text-sm text-secondary">іконка</Label>
             <button
@@ -2536,7 +2574,7 @@ const NewSMMTaskPage = () => {
         <button
           className="w-full h-14 text-lg rounded-full font-medium transition-colors flex items-center justify-center gap-2 bg-[#1A1717] hover:bg-[#333333] text-[#F6F5F1]"
           onClick={handleCreateTask}
-          disabled={loading || !newTask.title.trim()}
+          disabled={loading || newTask._dictatingNote || !newTask.title.trim()}
         >
           {loading ? "додаю..." : "додати завдання"}
         </button>
@@ -7136,6 +7174,7 @@ const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, ev
           data-testid={`${testPrefix}-input`}
         />
 
+        {(isNew || task._isStandalone) && <TaskNote task={task} setTask={setTask} />}
         <div className="m-c m-task-label">коли</div>
         <div className="m-chips">
           {dateChips.map(chip => (
@@ -7219,7 +7258,7 @@ const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, ev
           )}
         </div>
 
-        <button type="button" className="m-btn m-task-submit" onClick={onSubmit} disabled={!task.title?.trim()} data-testid={`${testPrefix}-save`}>{isNew ? 'створити' : 'зберегти'}</button>
+        <button type="button" className="m-btn m-task-submit" onClick={onSubmit} disabled={task._dictatingNote || !task.title?.trim()} data-testid={`${testPrefix}-save`}>{isNew ? 'створити' : 'зберегти'}</button>
       </DialogContent>
     </Dialog>
   );
@@ -7845,6 +7884,7 @@ const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave }) => 
       <label className="task-field">назва
         <input autoFocus value={task.title} placeholder="що треба зробити?" onChange={e => update("title", e.target.value)} data-testid="new-task-title" />
       </label>
+      <TaskNote task={task} setTask={setTask} />
       <fieldset><legend>коли</legend>
         <div className="task-days">
           {days.map(([label, offset]) => {
@@ -7879,7 +7919,7 @@ const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave }) => 
           <button type="button" key={color} aria-label={label} title={label} aria-pressed={task.color === color}
             onClick={() => update("color", color)} data-testid={`new-task-color-${color}`}><i style={{ background: M_TASK_COLOR_MAP[color] }} /></button>)}</div>
       </details>
-      <button type="button" className="task-create" disabled={!task.title.trim()} onClick={onSave} data-testid="new-task-create">створити завдання</button>
+      <button type="button" className="task-create" disabled={task._dictatingNote || !task.title.trim()} onClick={onSave} data-testid="new-task-create">створити завдання</button>
     </div>
   );
 };
@@ -8515,14 +8555,14 @@ const DesktopDashboard = () => {
   };
 
   const handleCreateTask = async () => {
-    if (!newTask.title.trim()) return;
+    if (newTask?._dictatingNote || !newTask.title.trim()) return;
     const assignee = newTask.assignee || (dialogColumnName === "SMM" ? "smm" : dialogColumnName === "Marketer" ? "marketer" : "manager");
     try { const r = await api.createStandaloneTask(getStandaloneTaskPayload(newTask, { type: "regular", assignee })); if (r.data?.id) pushUndo({ label: "створення таска", run: async () => { await api.deleteStandaloneTask(r.data.id); refreshStandaloneTasks(); } }); toast.success("додано!"); refreshStandaloneTasks(); setShowTaskDialog(false); setNewTask({ title: "", date: todayStr, icon: "coffee", color: "manager", event_id: "", assignee: "manager", teamwork: false, team_members: [] }); }
     catch (error) { toast.error(getApiErrorMessage(error)); }
   };
 
   const handleCreateSMMTask = async () => {
-    if (!newSMMTask.title.trim()) return;
+    if (newSMMTask?._dictatingNote || !newSMMTask.title.trim()) return;
     try {
       const r = await api.createStandaloneTask(getStandaloneTaskPayload(newSMMTask, {
         type: "smm",
@@ -8538,7 +8578,7 @@ const DesktopDashboard = () => {
   };
 
   const handleSaveStandaloneTask = async () => {
-    if (!editingStandaloneTask?.title?.trim()) return;
+    if (editingStandaloneTask?._dictatingNote || !editingStandaloneTask?.title?.trim()) return;
     const beforeStandalone = editingStandaloneTask._isStandalone === false ? null : standaloneTasks.find(t => t.id === editingStandaloneTask.id);
     const beforeEventTask = editingStandaloneTask._isStandalone === false ? { ...editingStandaloneTask } : null;
     try {
@@ -8566,7 +8606,7 @@ const DesktopDashboard = () => {
   };
 
   const handleRescheduleStandaloneTask = async (nextDate) => {
-    if (!editingStandaloneTask?.title?.trim() || !nextDate) return;
+    if (editingStandaloneTask?._dictatingNote || !editingStandaloneTask?.title?.trim() || !nextDate) return;
     const beforeStandalone = editingStandaloneTask._isStandalone === false ? null : standaloneTasks.find(t => t.id === editingStandaloneTask.id);
     const beforeEventTask = editingStandaloneTask._isStandalone === false ? { ...editingStandaloneTask } : null;
     const task = { ...editingStandaloneTask, date: nextDate };
@@ -8669,14 +8709,14 @@ const DesktopDashboard = () => {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return;
       const isTodayShortcut = e.code === 'Backquote' || e.key === '`' || e.key === 'ʼ' || e.key === '0';
       if (isTodayShortcut) {
-        if (!editingStandaloneTask?.title?.trim()) return;
+        if (editingStandaloneTask?._dictatingNote || !editingStandaloneTask?.title?.trim()) return;
         e.preventDefault();
         handleRescheduleStandaloneTask(todayStr);
         return;
       }
       const d = parseInt(e.key, 10);
       if (Number.isNaN(d) || d < 0 || d > 9) return;
-      if (!editingStandaloneTask?.title?.trim()) return;
+      if (editingStandaloneTask?._dictatingNote || !editingStandaloneTask?.title?.trim()) return;
       e.preventDefault();
       handleRescheduleStandaloneTask(shiftDateLocal(todayStr, d));
     };
@@ -9194,6 +9234,7 @@ const DesktopDashboard = () => {
                   data-testid="edit-task-input"
                 />
 
+                {editingStandaloneTask._isStandalone !== false && <TaskNote task={editingStandaloneTask} setTask={setEditingStandaloneTask} />}
                 <div className="mt-3 grid grid-cols-5 gap-1.5">
                   {dateChips.map(chip => {
                     const sel = editingStandaloneTask.date === chip.value;
@@ -9289,7 +9330,7 @@ const DesktopDashboard = () => {
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
-                  <button className="flex-1 h-12 rounded-full bg-[#1A1717] text-[#F6F5F1] font-medium text-[14px] transition-colors hover:bg-[#2a2424] active:scale-[0.98]" data-testid="edit-task-save" onClick={handleSaveStandaloneTask}>зберегти</button>
+                  <button className="flex-1 h-12 rounded-full bg-[#1A1717] text-[#F6F5F1] font-medium text-[14px] transition-colors hover:bg-[#2a2424] active:scale-[0.98]" disabled={editingStandaloneTask._dictatingNote} data-testid="edit-task-save" onClick={handleSaveStandaloneTask}>зберегти</button>
                 </div>
               </>
             );
