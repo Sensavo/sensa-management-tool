@@ -1,4 +1,5 @@
 import { useState, useEffect, useLayoutEffect, createContext, useContext, useCallback, useMemo, useRef } from "react";
+import { useMoneyFx } from "./moneyFx";
 import "@/App.css";
 import "@/mobile.css";
 import "@/desktop.css";
@@ -10796,27 +10797,22 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
   const [dateChoice, setDateChoice] = useState("default");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [manualAmount, setManualAmount] = useState("");
+  const [manualAmount, setManualAmount] = useState(null);
   const [receiptAmount, setReceiptAmount] = useState(null);
   const [reading, setReading] = useState(false);
   const { recognitionRef, voicePhase, listening, voiceHint, toggleVoice } = useDictation(text, setText, {
     serverFallback: true,
     isBusy: () => receiptJob.current || saveInProgress.current,
-    onStart: () => setError(""),
-    onFinal: transcript => {
-      if (compact && !receiptMode && !/(?:^|[^\p{L}])коп(?:ій\p{L}*)?(?!\p{L})/iu.test(transcript)) {
-        const amounts = [...transcript.matchAll(/(?<![\d.,])(\d{1,3}(?:[ \u00a0]\d{3})+|\d+)([.,]\d{1,2})?\s*(?:₴|грн|грив(?:ня|ні|ень|ну))/giu)];
-        if (amounts.length === 1) {
-          const amount = amounts[0][1].replace(/\s/g, "") + (amounts[0][2] || "").replace(".", ",");
-          setManualAmount(previous => previous || amount);
-        }
-      }
+    onStart: () => {
+      setError("");
+      setManualAmount(previous => previous || null);
     },
   });
   const receiptJob = useRef(null);
   const fileInput = useRef(null);
   const receiptMode = receiptAmount !== null;
-  const amountText = receiptAmount ?? manualAmount;
+  const fx = useMoneyFx(compact && !receiptMode && !listening ? text : "", date, manualAmount);
+  const amountText = receiptAmount ?? fx.amount;
   const hasAmount = receiptMode || compact;
   const numericAmount = /^\d+(?:[.,]\d{1,2})?$/.test(amountText.trim()) ? Number(amountText.trim().replace(",", ".")) : 0;
   const canSave = hasAmount ? numericAmount > 0 : Boolean(text.trim());
@@ -10977,7 +10973,8 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
       if (!pendingRequest.current) {
         const data = hasAmount ? {
           amount: numericAmount,
-          category: selectedCategory || suggestReceiptCategory(text, direction, tags), comment: text.trim(),
+          category: selectedCategory || suggestReceiptCategory(text, direction, tags),
+          comment: [fx.detail, text.trim()].filter(Boolean).join("\n"),
         } : (await api.parseFinanceEntry(text.trim())).data;
         if (!Number.isFinite(data.amount) || data.amount <= 0) {
           setError(receiptMode ? "перевір суму чека" : "вкажи суму в тексті");
@@ -11146,7 +11143,7 @@ const MoneyComposer = ({ compact, page = false, initialDirection, onClose, onSav
         </div>
         </>}
         {categoryError && <p className="form-error" role="alert">{categoryError} <button type="button" onClick={retryCategories}>повторити</button></p>}
-        {voiceHint && <p className="receipt-status" role="status">{voiceHint}</p>}
+        {(fx.hint || voiceHint) && <p className="receipt-status" role="status">{fx.hint || voiceHint}</p>}
         {(reading || receiptMode) && <p className="receipt-status" role="status">
           {reading ? "читаю чек…" : "перевір суму, позиції та категорію перед збереженням"}
         </p>}
