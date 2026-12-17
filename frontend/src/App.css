@@ -1412,7 +1412,7 @@
 .vt-compose:focus-within { box-shadow:0 0 0 2px var(--garden-moss,#343f2c); }
 .vt-entry .vt-compose textarea { flex:1; width:100%; min-width:0; padding:6px 0; display:block; font:500 16px/1.4 Geist,Arial,sans-serif; color:#1a1717; background:transparent; resize:none; outline:none; border:0; box-shadow:none; field-sizing:content; min-height:58px; max-height:30dvh; }
 .vt-tools { display:flex; gap:3px; align-items:center; }
-.vt-tools button,.vt-panel li button { display:grid; place-items:center; height:40px; width:40px; border-radius:50%; color:#1a1717; }
+.vt-tools button,.vt-panel li > button { display:grid; place-items:center; height:40px; width:40px; border-radius:50%; color:#1a1717; }
 .vt-record svg { width:21px; height:21px; }
 .vt-tools .vt-send { background:#1a1717; color:white; }
 .vt-tools .vt-record:hover { background:#ffffff66; }
@@ -1426,9 +1426,9 @@
 .vt-panel .vt-back { font-size:14px; margin-bottom:10px; text-decoration:underline; }
 .vt-panel p { margin-bottom:8px; font-size:16px; }
 .vt-panel li { display:grid; grid-template-columns:16px minmax(0,1fr) 40px; gap:7px; padding:10px 0; border-top:1px solid #1a171726; align-items:start; }
-.vt-panel li span { padding-top:9px; }
-.vt-panel li textarea,.vt-panel li input { background:var(--d-soft,#dbcfb6); color:#1a1717; width:100%; min-width:0; font-size:16px; line-height:1.3; border-radius:12px; padding:9px; resize:vertical; }
-.vt-panel label { grid-column:2/-1; display:flex; align-items:center; gap:8px; font-size:14px; }
+.vt-panel li > span { padding-top:9px; }
+.vt-panel li > textarea,.vt-panel li > label input { background:var(--d-soft,#dbcfb6); color:#1a1717; width:100%; min-width:0; font-size:16px; line-height:1.3; border-radius:12px; padding:9px; resize:vertical; }
+.vt-panel li > label { grid-column:2/-1; display:flex; align-items:center; gap:8px; font-size:14px; }
 .vt-panel li label input[type=date] { width:165px; height:42px; }
 .vt-scroll .vt-error { color:#852c1d; overflow-wrap:anywhere; }
 .poriadok-dialog.dsk-create-dialog[role=dialog],.poriadok-dialog.vt-sheet[role=dialog] { overflow:hidden !important; }
@@ -1446,7 +1446,7 @@
   font:600 16px/1.25 Geist,Arial,sans-serif; color:var(--d-ink,#1a1717);
   border-bottom:1px solid #1a171726;
 }
-.vt-toggle[aria-expanded=true] svg { transform:rotate(180deg); }
+.vt-toggle[aria-expanded=true] > svg:last-child { transform:rotate(180deg); }
 .vt-fields:not([hidden]) { display:flex; flex-direction:column; gap:12px; padding:8px 0 4px; }
 .vt-fields[hidden] { display:none; }
 .vt-details .vt-fields .task-note { margin:0; }
@@ -1471,3 +1471,16 @@
 .dsk-new-task .vt-entry { margin-bottom:0; }
 .dsk-create-dialog .dsk-new-task .vt-scroll { gap:6px; }
 @media(max-width:365px){.vt-icons,.vt-colors { grid-template-columns:repeat(5,minmax(0,1fr)); }}
+
+.vt-panel .vt-item { grid-column:2/-1; min-width:0; }
+.vt-panel .vt-item .vt-toggle { font-size:14px; gap:9px; min-height:38px; border:0; }
+.vt-item .vt-preview { margin-left:auto; display:flex; gap:7px; align-items:center; font-size:14px; font-weight:500; }
+.vt-preview i { width:12px; height:12px; border-radius:50%; }
+.vt-panel .vt-item .vt-fields { min-width:0; padding:3px 0 8px; }
+.vt-item .task-field { display:grid; gap:6px; }
+.vt-item .task-field select { width:100%; min-height:42px; font-size:16px; padding:0 12px; background:var(--d-soft,#dbcfb6); border-radius:12px; color:var(--d-ink,#1a1717); }
+.vt-item .task-note .task-note-field textarea { font-size:16px; }
+@media(max-width:410px) {
+  .vt-item .vt-icons,.vt-item .vt-colors { grid-template-columns:repeat(5,minmax(0,1fr)); }
+  .vt-item .vt-choices button { height:42px; }
+}
