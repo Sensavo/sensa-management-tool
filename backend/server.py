@@ -106,8 +106,8 @@ FAIRY_TELEGRAM_USERNAME = "lebedianska"
 TEAM_USER_LABELS = {
     "manager": "менеджер",
     "smm": "smm",
-    "fairy": "Феєчка",
-    "marketer": "CEO",
+    "fairy": "феєчка",
+    "marketer": "во",
 }
 TEAM_PERSON_LABELS = {
     "manager": "аля",
@@ -2617,7 +2617,7 @@ async def telegram_start_command(update, context):
     args = getattr(context, "args", None) or []
     if args and args[0].startswith("ads_"):
         if not await _telegram_is_marketer(update):
-            return await update.message.reply_text("Картка доступна в особистому чаті CEO.")
+            return await update.message.reply_text("Картка доступна в особистому чаті во.")
         return await _widget_report(update.message, args[0][4:])
     await update.message.reply_text(
         "ага, порядок пише. надішли 6-значний код або тисни кнопку.",
@@ -5211,7 +5211,7 @@ async def telegram_task_run_callback(update, context):
     run = await db.task_runs.find_one({"id": run_id}, {"_id": 0})
     if run and run.get("task_id") in TARGETING_TASK_KINDS:
         if not await _telegram_is_marketer(update):
-            await query.answer("ця кнопка доступна лише CEO")
+            await query.answer("ця кнопка доступна лише во")
             return
         if TARGETING_TASK_KINDS[run["task_id"]] == "start":
             await _telegram_ad_plan_decision(query, context, run, decision)
@@ -12201,7 +12201,7 @@ async def _telegram_ads_reply(update, context) -> bool:
                 return False
         run = active[0]
     elif not await _telegram_is_marketer(update):
-        await message.reply_text("цю відповідь може надіслати лише CEO")
+        await message.reply_text("цю відповідь може надіслати лише во")
         return True
 
     prompt = run.get("ads_prompt") or {}
@@ -12266,7 +12266,7 @@ async def _telegram_ads_reply(update, context) -> bool:
 
 async def telegram_ads_command(update, context):
     if not await _telegram_is_marketer(update):
-        await update.message.reply_text("меню реклами доступне лише CEO")
+        await update.message.reply_text("меню реклами доступне лише во")
         return
     await db.ad_campaigns.update_many({"edit_prompt.chat": update.effective_chat.id}, {"$unset": {"edit_prompt": ""}})
     await _ads_menu(update.message)
@@ -12440,7 +12440,7 @@ async def _widget_report(message, target):
 async def telegram_ads_callback(update, context):
     query = update.callback_query
     if not await _telegram_is_marketer(update):
-        await query.answer("ця кнопка доступна лише CEO")
+        await query.answer("ця кнопка доступна лише во")
         return
     parts = (query.data or "").split(":", 2)
     operations = {
