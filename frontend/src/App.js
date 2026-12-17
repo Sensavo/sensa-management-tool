@@ -3642,6 +3642,51 @@ function useDictation(text, setText, { isBusy, onStart, onFinal, serverFallback 
   return { recognitionRef, voicePhase, listening, voiceHint, toggleVoice };
 }
 
+function VoiceTaskDetails({ row, index, setRows, saving, recording, shared }) {
+  const [open, setOpen] = useState(false);
+  const id = row.id;
+  const setRow = useCallback(update => {
+    setRows(list => {
+      const current = list.find(item => item.id === id);
+      if (!current) return list;
+      const next = typeof update === "function" ? update(current) : update;
+      return current === next ? list : list.map(item => item.id === id ? next : item);
+    });
+  }, [id, setRows]);
+  const Icon = getIconComponent(row.teamwork ? TEAMWORK_ICON : row.icon);
+  return (
+    <section className="vt-details vt-item">
+      <button type="button" className="vt-toggle" aria-expanded={open}
+        aria-label={`деталі завдання ${index + 1}, ${getAssigneeLabel(row.assignee)}`}
+        disabled={saving || row._dictatingNote} onClick={() => setOpen(value => !value)}>
+        деталі
+        <span className="vt-preview">
+          {row.note?.trim() && <Pencil size={14} aria-label="є нотатка" />}
+          <i style={{ background: M_TASK_COLOR_MAP[row.teamwork ? TEAMWORK_COLOR : row.color] }} />
+          <Icon size={17} aria-hidden="true" />
+          {getAssigneeLabel(row.assignee)}
+        </span>
+        <ChevronDown size={17} aria-hidden="true" />
+      </button>
+      {open && <fieldset className="vt-fields" disabled={saving}>
+        <label className="task-field">виконавець
+          <select value={row.assignee} onChange={e => {
+            const assignee = e.target.value;
+            setRow(previous => ({ ...previous, assignee, type: assignee === "manager" ? "regular" : "smm" }));
+          }}>
+            {ASSIGNEE_OPTIONS.map(role => <option value={role.id} key={role.id}>{role.label}</option>)}
+          </select>
+        </label>
+        {shared && <TeamworkTaskFields task={row} setTask={setRow} />}
+        {row.teamwork
+          ? <small>Спільні завдання мають синю іконку команди.</small>
+          : <TaskAppearance task={row} setTask={setRow} />}
+        <TaskNote task={row} setTask={setRow} blockMic={recording && !row._dictatingNote} />
+      </fieldset>}
+    </section>
+  );
+}
+
 function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitId, onSavingChange, children }) {
   const { refreshStandaloneTasks } = useApp();
   const text = task.title || "";
@@ -3680,7 +3725,11 @@ function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitI
       const { data } = await axios.post(`${API}/tasks/parse`, { text: text.trim() }, { signal: request.signal, timeout: 45000 });
       if (request.signal.aborted) return;
       if (!data.tasks.length) setError("не знайшли завдань. уточни, що потрібно зробити");
-      setRows(data.tasks.map((row, id) => ({ ...row, id, date: row.date || "" })));
+      setRows(data.tasks.map(({ title, date }, id) => ({
+        ...task, id, title, date: date || "", note: task.note || "",
+        assignee: normalizeAssignee(task.assignee, "manager"),
+        icon: task.icon || "coffee", color: task.color || "manager",
+      })));
     } catch (err) {
       if (!request.signal.aborted) {
         const detail = err.response?.data?.detail;
@@ -3702,7 +3751,7 @@ function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitI
     let saved = 0;
     try {
       for (const row of rows) {
-        await api.createStandaloneTask(getStandaloneTaskPayload(task, { title: row.title.trim(), date: row.date }));
+        await api.createStandaloneTask(getStandaloneTaskPayload(row, { title: row.title.trim() }));
         saved++;
       }
     } catch (err) {
@@ -3720,7 +3769,8 @@ function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitI
     }
   }
 
-  const locked = listening || busy || loading || task._dictatingNote;
+  const recordingNote = rows.some(row => row._dictatingNote);
+  const locked = listening || busy || loading || task._dictatingNote || recordingNote;
   const review = rows.length > 0;
   const submit = () => {
     if (locked || saving) return;
@@ -3776,13 +3826,15 @@ function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitI
           </div>
         </section>
       </> : <section className="vt-panel">
-          <button type="button" disabled={saving} className="vt-back" onClick={() => { setRows([]); setError(""); }}>← до тексту</button>
+          <button type="button" disabled={saving || recordingNote} className="vt-back" onClick={() => { setRows([]); setError(""); }}>← до тексту</button>
           <p>Перевір назви й дати завдань</p>
           <ol>{rows.map((row, index) => <li key={row.id}>
             <span>{index + 1}</span>
             <textarea rows={2} disabled={saving} aria-label={`назва завдання ${index + 1}`} value={row.title} onChange={e => edit(row.id, { title: e.target.value })} />
-            <button type="button" disabled={saving} aria-label={`прибрати завдання ${index + 1}`} onClick={() => setRows(rows.filter(item => item !== row))}><X size={17} /></button>
+            <button type="button" disabled={saving || row._dictatingNote} aria-label={`прибрати завдання ${index + 1}`} onClick={() => setRows(rows.filter(item => item !== row))}><X size={17} /></button>
             <label>{row.date ? "до" : "на коли?"}<input type="date" disabled={saving} value={row.date} onChange={e => edit(row.id, { date: e.target.value })} /></label>
+            <VoiceTaskDetails row={row} index={index} setRows={setRows} saving={saving}
+              recording={recordingNote} shared={task.teamwork} />
           </li>)}</ol>
       </section>}
     </div>
