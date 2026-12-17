@@ -496,6 +496,43 @@ class Connector(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data["ad_account_id"], "12345")
             self.assertIsNone(data["campaigns"][0]["meta_campaign_id"])
 
+    async def test_widget_refresh(self):
+        await self.campaign(dry_run=False, meta={"campaign_id": "120253089337730458", "adset_ids": ["a", "b"]})
+        await self.db.ad_campaigns.update_one({"id": "c"}, {"$set": {
+            "started_at": str(self.today - timedelta(days=1)),
+            "ops": [self.insight("a", 1, 999, 0), self.insight("b", 1, 999, 0)]}})
+        graph = Mock(dry=False, account="act_123")
+        graph.request = AsyncMock(return_value={"data": [{"date_start": str(self.today), "spend": "120",
+            "actions": [{"action_type": self.server.meta_ads.CONVERSATION_STARTED, "value": "1"}]}]})
+        with patch.object(self.server.meta_ads, "Graph", return_value=graph), patch.object(
+                self.server, "TELEGRAM_BOT_USERNAME", "example_bot"):
+            data = await m.ads_summary(self.server, 7, False, force=True)
+            self.assertTrue(data["complete"] and data["refreshed"])
+            self.assertEqual(data["date_from"], str(self.today - timedelta(days=6)))
+            self.assertEqual(data["spend"], 240)
+            self.assertEqual(data["today"]["leads"], 2)
+            info = data["details"]["c"]
+            self.assertEqual(info["url"], "https://t.me/example_bot?start=ads_120253089337730458")
+            self.assertEqual(info["booked"], 10)
+            self.assertEqual(info["groups"]["a"]["today"]["spend"], 120)
+            cached = await m.ads_summary(self.server, 7, False)
+            self.assertNotIn("groups", cached["details"]["c"])
+            self.assertEqual(graph.request.await_count, 2)
+            graph.request.side_effect = self.server.meta_ads.AdsError("offline")
+            failed = await m.ads_summary(self.server, 7, False, force=True)
+            self.assertFalse(failed["refreshed"])
+            self.assertEqual(failed["data_as_of"], data["data_as_of"])
+            self.assertEqual(graph.request.await_count, 4)
+            await self.db.ad_daily_insights.delete_one({"_id": f"a:{self.today}"})
+            gap = await m.ads_summary(self.server, 7, False, force=True)
+            self.assertFalse(gap["complete"])
+            self.assertIsNone(gap["data_as_of"])
+            graph.request.side_effect = None
+            graph.request.return_value = {"data": [{"date_start": str(self.today), "spend": "5"}]}
+            partial = await m.ads_summary(self.server, 7, False, force=True)
+            self.assertFalse(partial["refreshed"])
+            self.assertFalse(partial["complete"])
+
     async def test_insights_backfill(self):
         dates = [str(self.today - timedelta(days=i)) for i in (2, 1, 0)]
         expected = {d: {("c", "a")} for d in dates}

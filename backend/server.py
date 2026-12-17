@@ -35,9 +35,9 @@ from urllib.parse import quote
 import html
 
 if __package__:
-    from . import meta_ads, event_sync, mcp_server, ads_monitor
+    from . import meta_ads, event_sync, mcp_server, ads_monitor, widget_ads
 else:
-    import meta_ads, event_sync, mcp_server, ads_monitor
+    import meta_ads, event_sync, mcp_server, ads_monitor, widget_ads
 
 try:
     from telegram import BotCommand, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
@@ -2602,6 +2602,11 @@ async def _telegram_set_bot_commands():
 
 
 async def telegram_start_command(update, context):
+    args = getattr(context, "args", None) or []
+    if args and args[0].startswith("ads_"):
+        if not await _telegram_is_marketer(update):
+            return await update.message.reply_text("Картка доступна в особистому чаті маркетолога.")
+        return await _widget_report(update.message, args[0][4:])
     await update.message.reply_text(
         "ага, порядок пише. надішли 6-значний код або тисни кнопку.",
         reply_markup=_telegram_main_keyboard(),
@@ -12316,6 +12321,9 @@ async def _ads_menu(message, section="menu", page=0, refresh=False):
                 lines.append(f"{_ads_amount(row['daily_budget'])} грн/день · витрачено {cost}")
                 if state and state["spots"]:
                     lines.append(f"Заброньовано {state['booked']} із {state['spots']}")
+            mid = mcp_server.meta_numeric_id((row.get("meta") or {}).get("campaign_id"))
+            if mid:
+                rows.append([_ads_nav("Розібратися · " + title, "widget", mid)])
             rows.append([_ads_nav("Керувати · " + title, "detail", row["id"])])
         else:
             reason = ("подія недоступна" if not event or event.get("archived") or event.get("cancelled")
@@ -12342,6 +12350,46 @@ async def _ads_menu(message, section="menu", page=0, refresh=False):
     await message.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(rows))
 
 
+async def _widget_report(message, target):
+    if not re.fullmatch(r"refresh|[1-9][0-9]{0,29}", target):
+        return await message.reply_text("Перевір посилання на кампанію.")
+    dry = meta_ads.Graph().dry
+    try:
+        data = await mcp_server.ads_summary(_server, 7, dry, force=True)
+    except Exception as exc:
+        logger.warning("WID-006 unavailable: %s", type(exc).__name__)
+        return await message.reply_text("Не вдалося оновити дані. Спробуй ще раз.",
+            reply_markup=_ad_keyboard(target, ("Оновити", "widget")))
+    buttons = [[_ads_nav("↻ Оновити з Meta", "widget", target)]]
+    campaign = row = None
+    if target == "refresh":
+        for item in data["campaigns"]:
+            if item["meta_campaign_id"]:
+                buttons.append([_ads_nav("Розібратися · " + item["name"][:38], "widget", item["meta_campaign_id"])])
+    else:
+        campaign = next((c for c in data["campaigns"] if c["meta_campaign_id"] == target), None)
+        if campaign:
+            row = await db.ad_campaigns.find_one({"id": campaign["id"], "dry_run": dry},
+                {"id": 1, "delivery_monitor": 1, "status": 1, "monitor_issues": 1})
+        if not row:
+            return await message.reply_text("Кампанії немає у звіті за останні 7 днів.",
+                reply_markup=_ad_keyboard("refresh", ("Усі кампанії", "widget")))
+        if data["complete"] and data["refreshed"] and row["status"] == "active" and not row.get("monitor_issues"):
+            buttons.extend([[_ads_nav("Текст або Reels", "media", row["id"]), _ads_nav("Бюджет", "budget", row["id"])],
+                            [_ads_nav("Вимкнути групу", "disable", row["id"]), _ads_nav("Інші зміни", "edit", row["id"])]])
+        if data["ad_account_id"]:
+            buttons.append([InlineKeyboardButton("Відкрити в Meta", url=(
+                "https://adsmanager.facebook.com/adsmanager/manage/campaigns?act="
+                + data["ad_account_id"] + "&selected_campaign_ids=" + target))])
+        buttons.append([_ads_nav("Усі кампанії", "widget", "refresh")])
+    text = widget_ads.render(data, campaign, (row or {}).get("delivery_monitor"), (row or {}).get("monitor_issues"))
+    if row and data["complete"] and data["refreshed"] and row["status"] == "active" and not row.get("monitor_issues"):
+        text += "\n\nОбери дію й напиши, що змінити. Перед застосуванням побачиш пропозицію."
+    for offset in range(0, len(text), 3000):
+        await message.reply_text(text[offset:offset+3000], reply_markup=(
+            InlineKeyboardMarkup(buttons) if offset+3000 >= len(text) else None))
+
+
 async def telegram_ads_callback(update, context):
     query = update.callback_query
     if not await _telegram_is_marketer(update):
@@ -12359,7 +12407,7 @@ async def telegram_ads_callback(update, context):
     }
     editing = {"edit", "refresh", "suggest", "apply", "dismiss", "again", *_ADS_EDIT_FIELDS}
     navigation = {"menu", "pick", "drafts", "stats"}
-    actions = {"new", "extend", "do", "drop", "detail", "finish", "keep", "prepared"}
+    actions = {"backcard", "widget", "new", "extend", "do", "drop", "detail", "finish", "keep", "prepared"}
     if len(parts) != 3 or parts[1] not in (operations.keys() | editing | navigation | actions) or not parts[2]:
         await query.answer("невідома дія")
         return
@@ -12375,6 +12423,12 @@ async def telegram_ads_callback(update, context):
         await query.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(remaining) if remaining else None)
 
     try:
+        if action == "backcard":
+            await db.ad_campaigns.update_one({"edit_prompt.chat": message.chat_id,
+                "edit_prompt.message": message.message_id}, {"$unset": {"edit_prompt": ""}})
+            return await _widget_report(message, target)
+        if action == "widget":
+            return await _widget_report(message, target)
         if action in navigation:
             if not target.isdecimal() or len(target) > 6:
                 return
@@ -13060,7 +13114,9 @@ _ADS_EDIT_FIELDS = {
 async def _ads_edit_menu(message, row, executor, field="edit", prior=None):
     event = await executor.event(row["event_id"])
     title = event.get("title") or event["id"]
-    buttons = [(v[0], k) for k, v in _ADS_EDIT_FIELDS.items()] + [("назад", "refresh")]
+    buttons = [(v[0], k) for k, v in _ADS_EDIT_FIELDS.items()]
+    mid = mcp_server.meta_numeric_id(row.get("meta", {}).get("campaign_id"))
+    back = _ads_nav("назад", "backcard", mid) if mid else _ads_nav("назад", "refresh", row["id"])
     lines = [f"Що змінити в {title}?"]
     if field in _ADS_EDIT_FIELDS:
         lines.append(_ADS_EDIT_FIELDS[field][1])
@@ -13070,7 +13126,7 @@ async def _ads_edit_menu(message, row, executor, field="edit", prior=None):
         lines.append("Напиши чи надиктуй у відповідь, наприклад «жінкам 200, загальну вимкни».")
     sent = await message.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([
         _ad_keyboard(row["id"], *buttons[i:i+2]).inline_keyboard[0] for i in range(0, len(buttons), 2)
-    ]))
+    ] + [[back]]))
     prompt = {"chat": sent.chat_id, "message": sent.message_id, "field": field,
               "at": executor.clock().isoformat(), "prior": prior or [], "version": row.get("control_version", 0)}
     # Без прямої відповіді текст має стосуватися лише останнього відкритого меню.

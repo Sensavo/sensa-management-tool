@@ -884,7 +884,8 @@ def period_totals(rows, today_partial=False):
     return result
 
 
-async def fill_insight_gaps(srv, expected, samples, today):
+async def fill_insight_gaps(srv, expected, samples, today, *, force=False, direct=None):
+    checked = {}
     # The nightly review only sees campaigns still active at review time.
     # Keep closed dates separately from the rolling AD-010 card and its audit log.
     graph = srv.meta_ads.Graph()
@@ -900,9 +901,13 @@ async def fill_insight_gaps(srv, expected, samples, today):
     stamp = now()
     async for row in cache.find({"_id": {"$in": list(pending)}}):
         cid, aid, day = key = pending[row["_id"]]
+        if direct and cid in direct and not row.get("verified_actions"):
+            continue
         if day == today or not row["partial"]:
             samples[key] = (row["spend"], row["leads"])
-            if row["refresh_at"] > stamp.timestamp():
+            if day == today and row["partial"]:
+                checked[cid, aid] = row["refresh_at"] - 300
+            if row["refresh_at"] > stamp.timestamp() and not (force and day == today):
                 del pending[row["_id"]]
     by_group = {}
     for cid, aid, day in pending.values():
@@ -919,15 +924,26 @@ async def fill_insight_gaps(srv, expected, samples, today):
                 if not isinstance(response.get("data"), list) or response.get("paging", {}).get("next"):
                     return
                 rows = {r["date_start"]: r for r in response["data"]}
+                if len(rows) != len(response["data"]) or any(not min(days) <= d <= max(days) for d in rows):
+                    return
                 for day in days:
                     if day in rows and rows[day].get("spend") is None:
                         continue
                     metrics = srv.meta_ads.adset_metrics(rows.get(day, {}))
                     spend, leads = metrics["spend"], metrics["conversations"]
                     partial = day == today
+                    if direct and cid in direct and day in rows:
+                        leads = srv.ads_monitor._conversations(rows[day].get("actions"))
+                        if leads is None:
+                            continue
+                    if not 0 <= spend < float("inf") or leads < 0:
+                        continue
+                    if partial:
+                        checked[cid, aid] = stamp.timestamp()
                     samples[cid, aid, day] = (spend, leads)
                     await cache.update_one({"_id": f"{aid}:{day}"}, {"$set": {
                         "spend": spend, "leads": leads, "partial": partial,
+                        "verified_actions": bool(direct and cid in direct),
                         "refresh_at": stamp.timestamp() + (300 if partial else 86400)}}, upsert=True)
                     logging.info("WID-003 insights day=%s partial=%s delivery=%s", day, partial, day in rows)
             except (srv.meta_ads.AdsError, KeyError, TypeError, ValueError, AttributeError):
@@ -937,6 +953,7 @@ async def fill_insight_gaps(srv, expected, samples, today):
         await asyncio.wait_for(asyncio.gather(*(fetch(*group, days) for group, days in by_group.items())), 8)
     except asyncio.TimeoutError:
         logging.warning("WID-003 insights timeout")
+    return checked
 
 
 def group_day(values, partial):
@@ -990,10 +1007,11 @@ async def campaign_breakdown(db, history, previous, events, statuses, meta_ids, 
     return sorted(rows, key=campaign_order)
 
 
-async def ads_summary(srv, days, dry):
+async def ads_summary(srv, days, dry, *, force=False):
     # AD-010 overwrites its single card per campaign. The audit trail preserves
     # successful daily ad-set snapshots. Never sum repeated snapshots or ad rows.
-    today = now().astimezone(KYIV).date()
+    stamp_start = now().timestamp()
+    today = datetime.fromtimestamp(stamp_start, KYIV).date()
     dates = [(today - timedelta(days=i)).isoformat() for i in reversed(range(2 * days))]
     direct = set()
     statuses = {}
@@ -1060,15 +1078,20 @@ async def ads_summary(srv, days, dry):
     for cid, aid, d in samples:
         if cid in statuses:
             expected[d].add((cid, aid))
+    checked = {}
     if not dry:
+        # Legacy cards and audit snapshots cannot distinguish missing actions
+        # from zero conversations. Only trust validated daily rows for Direct.
+        samples = {key: value for key, value in samples.items() if key[0] not in direct}
         for day, groups in expected.items():
             missing = [(cid, aid) for cid, aid in groups if (cid, aid, day) not in samples]
             if missing:
                 logging.info("WID-003 day=%s expected=%d missing=%d failed=%d statuses=%s",
                              day, len(groups), len(missing), sum((c, a, day) in failed for c, a in missing),
                              sorted({statuses.get(c, "unknown") for c, _ in missing}))
-        await fill_insight_gaps(srv, expected, samples, dates[-1])
+        checked = await fill_insight_gaps(srv, expected, samples, dates[-1], force=force, direct=direct) or {}
     daily = []
+    direct_days = []
     history = {cid: [] for cid, status in statuses.items() if status == "active"}
     previous = {}
     for d in dates:
@@ -1084,6 +1107,7 @@ async def ads_summary(srv, days, dry):
         partial = d == dates[-1]
         day = group_day(values, partial)
         daily.append({"date": d, **day})
+        direct_days.append(group_day([v for c, groups in by_campaign.items() if c in direct for v in groups], partial))
         # Per-campaign comparison is always the seven days before the window.
         # The overall prev object retains its original full-length period.
         if d < dates[days - 7]:
@@ -1095,5 +1119,40 @@ async def ads_summary(srv, days, dry):
     current = period_totals(daily[days:], today_partial=True)
     campaigns = await campaign_breakdown(srv.db, history, previous, events, statuses, meta_ids, current["spend"])
     account = meta_numeric_id(srv.meta_ads.Graph().account.removeprefix("act_"))
-    return {**current, "daily": daily[days:], "campaigns": campaigns, "ad_account_id": account,
+    window = dates[days:]
+    required = expected[dates[-1]]
+    complete = all(None not in samples.get((cid, aid, day), (None,))
+                   for day in window for cid, aid in expected[day])
+    earliest = min((checked.get(key, 0) for key in required), default=0)
+    username = getattr(srv, "TELEGRAM_BOT_USERNAME", "").lstrip("@")
+    link = f"https://t.me/{username}?start=ads_" if re.fullmatch(r"[A-Za-z0-9_]{5,32}", username) else None
+    event_info = {}
+    async for event in srv.db.events.find({"id": {"$in": list(filter(None, events.values()))}},
+            {"id": 1, "title": 1, "spots": 1, "altegio_booked_count": 1, "altegio_paid_count": 1, "altegio_partial_paid_count": 1}):
+        if visible(event):
+            event_info[event["id"]] = dict(booked=event.get("altegio_booked_count"),
+                capacity=event.get("spots"), paid=event.get("altegio_paid_count"),
+                partial_paid=event.get("altegio_partial_paid_count"))
+    details = {}
+    for campaign in campaigns:
+        cid = campaign["id"]
+        groups = {}
+        for day in window:
+            for owner, aid in expected[day]:
+                if owner == cid:
+                    groups.setdefault(aid, []).append(dict(date=day, **group_day(
+                        [samples.get((cid, aid, day), (None, None))], False)))
+        info = dict(event_info.get(events[cid], {}), direct=cid in direct,
+                    url=link + meta_ids[cid] if link and meta_ids[cid] else None)
+        if force:  # Only the authenticated Telegram handler needs group-level detail.
+            info["groups"] = {aid: dict(**period_totals(rows), today=rows[-1] if rows[-1]["date"] == window[-1] else {})
+                              for aid, rows in groups.items()}
+        details[cid] = info
+    return {**current, "direct_totals": period_totals(direct_days[days:], today_partial=True),
+            "direct_today": direct_days[-1], "date_from": window[0], "date_to": window[-1], "today": daily[-1],
+            "data_as_of": datetime.fromtimestamp(earliest, KYIV).isoformat() if earliest else None,
+            "complete": complete and bool(required) and bool(earliest),
+            "refreshed": bool(required) and all(checked.get(k, 0) >= stamp_start for k in required),
+            "details": details, "refresh_url": link + "refresh" if link else None,
+            "daily": daily[days:], "campaigns": campaigns, "ad_account_id": account,
             "prev": period_totals(daily[:days])}
