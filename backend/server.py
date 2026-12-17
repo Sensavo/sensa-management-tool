@@ -35,9 +35,9 @@ from urllib.parse import quote
 import html
 
 if __package__:
-    from . import meta_ads, event_sync, mcp_server, ads_monitor, widget_ads
+    from . import meta_ads, event_sync, mcp_server, ads_monitor, widget_ads, ads_places
 else:
-    import meta_ads, event_sync, mcp_server, ads_monitor, widget_ads
+    import meta_ads, event_sync, mcp_server, ads_monitor, widget_ads, ads_places
 
 try:
     from telegram import BotCommand, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
@@ -12361,7 +12361,7 @@ async def _widget_report(message, target):
         return await message.reply_text("Не вдалося оновити дані. Спробуй ще раз.",
             reply_markup=_ad_keyboard(target, ("Оновити", "widget")))
     buttons = [[_ads_nav("↻ Оновити з Meta", "widget", target)]]
-    campaign = row = None
+    campaign = row = live = None
     if target == "refresh":
         for item in data["campaigns"]:
             if item["meta_campaign_id"]:
@@ -12370,10 +12370,20 @@ async def _widget_report(message, target):
         campaign = next((c for c in data["campaigns"] if c["meta_campaign_id"] == target), None)
         if campaign:
             row = await db.ad_campaigns.find_one({"id": campaign["id"], "dry_run": dry},
-                {"id": 1, "delivery_monitor": 1, "status": 1, "monitor_issues": 1})
+                {"id": 1, "delivery_monitor": 1, "status": 1, "monitor_issues": 1, "meta.adset_ids": 1,
+                 "meta.campaign_id": 1, "paused_targets": 1, "control_version": 1})
         if not row:
             return await message.reply_text("Кампанії немає у звіті за останні 7 днів.",
                 reply_markup=_ad_keyboard("refresh", ("Усі кампанії", "widget")))
+        if not dry:
+            try:
+                live = await ads_places.inventory(meta_ads.Graph(), row)
+            except (meta_ads.AdsError, ValueError, KeyError, TypeError, AttributeError):
+                row["monitor_issues"] = ["sync"]
+        if live and data["complete"] and data["refreshed"] and row["status"] == "active" and data["details"][row["id"]]["direct"]:
+            for gid, g in live.items():
+                if ads_places.supported(g):
+                    buttons.append([_ads_nav("Місця показу · " + ads_places.title(g)[:35], "places", gid)])
         if data["complete"] and data["refreshed"] and row["status"] == "active" and not row.get("monitor_issues"):
             buttons.extend([[_ads_nav("Текст або Reels", "media", row["id"]), _ads_nav("Бюджет", "budget", row["id"])],
                             [_ads_nav("Вимкнути групу", "disable", row["id"]), _ads_nav("Інші зміни", "edit", row["id"])]])
@@ -12382,9 +12392,14 @@ async def _widget_report(message, target):
                 "https://adsmanager.facebook.com/adsmanager/manage/campaigns?act="
                 + data["ad_account_id"] + "&selected_campaign_ids=" + target))])
         buttons.append([_ads_nav("Усі кампанії", "widget", "refresh")])
-    text = widget_ads.render(data, campaign, (row or {}).get("delivery_monitor"), (row or {}).get("monitor_issues"))
-    if row and data["complete"] and data["refreshed"] and row["status"] == "active" and not row.get("monitor_issues"):
-        text += "\n\nОбери дію й напиши, що змінити. Перед застосуванням побачиш пропозицію."
+    monitor = (row or {}).get("delivery_monitor")
+    if live:
+        monitor = ads_places.live_monitor(live, datetime.now(meta_ads.KYIV), monitor)
+    elif row and not dry:
+        monitor = {}
+    text = widget_ads.render(data, campaign, monitor, (row or {}).get("monitor_issues"))
+    if any(b.callback_data and b.callback_data.startswith("ad:places:") for group in buttons for b in group):
+        text += "\n\nОбери «Місця показу» для порівняння Stories, Reels і стрічки або паузи групи."
     for offset in range(0, len(text), 3000):
         await message.reply_text(text[offset:offset+3000], reply_markup=(
             InlineKeyboardMarkup(buttons) if offset+3000 >= len(text) else None))
@@ -12407,7 +12422,7 @@ async def telegram_ads_callback(update, context):
     }
     editing = {"edit", "refresh", "suggest", "apply", "dismiss", "again", *_ADS_EDIT_FIELDS}
     navigation = {"menu", "pick", "drafts", "stats"}
-    actions = {"backcard", "widget", "new", "extend", "do", "drop", "detail", "finish", "keep", "prepared"}
+    actions = {*ads_places.ACTIONS, "backcard", "widget", "new", "extend", "do", "drop", "detail", "finish", "keep", "prepared"}
     if len(parts) != 3 or parts[1] not in (operations.keys() | editing | navigation | actions) or not parts[2]:
         await query.answer("невідома дія")
         return
@@ -12423,6 +12438,13 @@ async def telegram_ads_callback(update, context):
         await query.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(remaining) if remaining else None)
 
     try:
+        if action in ads_places.ACTIONS:
+            try:
+                return await ads_places.callback(_server, message, action, target)
+            except (meta_ads.AdsError, ValueError, KeyError, AttributeError, TypeError) as exc:
+                reason = str(exc) if isinstance(exc, meta_ads.AdsError) else "Дані Meta неповні."
+                return await message.reply_text(reason + " Перед повтором звір стан групи.",
+                    reply_markup=_ad_keyboard("refresh", ("До звіту", "widget")))
         if action == "backcard":
             await db.ad_campaigns.update_one({"edit_prompt.chat": message.chat_id,
                 "edit_prompt.message": message.message_id}, {"$unset": {"edit_prompt": ""}})
