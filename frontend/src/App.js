@@ -185,6 +185,7 @@ const expandStandaloneTaskForAssignees = (task, baseTask, fallback = "manager") 
     ...baseTask,
     assignee,
     teamwork: !!task.teamwork,
+    start_time: task.start_time, end_time: task.end_time,
     team_members: task.team_members || [],
     icon: task.teamwork ? TEAMWORK_ICON : baseTask.icon,
     color: task.teamwork ? TEAMWORK_COLOR : baseTask.color,
@@ -1392,6 +1393,8 @@ const SMMTaskItem = ({ task, onToggle, onEventClick, onStandaloneClick, onEdit, 
     String(task.task_name || "").toLocaleLowerCase("uk-UA").includes(String(task.event_title).toLocaleLowerCase("uk-UA"))
     ? "" : task.event_title;
 
+  const teamTime = task.teamwork && task.start_time && task.end_time
+    ? `${task.start_time}–${task.end_time}` : "";
   const schedule = targetingSchedule(task.task_id, task.task_date, task.condition);
 
   // Get task color - directly from task object (set by getSMMTasks)
@@ -1415,7 +1418,7 @@ const SMMTaskItem = ({ task, onToggle, onEventClick, onStandaloneClick, onEdit, 
   };
 
   if (mobile) {
-    const sub = [eventTitle, task.target_month ? UK_MONTHS_NOMINATIVE[parseInt(task.target_month.split('-')[1]) - 1] : ""].filter(Boolean).join(" · ");
+    const sub = [teamTime, eventTitle, task.target_month ? UK_MONTHS_NOMINATIVE[parseInt(task.target_month.split('-')[1]) - 1] : ""].filter(Boolean).join(" · ");
     return (
       <div className="m-row m-task-row" role="button" tabIndex={0} onClick={handleClick} onKeyDown={(e) => { if (e.key === 'Enter') handleClick(); }} data-testid={`task-item-${task.task_id || task.event_id}`}>
         <button type="button" role="checkbox" aria-checked={localCompleted} aria-label={localCompleted ? "повернути" : "позначити виконаним"} className={`m-chk ${localCompleted ? "is-done" : ""} ${isOverdue && !localCompleted ? "m-chk--overdue" : ""}`} onClick={(e) => { e.stopPropagation(); handleToggle(); }}>
@@ -1437,7 +1440,7 @@ const SMMTaskItem = ({ task, onToggle, onEventClick, onStandaloneClick, onEdit, 
   }
 
   // Десктоп (v3): чекбокс ліворуч, назва 15/500, під нею подія, праворуч коротка дата.
-  const deskSub = [eventTitle, task.target_month ? UK_MONTHS_NOMINATIVE[parseInt(task.target_month.split('-')[1]) - 1] : ""].filter(Boolean).join(" · ");
+  const deskSub = [teamTime, eventTitle, task.target_month ? UK_MONTHS_NOMINATIVE[parseInt(task.target_month.split('-')[1]) - 1] : ""].filter(Boolean).join(" · ");
   return (
     <div className={`dsk-task ${localCompleted ? "is-done" : ""}`} onClick={handleClick} data-testid={`task-item-${task.task_id || task.event_id}`}>
       <button
@@ -3645,18 +3648,61 @@ function useDictation(text, setText, { isBusy, onStart, onFinal, serverFallback 
 function voiceTaskDraft(task, parsed, id) {
   const suggested = parsed.assignee === "self" ? getActorUser() : parsed.assignee;
   const needsChoice = parsed.assignee === "clarify" || (parsed.assignee === "self" && !suggested);
-  const assignee = needsChoice ? "" : normalizeAssignee(suggested, normalizeAssignee(task.assignee));
+  const team = parsed.teamwork || (task.teamwork && !parsed.assignee);
+  const requested = parsed.teamwork ? parsed.team_members : normalizeTeamMembers(task.team_members, task.assignee);
+  const members = team ? normalizeTeamMembers(requested.map(member => member === "self" ? getActorUser() : member), "") : [];
+  const assignee = team ? members[0] || "" : needsChoice ? "" : normalizeAssignee(suggested, normalizeAssignee(task.assignee));
   return {
     ...task, id, title: parsed.title, date: parsed.date || "", note: task.note || "",
     assignee, type: assignee === "manager" ? "regular" : "smm",
     icon: task.icon || "coffee", color: task.color || "manager",
     assigneeHint: needsChoice ? parsed.assignee_hint : "",
+    teamwork: !!team, team_members: members,
+    confirm_members: parsed.confirm_members || (team && requested.includes("self") && !getActorUser()),
+    start_time: parsed.teamwork ? parsed.start_time : team ? task.start_time : null,
+    end_time: parsed.teamwork ? parsed.end_time : team ? task.end_time : null,
   };
 }
 
-function VoiceTaskDetails({ row, index, setRows, saving, recording, shared }) {
-  const [open, setOpen] = useState(!row.assignee);
-  const label = row.assignee ? getAssigneeLabel(row.assignee) : "обери виконавця";
+function VoiceTeamFields({ row, setRow }) {
+  const members = row.team_members;
+  const select = next => setRow(previous => ({
+    ...previous, team_members: next, confirm_members: false,
+    assignee: next[0] || "", type: next[0] === "manager" ? "regular" : "smm",
+  }));
+  const changeStart = start => {
+    const end = start ? String((Number(start.slice(0, 2)) + 1) % 24).padStart(2, "0") + start.slice(2) : "";
+    setRow(previous => ({ ...previous, start_time: start, end_time: previous.end_time || end }));
+  };
+  return <div className="vt-team">
+    <div className="vt-team-heading">учасники
+      <button type="button" onClick={() => select(TEAM_USER_OPTIONS.map(role => role.id))}>вся команда</button>
+    </div>
+    <div className="vt-members">
+      {TEAM_USER_OPTIONS.map(({ id, label }) =>
+        <button key={id} type="button" aria-pressed={members.includes(id)}
+          onClick={() => select(toggleTeamMember(members, id))}>{label}</button>)}
+    </div>
+    {(row.confirm_members || members.length < 2) && <small>Уточни склад команди. Обери щонайменше двох учасників.</small>}
+    <div className="vt-team-time">
+      <label>початок<input type="time" value={row.start_time || ""} onChange={e => changeStart(e.target.value)} /></label>
+      <label>кінець<input type="time" value={row.end_time || ""} onChange={e => {
+        const end_time = e.target.value;
+        setRow(previous => ({ ...previous, end_time }));
+      }} /></label>
+    </div>
+    <small>{!row.start_time || !row.end_time ? "Вкажи час для всіх учасників." :
+      row.start_time === row.end_time ? "Уточни час завершення." :
+      row.start_time > row.end_time ? "Завершення наступного дня." : "Один запис у Google Calendar."}</small>
+  </div>;
+}
+
+
+function VoiceTaskDetails({ row, index, setRows, saving, recording }) {
+  const [open, setOpen] = useState(row.teamwork || !row.assignee);
+  const label = row.teamwork
+    ? row.team_members.length === TEAM_USER_OPTIONS.length ? "вся команда" : `учасників: ${row.team_members.length}`
+    : row.assignee ? getAssigneeLabel(row.assignee) : "обери виконавця";
   const id = row.id;
   const setRow = useCallback(update => {
     setRows(list => {
@@ -3682,6 +3728,15 @@ function VoiceTaskDetails({ row, index, setRows, saving, recording, shared }) {
         <ChevronDown size={17} aria-hidden="true" />
       </button>
       {open && <fieldset className="vt-fields" disabled={saving}>
+        <label className="vt-shared">
+          <input type="checkbox" checked={row.teamwork} onChange={e => {
+            const teamwork = e.target.checked;
+            setRow(previous => ({ ...previous, teamwork,
+              team_members: teamwork && !previous.team_members.length && previous.assignee
+                ? [previous.assignee] : previous.team_members }));
+          }} />спільне завдання
+        </label>
+        {row.teamwork ? <VoiceTeamFields row={row} setRow={setRow} /> : <>
         <label className="task-field">{!row.assignee && row.assigneeHint
           ? `хто виконує? У записі «${row.assigneeHint}»` : "виконавець"}
           <select value={row.assignee} onChange={e => {
@@ -3692,10 +3747,8 @@ function VoiceTaskDetails({ row, index, setRows, saving, recording, shared }) {
             {ASSIGNEE_OPTIONS.map(role => <option value={role.id} key={role.id}>{role.label}</option>)}
           </select>
         </label>
-        {shared && <TeamworkTaskFields task={row} setTask={setRow} />}
-        {row.teamwork
-          ? <small>Спільні завдання мають синю іконку команди.</small>
-          : <TaskAppearance task={row} setTask={setRow} />}
+        <TaskAppearance task={row} setTask={setRow} />
+        </>}
         <TaskNote task={row} setTask={setRow} blockMic={recording && !row._dictatingNote} />
       </fieldset>}
     </section>
@@ -3751,7 +3804,9 @@ function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitI
     }
   }
 
-  const valid = rows.length && rows.every(row => row.title.trim() && row.date && row.assignee);
+  const valid = rows.length && rows.every(row => row.title.trim() && row.date && row.assignee &&
+    (!row.teamwork || (!row.confirm_members && row.team_members.length >= 2 &&
+      row.start_time && row.end_time && row.start_time !== row.end_time)));
   const edit = (id, patch) => setRows(list => list.map(row => row.id === id ? { ...row, ...patch } : row));
   async function save() {
     if (!valid || writing.current) return;
@@ -3767,7 +3822,9 @@ function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitI
       }
     } catch (err) {
       setRows(rows.slice(saved));
-      setError(`Створено ${saved} з ${rows.length}. Для решти немає підтвердження. Перевір список перед повторною спробою.`);
+      const detail = err.response?.data?.detail;
+      const reason = typeof detail === "string" && detail.includes("Google Calendar") ? detail + ". " : "";
+      setError(`${reason}Створено ${saved} з ${rows.length}. Для решти немає підтвердження. Перевір список перед повторною спробою.`);
     } finally {
       writing.current = false;
       setSaving(false);
@@ -3844,8 +3901,10 @@ function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitI
             <textarea rows={2} disabled={saving} aria-label={`назва завдання ${index + 1}`} value={row.title} onChange={e => edit(row.id, { title: e.target.value })} />
             <button type="button" disabled={saving || row._dictatingNote} aria-label={`прибрати завдання ${index + 1}`} onClick={() => setRows(rows.filter(item => item !== row))}><X size={17} /></button>
             <label>{row.date ? "до" : "на коли?"}<input type="date" disabled={saving} value={row.date} onChange={e => edit(row.id, { date: e.target.value })} /></label>
+            {row.teamwork && <small className="vt-time-summary">{row.start_time && row.end_time
+              ? `${row.start_time}–${row.end_time}` : "вкажи час"}</small>}
             <VoiceTaskDetails row={row} index={index} setRows={setRows} saving={saving}
-              recording={recordingNote} shared={task.teamwork} />
+              recording={recordingNote} />
           </li>)}</ol>
       </section>}
     </div>

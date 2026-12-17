@@ -3506,7 +3506,7 @@ def _normalize_team_members(members: Optional[List[str]], primary_assignee: str 
 
 def _team_member_names(members: Optional[List[str]]) -> str:
     names = [TEAM_PERSON_LABELS.get(member, TEAM_USER_LABELS.get(member, member)) for member in (members or [])]
-    return ", ".join(names) if names else "команда"
+    return ", ".join(dict.fromkeys(names)) if names else "команда"
 
 
 def _google_calendar_task_payload(task: dict) -> dict:
@@ -6684,6 +6684,63 @@ def _voice_assignment(row, text):
     return {"assignee": "clarify", "assignee_hint": quote.strip()}
 
 
+def _voice_clear_quote(quote, text, qualifiers):
+    """Reject partial evidence when an adjacent exception or alternative is omitted."""
+    if not quote or re.search(qualifiers, quote):
+        return False
+    phrase = _task_phrase(text)
+    found = False
+    for match in re.finditer(r"(?<!\w)" + re.escape(quote) + r"(?!\w)", phrase):
+        found = True
+        before = phrase[:match.start()].rstrip(" ,—-")
+        after = phrase[match.end():].lstrip(" ,—-")
+        if re.search(qualifiers + r"$", before) or re.match(qualifiers, after):
+            return False
+    return found
+
+
+def _voice_team(row, text):
+    """One team task per joint action, never one copy per participant."""
+    group = row.get("group")
+    if not group:
+        return _voice_assignment(row, text)
+    members = []
+    unresolved = False
+    if isinstance(group, str):
+        quote = _task_phrase(group).strip(" .,!?:")
+        if (not _voice_clear_quote(quote, text, r"\b(?:крім|окрім|без|частин\w*|за винятком)\b")
+                or not re.search(r"\b(?:[ув]с(?:я|ю|і|ім|іма|ієї|ією|ього|іх|єю)|команд\w*|ціл\w*|колектив\w*)\b", quote)):
+            unresolved = True
+        else:
+            members = list(TEAM_USERS)
+    elif isinstance(group, list):
+        for person in group:
+            role = _voice_assignment(person, text).get("assignee") if isinstance(person, dict) else None
+            if role in (*TEAM_USERS, "self"):
+                if role not in members:
+                    members.append(role)
+            else:
+                unresolved = True
+    else:
+        unresolved = True
+    time_quote = _task_phrase(str(row.get("time_quote") or "")).strip(" .,")
+    start = end = None
+    if _voice_clear_quote(time_quote, text, r"\b(?:чи|або|можливо)\b"):
+        def clock_value(value):
+            return value if isinstance(value, str) and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value) else None
+
+        start = clock_value(row.get("start_time"))
+        end = clock_value(row.get("end_time"))
+        if start and not end:
+            end = f"{(int(start[:2]) + 1) % 24:02d}{start[2:]}"
+    return {
+        "teamwork": True, "team_members": members,
+        "confirm_members": unresolved or len(members) < 2,
+        "start_time": start, "end_time": end,
+    }
+
+
+
 async def _extract_voice_tasks(text, today):
     from openai import AsyncOpenAI
 
@@ -6697,17 +6754,25 @@ async def _extract_voice_tasks(text, today):
 Менеджер = manager. SMM, СММ = smm. Аля (Алі, Алю) виконує дві ролі: за змістом дії
 соцмережі, дописи, сторіс, рілси = smm, бронювання, оплати, гості, розклад = manager.
 Якщо Алі доручено щось без ясної ролі, став clarify. Явна роль має перевагу над темою.
-«Я», «мені», «собі» як виконавець = self. Невідомий, кілька або неоднозначний виконавець =
+«Я», «мені», «собі» як виконавець = self. Невідомий або неоднозначний виконавець =
 clarify, цитуй імʼя чи варіанти. Якщо виконавця не вказано, обидва поля null, не вгадуй з теми.
 «Юлі зателефонувати Олі» виконує Юля, а «зателефонувати Юлі» не має виконавця.
 У назві прибери доручення виконавцю, залиш адресата. Поширюй виконавця на всі дії його групи
 до зміни виконавця. Враховуй самовиправлення. Для кожної дії Алі визначай роль окремо.
+Спільну дію кількох людей повертай ОДНИМ обʼєктом з assignee і assigned_to null.
+Для всієї команди group = дослівна цитата, наприклад «всієї команди» або «усім».
+Якщо вказані окремі учасники однієї дії, group = масив обʼєктів з assignee і assigned_to
+для кожного за правилами вище, включно з автором, якщо він учасник. Не додавай сторонніх.
+«Брейнсторм всієї команди» спільний, а «Юлі організувати зустріч для всієї команди» особисте
+доручення Юлі. Для окремих дій різних людей не додавай group. Не перенось групу на сусідні дії.
+Лише для групи винеси час із назви: start_time та end_time у HH:MM, time_quote = дослівний вираз часу.
+Врахуй тривалість. Не вказано кінця — end_time null. Немає точного часу — поля часу null.
 Виділи окремі самостійні завдання у початковому порядку. Без вигаданих дій, не розбивай перелік
 предметів однієї дії. Збережи імена, суми, години, залежності та інші деталі в українській назві.
 Визнач дату кожної дії відносно сьогодні за Києвом і запиши у date. У deadline процитуй
 точний вираз строку з тексту, включно зі словом наступного, якщо воно є. Наступний понеділок
 це понеділок наступного календарного тижня. Урахуй розмовні звороти й помилки диктування.
-Пропускай слова-паразити, формулюй стисло дієсловом. Не втрачай часу виконання в назві.
+Пропускай слова-паразити, формулюй стисло дієсловом. Для особистих завдань зберігай час у назві.
 Строк на початку переліку діє до іншого строку або завершення переліку. Зміна виконавця
 сама по собі НЕ скасовує спільної дати. Повтори її цитату з першої дії у deadline кожної дії.
 «Завтра Юлі купити квіти, Алі зняти сторіс, а Во погодити бюджет» — усі три завтра.
@@ -6740,7 +6805,7 @@ async def parse_voice_tasks(request: VoiceTaskRequest):
             deadline = _verified_voice_date(row, text, today)
             tasks.append({
                 "title": title, "date": deadline.isoformat() if deadline else None,
-                **_voice_assignment(row, text),
+                **_voice_team(row, text),
             })
         return {"tasks": tasks}
     except HTTPException:

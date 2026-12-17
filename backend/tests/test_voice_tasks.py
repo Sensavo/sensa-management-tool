@@ -132,3 +132,38 @@ def test_independent_voice_assignees(monkeypatch):
     tasks = asyncio.run(server.parse_voice_tasks(request))["tasks"]
     assert [task["assignee"] for task in tasks] == ["fairy", "smm", "manager", "clarify"]
     assert tasks[-1]["assignee_hint"] == "Алі"
+
+
+@pytest.mark.parametrize("quote", ["всієї команди", "усією командою", "для всіх"])
+def test_voice_whole_team(quote):
+    row = server._voice_team({"group": quote, "time_quote": "о 23:30", "start_time": "23:30"},
+                             f"Брейнсторм {quote} о 23:30")
+    assert row["team_members"] == list(server.TEAM_USERS)
+    assert not row["confirm_members"]
+    assert row["end_time"] == "00:30"
+    event = server._google_calendar_task_payload(dict(row, date="2026-12-18"))
+    assert event["end"] == {"dateTime": "2026-12-19T00:30:00", "timeZone": "Europe/Kyiv"}
+
+
+def test_voice_joint_action():
+    people = [{"assigned_to": "Юлі", "assignee": "fairy"}, {"assigned_to": "Во", "assignee": "marketer"}]
+    row = server._voice_team({"group": people + people, "start_time": "16:00", "end_time": "16:45",
+                              "time_quote": "з 16:00 до 16:45"}, "Юлі й Во разом з 16:00 до 16:45")
+    assert row["team_members"] == ["fairy", "marketer"]
+    assert not row["confirm_members"]
+    assert (row["start_time"], row["end_time"]) == ("16:00", "16:45")
+    assert server._voice_team(people[0], "Юлі організувати зустріч для всіх") == {"assignee": "fairy"}
+
+
+@pytest.mark.parametrize("group", ["всієї команди", "всім крім Юлі", [{"assigned_to": "Алі", "assignee": "clarify"}]])
+def test_voice_no_unsupported_members_or_time(group):
+    row = server._voice_team({"group": group, "start_time": "12:00", "time_quote": "о 12"}, "Всім крім Юлі")
+    assert row["confirm_members"] and not row["team_members"]
+    assert row["start_time"] is row["end_time"] is None
+
+
+def test_partial_group_and_time_quotes_require_review():
+    row = server._voice_team({"group": "усім", "time_quote": "о 12", "start_time": "12:00"},
+                             "Усім, крім Юлі, брейнсторм о 12 чи о 15")
+    assert row["confirm_members"] and not row["team_members"]
+    assert row["start_time"] is row["end_time"] is None

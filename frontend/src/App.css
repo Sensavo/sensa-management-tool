@@ -1484,3 +1484,16 @@
   .vt-item .vt-icons,.vt-item .vt-colors { grid-template-columns:repeat(5,minmax(0,1fr)); }
   .vt-item .vt-choices button { height:42px; }
 }
+
+.vt-time-summary { grid-column:2/-1; font-size:15px; font-weight:600; }
+.vt-shared,.vt-team-heading,.vt-members { display:flex; align-items:center; gap:8px; font-size:14px; font-weight:600; }
+.vt-panel .vt-shared input[type=checkbox] { flex:0 0 18px; width:18px !important; height:18px !important; min-height:0 !important; padding:0 !important; accent-color:#343f2c; }
+.vt-team { display:grid; gap:10px; min-width:0; }
+.vt-team-heading { justify-content:space-between; }
+.vt-team-heading button { text-decoration:underline; min-height:32px; }
+.vt-members { flex-wrap:wrap; gap:4px; }
+.vt-members button { padding:0 11px; min-height:38px; border-radius:22px; background:var(--d-soft,#dbcfb6); }
+.vt-members button[aria-pressed=true] { color:#fff; background:var(--garden-moss,#343f2c); }
+.vt-team-time { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.vt-team-time label { display:grid; min-width:0; gap:4px; font-size:14px; }
+.vt-team-time input { min-width:0; width:100%; height:44px; border-radius:12px; padding:6px; font-size:16px; background:var(--d-soft,#dbcfb6); }
