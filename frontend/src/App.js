@@ -1,4 +1,4 @@
-import { useState, useEffect, createContext, useContext, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, createContext, useContext, useCallback, useMemo, useRef } from "react";
 import "@/App.css";
 import "@/mobile.css";
 import "@/desktop.css";
@@ -81,7 +81,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { uk } from "date-fns/locale";
-import { MoreHorizontal, Search, ArrowUpRight, Paperclip } from "lucide-react";
+import { MoreHorizontal, Search, ArrowUpRight, ArrowUp, Paperclip } from "lucide-react";
 
 // Garden-тема (затверджена 10.11 для головної) — на всьому застосунку, мобайл і десктоп.
 // Клас на <html>, щоб тема діставала й до шторок і діалогів, які рендеряться в портал поза маршрутом.
@@ -136,7 +136,8 @@ const anyOverlayOpen = () => {
 const TEAM_USER_OPTIONS = [
   { id: "manager", label: "менеджер" },
   { id: "smm", label: "smm" },
-  { id: "marketer", label: "маркетинг" },
+  { id: "fairy", label: "феєчка" },
+  { id: "marketer", label: "во" },
 ];
 const ASSIGNEE_OPTIONS = TEAM_USER_OPTIONS;
 const ASSIGNEE_LABELS = Object.fromEntries(ASSIGNEE_OPTIONS.map(({ id, label }) => [id, label]));
@@ -146,6 +147,7 @@ const normalizeAssignee = (value, fallback = "manager") => {
     manager: "manager",
     management: "manager",
     smm: "smm",
+    fairy: "fairy",
     marketer: "marketer",
     marketing: "marketer",
     karolina: "manager",
@@ -992,6 +994,7 @@ const getStandaloneTaskPayload = (task, overrides = {}) => {
   const assignee = normalizeAssignee(source.assignee, 'manager');
   return {
     title: source.title || '',
+    note: source.note?.trim(),
     date: source.date,
     move_date: source.move_date ?? (source._originalDate == null ? undefined : source.date !== source._originalDate),
     icon: source.teamwork ? TEAMWORK_ICON : (source.icon || 'coffee'),
@@ -1824,7 +1827,7 @@ const Dashboard = ({ initialTab, footer = null }) => {
         const taskInfo = smmTasksMap[taskId]; if (!taskInfo) return;
         const taskDate = new Date(taskDateStr); taskDate.setHours(0, 0, 0, 0);
         const ov = (event.task_overrides || {})[taskId] || {};
-        const task = { event_id: event.id, event_title: event.title, task_id: taskId, task_name: ov.title || taskInfo.name, condition: taskInfo.condition, task_date: taskDateStr, completed: !!(completedDict || {})[taskId], color: ov.color || taskInfo.color || "standard", icon: ov.icon || taskInfo.icon, assignee: normalizeAssignee(ov.assignee, ""), order: ov.order || 0, _kind: kind };
+        const task = { event_id: event.id, event_title: event.title, task_id: taskId, task_name: ov.title || taskInfo.name, condition: taskInfo.condition, task_date: taskDateStr, completed: !!(completedDict || {})[taskId], color: ov.color || taskInfo.color || "standard", icon: ov.icon || taskInfo.icon, assignee: normalizeAssignee(ov.assignee, kind === "marketing" ? "marketer" : "smm"), order: ov.order || 0, _kind: kind };
         if (taskDateStr === todayStr) todayTasks.push(task);
         else if (taskDate < today && !task.completed) overdueTasks.push(task);
         else if (taskDate > today && taskDateStr <= twoWeeksStr) soonTasks.push(task);
@@ -1852,12 +1855,15 @@ const Dashboard = ({ initialTab, footer = null }) => {
   const tasksByTeam = useMemo(() => {
     const isManager = (t) => normalizeAssignee(t.assignee, "") === "manager";
     const isSMM = (t) => { if (t.assignee) return normalizeAssignee(t.assignee, "") === "smm"; if (t.is_standalone) return false; return normalizeAssignee(t.color, "") === "smm"; };
+    const isFairy = (t) => t.assignee === 'fairy';
     const isMarketer = (t) => { if (t.assignee) return normalizeAssignee(t.assignee, "") === "marketer"; if (t.is_standalone) return false; return !isSMM(t) && !isManager(t); };
+    const fairyR = { overdue: [], today: [], soon: [] };
     const smmR = { overdue: [], today: [], soon: [] }, managerR = { overdue: [], today: [], soon: [] }, marketerR = { overdue: [], today: [], soon: [] };
     ['overdue', 'today', 'soon'].forEach(k => {
       regularTasks[k].forEach(t => {
         const assignee = normalizeAssignee(t.assignee);
         if (assignee === 'smm') smmR[k].push(t);
+        else if (assignee === 'fairy') fairyR[k].push(t);
         else if (assignee === 'marketer') marketerR[k].push(t);
         else managerR[k].push(t);
       });
@@ -1865,6 +1871,7 @@ const Dashboard = ({ initialTab, footer = null }) => {
     return {
       smm: { overdue: [...allSmmTasks.overdue.filter(isSMM), ...smmR.overdue], today: [...allSmmTasks.today.filter(isSMM), ...smmR.today], soon: [...allSmmTasks.soon.filter(isSMM), ...smmR.soon] },
       manager: { overdue: [...allSmmTasks.overdue.filter(isManager), ...managerR.overdue], today: [...allSmmTasks.today.filter(isManager), ...managerR.today], soon: [...allSmmTasks.soon.filter(isManager), ...managerR.soon] },
+      fairy: { overdue: [...allSmmTasks.overdue.filter(isFairy), ...fairyR.overdue], today: [...allSmmTasks.today.filter(isFairy), ...fairyR.today], soon: [...allSmmTasks.soon.filter(isFairy), ...fairyR.soon] },
       marketer: { overdue: [...allSmmTasks.overdue.filter(isMarketer), ...marketerR.overdue], today: [...allSmmTasks.today.filter(isMarketer), ...marketerR.today], soon: [...allSmmTasks.soon.filter(isMarketer), ...marketerR.soon] },
     };
   }, [allSmmTasks, regularTasks]);
@@ -1937,7 +1944,7 @@ const Dashboard = ({ initialTab, footer = null }) => {
   const isSamePlacement = (task) => normalizeAssignee(task.assignee, "manager") === task._origAssignee && task.date === task._origDate;
 
   const handleSaveTask = async () => {
-    if (!editingTask?.title?.trim()) return;
+    if (editingTask?._dictatingNote || !editingTask?.title?.trim()) return;
     const beforeStandalone = editingTask._isStandalone === false ? null : standaloneTasks.find(t => t.id === editingTask.id);
     const beforeEventTask = editingTask._isStandalone === false ? { ...editingTask } : null;
     // Reorder the target day like desktop drag&drop: siblings get (index + 1) * 1000
@@ -1989,13 +1996,13 @@ const Dashboard = ({ initialTab, footer = null }) => {
   };
 
   const handleNewTaskOpen = () => {
-    const isSMM = activeTab === 'smm' || activeTab === 'marketer';
+    const isSMM = activeTab === 'smm' || activeTab === 'fairy' || activeTab === 'marketer';
     setNewTaskData({ title: '', date: todayStr, icon: isSMM ? 'instagram' : 'coffee', color: 'manager', assignee: activeTab, type: isSMM ? 'smm' : 'regular', event_id: '', teamwork: false, team_members: [] });
     setShowNewTaskCalendar(false);
     setShowNewTask(true);
   };
   const handleCreateTask = async () => {
-    if (!newTaskData?.title?.trim()) return;
+    if (newTaskData?._dictatingNote || !newTaskData?.title?.trim()) return;
     try {
       const r = await api.createStandaloneTask(getStandaloneTaskPayload(newTaskData, { type: newTaskData.type === 'smm' ? 'smm' : 'regular' }));
       if (r.data?.id) pushUndo({ label: "створення таска", run: async () => { await api.deleteStandaloneTask(r.data.id); refreshStandaloneTasks(); } });
@@ -2041,9 +2048,7 @@ const Dashboard = ({ initialTab, footer = null }) => {
   const currentTasks = activeTab === 'events' ? null : tasksByTeam[activeTab] || { overdue: [], today: [], soon: [] };
   const tabs = [
     ...(initialTab === 'events' ? [{ id: 'events', label: 'події' }] : []),
-    { id: 'manager', label: 'менеджер' },
-    { id: 'smm', label: 'smm' },
-    { id: 'marketer', label: 'маркетинг' },
+    ...TEAM_USER_OPTIONS,
   ];
 
   // Українська множина: 1 задача / 2 задачі / 5 задач
@@ -2073,8 +2078,8 @@ const Dashboard = ({ initialTab, footer = null }) => {
   })();
 
   const actor = getActorUser();
-  const ACTOR_INITIALS = { manager: 'М', smm: 'S', marketer: 'Мк' };
-  const ACTOR_NAMES = { manager: 'менеджер', smm: 'smm', marketer: 'маркетинг' };
+  const ACTOR_INITIALS = { manager: 'М', smm: 'S', fairy: 'ф', marketer: 'во' };
+  const ACTOR_NAMES = { manager: 'менеджер', smm: 'smm', fairy: 'феєчка', marketer: 'во' };
 
   return (
     <div className="animate-fade-in m-page m-dash">
@@ -2234,6 +2239,41 @@ const Dashboard = ({ initialTab, footer = null }) => {
 };
 
 // Мобільна форма нового завдання (NewTaskPage / NewSMMTaskPage) — дизайн-система .m-*
+function TaskNote({ task, setTask, blockMic = false }) {
+  const [expanded, setExpanded] = useState(Boolean(task.note));
+  const input = useRef(null);
+  const { listening, toggleVoice, voicePhase, voiceHint } = useDictation(
+    task.note || "",
+    note => setTask(previous => ({ ...previous, note })),
+    { serverOnly: true }
+  );
+  useLayoutEffect(() => {
+    setTask(previous => previous && Boolean(previous._dictatingNote) !== listening
+      ? { ...previous, _dictatingNote: listening } : previous);
+  }, [listening, setTask]);
+
+  return (
+    <div className="task-note">
+      <button type="button" className="task-note-toggle" aria-expanded={expanded} disabled={listening}
+        onClick={() => {
+          setExpanded(!expanded);
+          if (!expanded) requestAnimationFrame(() => input.current?.focus());
+        }}>
+        {expanded ? "Згорнути нотатку" : task.note?.trim() ? "Показати нотатку" : "Додати нотатку"}
+      </button>
+      {expanded && <>
+        <div className="task-note-field">
+          <textarea ref={input} rows={3} aria-label="Нотатка" placeholder="Деталі завдання"
+            value={task.note || ""} readOnly={listening}
+            onChange={e => setTask({ ...task, note: e.target.value })} />
+          <DictationMic listening={listening} toggleVoice={toggleVoice} disabled={blockMic || voicePhase === "stopping"} />
+        </div>
+        {voiceHint && <div className="task-note-hint" role="status">{voiceHint}</div>}
+      </>}
+    </div>
+  );
+}
+
 const MobileNewTaskForm = ({ heading, task, setTask, loading, onSubmit, onCancel, onPickDate, onPickIcon }) => {
   const todayStr = formatDateLocal(new Date());
   const dateChips = [
@@ -2243,7 +2283,7 @@ const MobileNewTaskForm = ({ heading, task, setTask, loading, onSubmit, onCancel
     { label: 'тиждень', value: shiftDateLocal(todayStr, 7) },
   ];
   const isChip = dateChips.some(c => c.value === task.date);
-  const assigneeOptions = [{ id: 'manager', label: 'менеджер' }, { id: 'smm', label: 'smm' }, { id: 'marketer', label: 'маркетинг' }];
+  const assigneeOptions = TEAM_USER_OPTIONS;
   const SelectedIcon = getIconComponent(task.icon);
   return (
     <div className="m-ui m-ui--no-nav animate-fade-in">
@@ -2252,12 +2292,8 @@ const MobileNewTaskForm = ({ heading, task, setTask, loading, onSubmit, onCancel
           <button type="button" className="m-txt" style={{ padding: 0, fontWeight: 400 }} onClick={onCancel}>скасувати</button>
         </div>
         <h1 className="m-d" style={{ marginTop: 12 }}>{heading}</h1>
-
-        <label className="m-field" style={{ marginTop: 8 }}>
-          <span>що треба зробити?</span>
-          <textarea rows={2} autoFocus placeholder="назва завдання" value={task.title} onChange={(e) => setTask({ ...task, title: e.target.value })} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') onSubmit(); }} data-testid="m-new-task-title" />
-        </label>
-
+        <VoiceTasks task={task} setTask={setTask} onDone={onCancel} onSubmit={onSubmit} loading={loading}
+          titleId="m-new-task-title" submitId="m-new-task-submit">
         <div className="m-c" style={{ marginTop: 20 }}>коли</div>
         <div className="m-chips" style={{ marginTop: 8 }}>
           {dateChips.map(chip => (
@@ -2285,11 +2321,7 @@ const MobileNewTaskForm = ({ heading, task, setTask, loading, onSubmit, onCancel
         <div className="m-new-task-teamwork">
           <TeamworkTaskFields task={task} setTask={setTask} />
         </div>
-      </div>
-      <div className="m-sticky-cta">
-        <button type="button" className="m-btn" onClick={onSubmit} disabled={loading || !task.title.trim()} data-testid="m-new-task-submit">
-          {loading ? "додаю…" : "додати завдання"}
-        </button>
+        </VoiceTasks>
       </div>
     </div>
   );
@@ -2305,7 +2337,7 @@ const NewTaskPage = () => {
   const [loading, setLoading] = useState(false);
 
   const handleCreateTask = async () => {
-    if (!newTask.title.trim()) return;
+    if (newTask?._dictatingNote || !newTask.title.trim()) return;
     setLoading(true);
     try {
       await api.createStandaloneTask(getStandaloneTaskPayload(newTask));
@@ -2365,20 +2397,10 @@ const NewTaskPage = () => {
   return (
     <div className="animate-fade-in min-h-screen bg-[#F6F5F1]">
       <DesktopScreenHeader title="нове завдання" />
-
-      <div className="page-content pt-8 space-y-6">
+      <div className="page-content pt-8">
+        <VoiceTasks task={newTask} setTask={setNewTask} onSubmit={handleCreateTask} loading={loading}
+          onDone={() => goBackOr(navigate, "/")}>
         <div className="space-y-4">
-          <div className="form-field">
-            <Label className="text-sm text-secondary">що треба зробити?</Label>
-            <Input
-              placeholder="назва завдання"
-              value={newTask.title}
-              onChange={(e) => setNewTask({ ...newTask, title: e.target.value })}
-              className="form-input text-lg"
-              autoFocus
-            />
-          </div>
-
           <div className="form-field">
             <Label className="text-sm text-secondary">іконка</Label>
             <button
@@ -2407,13 +2429,7 @@ const NewTaskPage = () => {
           <TeamworkTaskFields task={newTask} setTask={setNewTask} />
         </div>
 
-        <button
-          className="btn-dark w-full h-14 text-lg"
-          onClick={handleCreateTask}
-          disabled={loading || !newTask.title.trim()}
-        >
-          {loading ? "додаю..." : "додати завдання"}
-        </button>
+        </VoiceTasks>
       </div>
 
       {pickerDialogs}
@@ -2431,7 +2447,7 @@ const NewSMMTaskPage = () => {
   const [loading, setLoading] = useState(false);
 
   const handleCreateTask = async () => {
-    if (!newTask.title.trim()) return;
+    if (newTask?._dictatingNote || !newTask.title.trim()) return;
     setLoading(true);
     try {
       await api.createStandaloneTask(getStandaloneTaskPayload(newTask, { type: "smm", assignee: newTask.assignee || "smm" }));
@@ -2491,20 +2507,10 @@ const NewSMMTaskPage = () => {
   return (
     <div className="animate-fade-in min-h-screen bg-[#F6F5F1]">
       <DesktopScreenHeader title="нове smm завдання" />
-
-      <div className="page-content pt-8 space-y-6">
+      <div className="page-content pt-8">
+        <VoiceTasks task={newTask} setTask={setNewTask} onSubmit={handleCreateTask} loading={loading}
+          onDone={() => goBackOr(navigate, "/")}>
         <div className="space-y-4">
-          <div className="form-field">
-            <Label className="text-sm text-secondary">що треба зробити?</Label>
-            <Input
-              placeholder="назва завдання"
-              value={newTask.title}
-              onChange={(e) => setNewTask({ ...newTask, title: e.target.value })}
-              className="form-input text-lg"
-              autoFocus
-            />
-          </div>
-
           <div className="form-field">
             <Label className="text-sm text-secondary">іконка</Label>
             <button
@@ -2533,13 +2539,7 @@ const NewSMMTaskPage = () => {
           <TeamworkTaskFields task={newTask} setTask={setNewTask} />
         </div>
 
-        <button
-          className="w-full h-14 text-lg rounded-full font-medium transition-colors flex items-center justify-center gap-2 bg-[#1A1717] hover:bg-[#333333] text-[#F6F5F1]"
-          onClick={handleCreateTask}
-          disabled={loading || !newTask.title.trim()}
-        >
-          {loading ? "додаю..." : "додати завдання"}
-        </button>
+        </VoiceTasks>
       </div>
 
       {pickerDialogs}
@@ -3109,7 +3109,7 @@ const EventDetailPage = () => {
     const roles = [
       { key: "manager", label: "менеджер", tasks: managementTasks, onToggle: handleToggleTask },
       { key: "smm", label: "smm", tasks: smmTasks, onToggle: handleToggleSMMTask },
-      { key: "marketer", label: "маркетинг", tasks: marketingTasks, onToggle: handleToggleMarketingTask },
+      { key: "marketer", label: "во", tasks: marketingTasks, onToggle: handleToggleMarketingTask },
     ];
     const allTasks = [...managementTasks, ...smmTasks, ...marketingTasks];
     const doneAll = allTasks.filter(t => t.completed).length;
@@ -3376,7 +3376,7 @@ const EventDetailPage = () => {
         <EventTaskColumn title="smm" panelClass="panel-moss" tasks={smmTasks} colorCls="emerald" onToggle={handleToggleSMMTask} />
 
         {/* Column 4: MARKETER */}
-        <EventTaskColumn title="маркетинг" tasks={marketingTasks} colorCls="orange" onToggle={handleToggleMarketingTask} />
+        <EventTaskColumn title="во" tasks={marketingTasks} colorCls="orange" onToggle={handleToggleMarketingTask} />
       </div>
 
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
@@ -3482,7 +3482,7 @@ const MobileEarlyBird = ({ tiers, onChange, eventDate, regularPrice }) => {
   );
 };
 
-function useDictation(text, setText, { isBusy, onStart, onFinal, serverFallback = false } = {}) {
+function useDictation(text, setText, { isBusy, onStart, onFinal, serverFallback = false, serverOnly = false } = {}) {
   const recognitionRef = useRef(null);
   const [voicePhase, setVoicePhase] = useState("idle");
   const listening = voicePhase !== "idle";
@@ -3558,7 +3558,11 @@ function useDictation(text, setText, { isBusy, onStart, onFinal, serverFallback 
             signal: controller.signal, timeout: 45000,
           });
           if (!current()) return;
-          const transcript = data.text.trim();
+          const transcript = typeof data?.text === "string" ? data.text.trim() : "";
+          if (!transcript) {
+            finish("не вдалося розпізнати запис. спробуй ще раз або введи текст");
+            return;
+          }
           setText(baseText + (baseText && !/\s$/.test(baseText) ? " " : "") + transcript);
           onFinal?.(transcript);
           finish("перевір запис перед збереженням");
@@ -3569,7 +3573,7 @@ function useDictation(text, setText, { isBusy, onStart, onFinal, serverFallback 
       recorder.start(500);
       timer = setTimeout(control.stop, 59500);
       setVoicePhase("recording");
-      setVoiceHint("триває диктування");
+      setVoiceHint(serverOnly ? "записую до 60 секунд. натисни стоп, щоб отримати текст" : "триває диктування");
     } catch (error) {
       finish(error.name === "NotAllowedError" ? "дозволь доступ до мікрофона в налаштуваннях сайту"
         : "не вдалося ввімкнути мікрофон. перевір, чи його підключено");
@@ -3581,6 +3585,9 @@ function useDictation(text, setText, { isBusy, onStart, onFinal, serverFallback 
       recognitionRef.current.stop();
       return;
     }
+    // Chrome can end a Ukrainian session without a result or an error.
+    // Capture the original note from the start so the user need not repeat it.
+    if (serverOnly) { recordOnServer(text); return; }
     if (!Recognition) {
       if (serverFallback) { recordOnServer(text); return; }
       setVoiceHint("цей браузер не підтримує диктування. введи опис або скористайся мікрофоном клавіатури");
@@ -3694,6 +3701,140 @@ function useDictation(text, setText, { isBusy, onStart, onFinal, serverFallback 
     session?.abort();
   }, []);
   return { recognitionRef, voicePhase, listening, voiceHint, toggleVoice };
+}
+
+function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitId, onSavingChange, children }) {
+  const { refreshStandaloneTasks } = useApp();
+  const text = task.title || "";
+  const [dictated, setDictated] = useState(false);
+  const setText = value => {
+    setTask(previous => ({ ...previous, title: value }));
+    setDictated(Boolean(value.trim()));
+  };
+  const [rows, setRows] = useState([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const pending = useRef(null);
+  const writing = useRef(false);
+  const { listening, toggleVoice, voicePhase, voiceHint } = useDictation(text, setText, {
+    isBusy: () => !!pending.current || writing.current,
+    serverFallback: true,
+  });
+  useEffect(() => () => pending.current?.abort(), []);
+
+  async function parse() {
+    if (pending.current || !text.trim() || listening) return;
+    const request = new AbortController();
+    pending.current = request;
+    setBusy(true);
+    setError("");
+    try {
+      const { data } = await axios.post(`${API}/tasks/parse`, { text: text.trim() }, { signal: request.signal, timeout: 45000 });
+      if (request.signal.aborted) return;
+      if (!data.tasks.length) setError("не знайшли завдань. уточни, що потрібно зробити");
+      setRows(data.tasks.map((row, id) => ({ ...row, id, date: row.date || "" })));
+    } catch (err) {
+      if (!request.signal.aborted) {
+        const detail = err.response?.data?.detail;
+        setError(typeof detail === "string" ? detail : "Не вдалося отримати список. Текст лишився в полі. Спробуй надіслати ще раз.");
+      }
+    } finally {
+      if (pending.current === request) { pending.current = null; setBusy(false); }
+    }
+  }
+
+  const valid = rows.length && rows.every(row => row.title.trim() && row.date);
+  const edit = (id, patch) => setRows(list => list.map(row => row.id === id ? { ...row, ...patch } : row));
+  async function save() {
+    if (!valid || writing.current) return;
+    writing.current = true;
+    setSaving(true);
+    onSavingChange?.(true);
+    setError("");
+    let saved = 0;
+    try {
+      for (const row of rows) {
+        await api.createStandaloneTask(getStandaloneTaskPayload(task, { title: row.title.trim(), date: row.date }));
+        saved++;
+      }
+    } catch (err) {
+      setRows(rows.slice(saved));
+      setError(`Створено ${saved} з ${rows.length}. Для решти немає підтвердження. Перевір список перед повторною спробою.`);
+    } finally {
+      writing.current = false;
+      setSaving(false);
+      onSavingChange?.(false);
+      if (saved) refreshStandaloneTasks();
+    }
+    if (saved === rows.length) {
+      toast.success(`додано завдань: ${saved}`);
+      onDone();
+    }
+  }
+
+  const locked = listening || busy || loading || task._dictatingNote;
+  const review = rows.length > 0;
+  const submit = () => {
+    if (locked || saving) return;
+    if (review) save();
+    else if (text.trim()) (dictated ? parse : onSubmit)();
+  };
+  return <>
+    <div className="vt-scroll" key={review ? "review" : "input"}>
+      {error && <p className="vt-error" role="alert">{error}</p>}
+      {!review ? <>
+        <div className="vt-entry">
+          <div className="vt-compose">
+            <textarea aria-label="що треба зробити?" placeholder={listening ? "" : "що треба зробити?"} rows={1}
+              autoFocus={titleId === "new-task-title"} data-testid={titleId}
+              readOnly={listening || busy || loading} value={text} maxLength={6000}
+              onChange={e => {
+                const title = e.target.value;
+                setTask(previous => ({ ...previous, title }));
+                if (!title.trim()) setDictated(false);
+                setError("");
+              }}
+              onKeyDown={e => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  if (dictated || e.ctrlKey || e.metaKey) submit();
+                  else e.currentTarget.blur();
+                }
+              }} />
+            <div className="vt-tools">
+              <button type="button" className="vt-record" onClick={() => { setError(""); toggleVoice(); }}
+                aria-pressed={listening} aria-label={listening ? "зупинити диктування" : "почати диктування"}
+                disabled={busy || loading || task._dictatingNote || voicePhase === "stopping"}>
+                {listening ? <span className="vt-stop" /> : <MoneyIcon name="mic" />}
+              </button>
+              {text.trim() && !listening && <button type="button" className="vt-send" aria-label="розділити на завдання з ШІ"
+                title="розділити на завдання з ШІ" disabled={locked} onClick={parse}><ArrowUp size={21} /></button>}
+            </div>
+          </div>
+          {voiceHint && voiceHint !== "перевір запис перед збереженням" && <small role="status">{voiceHint}</small>}
+        </div>
+        <TaskNote task={task} setTask={setTask} blockMic={listening || busy} />
+        {children}
+      </> : <section className="vt-panel">
+          <button type="button" disabled={saving} className="vt-back" onClick={() => { setRows([]); setError(""); }}>← до тексту</button>
+          <p>Перевір назви й дати завдань</p>
+          <ol>{rows.map((row, index) => <li key={row.id}>
+            <span>{index + 1}</span>
+            <textarea rows={2} disabled={saving} aria-label={`назва завдання ${index + 1}`} value={row.title} onChange={e => edit(row.id, { title: e.target.value })} />
+            <button type="button" disabled={saving} aria-label={`прибрати завдання ${index + 1}`} onClick={() => setRows(rows.filter(item => item !== row))}><X size={17} /></button>
+            <label>{row.date ? "до" : "на коли?"}<input type="date" disabled={saving} value={row.date} onChange={e => edit(row.id, { date: e.target.value })} /></label>
+          </li>)}</ol>
+      </section>}
+    </div>
+    <div className="vt-footer">
+      <button type="button" className="vt-submit" data-testid={submitId}
+        disabled={locked || saving || (review ? !valid : !text.trim())} onClick={submit}>
+        {saving || loading ? "створюю…" : busy ? "розбираю…" : review ? `створити завдання (${rows.length})`
+          : dictated ? "розділити на завдання" : "створити завдання"}
+      </button>
+    </div>
+  </>;
 }
 
 function DictationMic({ listening, toggleVoice, disabled }) {
@@ -5102,7 +5243,7 @@ const TelegramSettingsSection = ({ mui = false }) => {
       ? "перевіряю..."
       : status?.linked
         ? `привʼязано${status.telegram_username ? ` як @${status.telegram_username}` : ""}${status.muted ? " · mute" : ""}`
-        : "не привʼязано";
+        : currentUser === "fairy" ? "надішли код боту з @lebedianska" : "не привʼязано";
   const preview = previewData?.previews?.[0];
   const previewMessage = preview?.message ? preview.message.replace(/<[^>]+>/g, "") : "";
 
@@ -6276,7 +6417,7 @@ const TaskDefEditor = ({ draft, setDraft, mui = false }) => {
   const COLS = [
     { v: "management", l: "менеджер" },
     { v: "smm",        l: "SMM" },
-    { v: "marketing",  l: "маркетинг" },
+    { v: "marketing",  l: "во" },
   ];
   // Backwards-compat: treat missing frequency as "event" (legacy hardcoded tasks)
   const freq = draft.frequency || "event";
@@ -6309,7 +6450,7 @@ const TaskDefEditor = ({ draft, setDraft, mui = false }) => {
     const M_COLS = [
       { v: "management", l: "менеджер" },
       { v: "smm",        l: "smm" },
-      { v: "marketing",  l: "маркетинг" },
+      { v: "marketing",  l: "во" },
     ];
     const flags = freq === "event" ? [
       { f: "is_announcement",    l: "анонс",              hint: "зсув на постинговий день" },
@@ -6544,12 +6685,12 @@ const SettingsPage = () => {
   const M_TABS = [
     { v: "management", l: "менеджмент" },
     { v: "smm",        l: "smm" },
-    { v: "marketing",  l: "маркетинг" },
+    { v: "marketing",  l: "во" },
   ];
   const LEADS = {
     management: "завдання менеджменту для кожної події",
     smm: "автоматичні завдання для smm команди",
-    marketing: "завдання маркетингу для кожної події",
+    marketing: "завдання во для кожної події",
   };
   const freqLabel = (task) => {
     const f = task.frequency || "event";
@@ -6817,7 +6958,7 @@ const ArchiveContent = ({ archive, completedSMMTasksDesktop, archivedEvents, sta
       })}
 
       {/* Marketer */}
-      {renderArchiveColumn("маркетинг", null, marketerByWeek, "marketer", (item, idx) => {
+      {renderArchiveColumn("во", null, marketerByWeek, "marketer", (item, idx) => {
         const IconComponent = getIconComponent(item.icon || "instagram");
         return (
           <div key={idx} className="task-item">
@@ -7094,9 +7235,10 @@ const getCleanupQuickActions = (task, todayStr) => {
 
 // Mobile task bottom sheet (new + edit) — used only by mobile Dashboard
 const M_TASK_COLOR_MAP = {'manager':'#1A1717','red':'#FF8370','purple':'#9333EA','blue':'#3B82F6','orange':'#C4703D','emerald':'#059669','teal':'#14B8A6','smm':'#059669','pink':'#FF8370'};
-const M_ASSIGNEE_CHIPS = [{ v: 'manager', l: 'менеджер' }, { v: 'smm', l: 'smm' }, { v: 'marketer', l: 'маркетинг' }];
+const M_ASSIGNEE_CHIPS = TEAM_USER_OPTIONS.map(({ id, label }) => ({ v: id, l: label }));
 const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, events = [], calendarOpen, setCalendarOpen, onSubmit, onDelete, positionChips = null, linkedEventTitle = '', onOpenEvent = null, testPrefix }) => {
   const [moreOpen, setMoreOpen] = useState(false);
+  const [savingList, setSavingList] = useState(false);
   const isNew = mode === 'new';
 
   const dateChips = [
@@ -7112,30 +7254,7 @@ const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, ev
     ? (selectedEvent ? `${selectedEvent.title}, ${formatDateUkrainian(selectedEvent.date)}` : 'без події')
     : (linkedEventTitle || 'без події');
   const moreHint = isNew ? 'колір, іконка, teamwork' : 'колір, іконка, позиція';
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent onEscapeKeyDown={dismissInlineCalendar(calendarOpen, setCalendarOpen)} hideClose className="m-sheet m-task-sheet sm:max-w-md" onOpenAutoFocus={(e) => e.preventDefault()}>
-        <div className="m-sheet-head">
-          <DialogTitle className="m-sec">{isNew ? 'нове завдання' : 'завдання'}</DialogTitle>
-          <button type="button" className="m-ico" style={{ marginRight: -12 }} onClick={() => onOpenChange(false)} aria-label="закрити"><X strokeWidth={1.5} /></button>
-        </div>
-        <DialogDescription className="sr-only">{isNew ? 'створення завдання' : 'редагування завдання'}</DialogDescription>
-        <textarea
-          className="m-task-title"
-          rows={2}
-          autoFocus={isNew}
-          aria-label="що треба зробити"
-          placeholder="що треба зробити?"
-          value={task.title}
-          onChange={(e) => setTask({ ...task, title: e.target.value.replace(/\n/g, ' ') })}
-          onKeyDown={(e) => {
-            if (e.key !== 'Enter') return;
-            e.preventDefault();
-            if (e.ctrlKey || e.metaKey) onSubmit(); else e.currentTarget.blur();
-          }}
-          data-testid={`${testPrefix}-input`}
-        />
-
+  const options = <>
         <div className="m-c m-task-label">коли</div>
         <div className="m-chips">
           {dateChips.map(chip => (
@@ -7218,8 +7337,41 @@ const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, ev
             </div>
           )}
         </div>
+  </>;
+  return (
+    <Dialog open={open} onOpenChange={value => { if (!savingList) onOpenChange(value); }}>
+      <DialogContent onEscapeKeyDown={dismissInlineCalendar(calendarOpen, setCalendarOpen)} hideClose className={`m-sheet m-task-sheet sm:max-w-md ${isNew ? "vt-sheet" : ""}`} onOpenAutoFocus={(e) => e.preventDefault()}>
+        <div className="m-sheet-head">
+          <DialogTitle className="m-sec">{isNew ? 'нове завдання' : 'завдання'}</DialogTitle>
+          <button type="button" className="m-ico" style={{ marginRight: -12 }} disabled={savingList} onClick={() => onOpenChange(false)} aria-label="закрити"><X strokeWidth={1.5} /></button>
+        </div>
+        <DialogDescription className="sr-only">{isNew ? 'створення завдання' : 'редагування завдання'}</DialogDescription>
+        {isNew ? (
+          <VoiceTasks onSavingChange={setSavingList} task={task} setTask={setTask} onDone={() => onOpenChange(false)} onSubmit={onSubmit}
+            titleId={`${testPrefix}-input`} submitId={`${testPrefix}-save`}>
+            {options}
+          </VoiceTasks>
+        ) : <>
+        <textarea
+          className="m-task-title"
+          rows={2}
+          autoFocus={isNew}
+          aria-label="що треба зробити"
+          placeholder="що треба зробити?"
+          value={task.title}
+          onChange={(e) => setTask({ ...task, title: e.target.value.replace(/\n/g, ' ') })}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter') return;
+            e.preventDefault();
+            if (e.ctrlKey || e.metaKey) onSubmit(); else e.currentTarget.blur();
+          }}
+          data-testid={`${testPrefix}-input`}
+        />
 
-        <button type="button" className="m-btn m-task-submit" onClick={onSubmit} disabled={!task.title?.trim()} data-testid={`${testPrefix}-save`}>{isNew ? 'створити' : 'зберегти'}</button>
+        {task._isStandalone && <TaskNote task={task} setTask={setTask} />}
+        {options}
+        <button type="button" className="m-btn m-task-submit" onClick={onSubmit} disabled={task._dictatingNote || !task.title?.trim()} data-testid={`${testPrefix}-save`}>зберегти</button>
+        </>}
       </DialogContent>
     </Dialog>
   );
@@ -7399,7 +7551,7 @@ const OverdueCleanupBoard = ({ tasksByTeam, assignee, todayStr, onOpenTask, mobi
     const oldest = allOverdue.map(getTaskDate).sort()[0];
     const n = allOverdue.length;
     const word = n % 10 === 1 && n % 100 !== 11 ? "задача" : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? "задачі" : "задач";
-    const roleGen = { manager: "менеджера", smm: "smm", marketer: "маркетингу" }[normalizeAssignee(assignee)] || "";
+    const roleGen = { manager: "менеджера", smm: "smm", fairy: "феєчки", marketer: "во" }[normalizeAssignee(assignee)] || "";
 
     const onTouchStart = (key) => (e) => { const t = e.touches[0]; mSwipeRef.current = { key, x: t.clientX, y: t.clientY, locked: null }; };
     const onTouchMove = (e) => {
@@ -7576,7 +7728,7 @@ const DayOffDialog = ({ open, onOpenChange, mobile = false }) => {
   const handleDayOffOpenChange = (o) => { onOpenChange(o); if (!o) { setDayOffPlan(null); setReviewChoices({}); setDayOffAutoOpen(false); } };
 
   if (mobile) {
-    const roleLabel = { manager: "менеджер", smm: "smm", marketer: "маркетинг" };
+    const roleLabel = { manager: "менеджер", smm: "smm", fairy: "феєчка", marketer: "во" };
     const autoShifts = dayOffPlan?.auto_shifts || [];
     const needsReview = dayOffPlan?.needs_review || [];
     return (
@@ -7680,7 +7832,7 @@ const DayOffDialog = ({ open, onOpenChange, mobile = false }) => {
               <div>
                 <div className="text-[11px] font-medium uppercase tracking-wider text-[#1A1717]/50 mb-2">хто</div>
                 <div className="grid grid-cols-3 gap-2">
-                  {[{v:'manager',l:'менеджер'},{v:'smm',l:'smm'},{v:'marketer',l:'маркетинг'}].map(opt => (
+                  {M_ASSIGNEE_CHIPS.map(opt => (
                     <button
                       key={opt.v}
                       type="button"
@@ -7732,7 +7884,7 @@ const DayOffDialog = ({ open, onOpenChange, mobile = false }) => {
             <DialogHeader>
               <DialogTitle>перерозподіл задач</DialogTitle>
               <DialogDescription>
-                вихідний {formatDateUkrainian(dayOffPlan.day_off.date)} • {dayOffPlan.day_off.assignee === "manager" ? "менеджер" : dayOffPlan.day_off.assignee === "smm" ? "smm" : "маркетинг"}
+                вихідний {formatDateUkrainian(dayOffPlan.day_off.date)} • {getAssigneeLabel(dayOffPlan.day_off.assignee)}
               </DialogDescription>
             </DialogHeader>
             <div className="mt-5 space-y-4 max-h-[60vh] overflow-y-auto pr-1">
@@ -7834,7 +7986,7 @@ const TASK_COLOR_LABELS = {
   blue: "синій", orange: "помаранчевий", pink: "рожевий", teal: "бірюзовий",
 };
 
-const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave }) => {
+const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave, onDone, onSavingChange }) => {
   const today = formatDateLocal(new Date());
   const days = [["сьогодні", 0], ["завтра", 1], ["+3д", 3], ["+1 тиж", 7]];
   const otherDate = !days.some(([, offset]) => shiftDateLocal(today, offset) === task.date);
@@ -7842,9 +7994,8 @@ const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave }) => 
   return (
     <div className="dsk-new-task">
       <DialogTitle>нове завдання</DialogTitle>
-      <label className="task-field">назва
-        <input autoFocus value={task.title} placeholder="що треба зробити?" onChange={e => update("title", e.target.value)} data-testid="new-task-title" />
-      </label>
+      <VoiceTasks onSavingChange={onSavingChange} task={task} setTask={setTask} onDone={onDone} onSubmit={onSave}
+        titleId="new-task-title" submitId="new-task-create">
       <fieldset><legend>коли</legend>
         <div className="task-days">
           {days.map(([label, offset]) => {
@@ -7879,7 +8030,7 @@ const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave }) => 
           <button type="button" key={color} aria-label={label} title={label} aria-pressed={task.color === color}
             onClick={() => update("color", color)} data-testid={`new-task-color-${color}`}><i style={{ background: M_TASK_COLOR_MAP[color] }} /></button>)}</div>
       </details>
-      <button type="button" className="task-create" disabled={!task.title.trim()} onClick={onSave} data-testid="new-task-create">створити завдання</button>
+      </VoiceTasks>
     </div>
   );
 };
@@ -7908,6 +8059,7 @@ const DesktopDashboard = () => {
   // Day-off creation flow
   const [showDayOffDialog, setShowDayOffDialog] = useState(false);
   const [currentMonth, setCurrentMonth] = useState(new Date());
+  const [savingList, setSavingList] = useState(false);
   const [showTaskDialog, setShowTaskDialog] = useState(false);
   const [showSMMTaskDialog, setShowSMMTaskDialog] = useState(false);
   const [dialogColumnName, setDialogColumnName] = useState("");
@@ -7947,6 +8099,8 @@ const DesktopDashboard = () => {
   const [smmSoon, setSMMSoon] = useState(true);
   const [managerOverdue, setManagerOverdue] = useState(false);
   const [managerSoon, setManagerSoon] = useState(true);
+  const [fairyOverdue, setFairyOverdue] = useState(false);
+  const [fairySoon, setFairySoon] = useState(true);
   const [marketerOverdue, setVoOverdue] = useState(false);
   const [marketerSoon, setVoSoon] = useState(true);
 
@@ -8034,7 +8188,7 @@ const DesktopDashboard = () => {
         const taskInfo = smmTasksMap[taskId]; if (!taskInfo) return;
         const taskDate = new Date(taskDateStr); taskDate.setHours(0, 0, 0, 0);
         const ov2 = (event.task_overrides || {})[taskId] || {};
-        const task = { event_id: event.id, event_title: event.title, task_id: taskId, task_name: ov2.title || taskInfo.name, condition: taskInfo.condition, task_date: taskDateStr, completed: !!(completedDict || {})[taskId], color: ov2.color || taskInfo.color || "standard", icon: ov2.icon || taskInfo.icon, assignee: normalizeAssignee(ov2.assignee, ""), order: ov2.order || 0, _kind: kind };
+        const task = { event_id: event.id, event_title: event.title, task_id: taskId, task_name: ov2.title || taskInfo.name, condition: taskInfo.condition, task_date: taskDateStr, completed: !!(completedDict || {})[taskId], color: ov2.color || taskInfo.color || "standard", icon: ov2.icon || taskInfo.icon, assignee: normalizeAssignee(ov2.assignee, kind === "marketing" ? "marketer" : "smm"), order: ov2.order || 0, _kind: kind };
         if (taskDateStr === todayStr) todayTasks.push(task);
         else if (taskDate < today && !task.completed) overdueTasks.push(task);
         else if (taskDate > today && taskDateStr <= twoWeeksStr) soonTasks.push(task);
@@ -8073,6 +8227,7 @@ const DesktopDashboard = () => {
     // Task column assignment by ID prefix or explicit assignee
     const getColumn = (t) => {
       const assignee = normalizeAssignee(t.assignee, "");
+      if (assignee === 'fairy') return 'fairy';
       if (assignee) return assignee === 'smm' ? 'smm' : assignee === 'marketer' ? 'marketing' : 'management';
       const id = t.task_id || '';
       if (id.startsWith('mgmt_')) return 'management';
@@ -8084,16 +8239,19 @@ const DesktopDashboard = () => {
     };
     const isSMM = (t) => getColumn(t) === 'smm';
     const isManager = (t) => getColumn(t) === 'management';
+    const isFairy = (t) => getColumn(t) === 'fairy';
     const isMarketer = (t) => getColumn(t) === 'marketing';
 
     // Regular tasks: split by assignee
     const smmRegular = { overdue: [], today: [], soon: [] };
     const managerRegular = { overdue: [], today: [], soon: [] };
+    const fairyRegular = { overdue: [], today: [], soon: [] };
     const marketerRegular = { overdue: [], today: [], soon: [] };
     ['overdue', 'today', 'soon'].forEach(k => {
       regularTasks[k].forEach(t => {
         const assignee = normalizeAssignee(t.assignee);
         if (assignee === 'smm') smmRegular[k].push(t);
+        else if (assignee === 'fairy') fairyRegular[k].push(t);
         else if (assignee === 'marketer') marketerRegular[k].push(t);
         else managerRegular[k].push(t);
       });
@@ -8129,6 +8287,11 @@ const DesktopDashboard = () => {
         overdue: sortByType([...allSmmTasks.overdue.filter(t => isManager(t)), ...managerRegular.overdue]),
         today: sortByType([...allSmmTasks.today.filter(t => isManager(t)), ...managerRegular.today]),
         soon: sortByType([...allSmmTasks.soon.filter(t => isManager(t)), ...managerRegular.soon]),
+      },
+      fairy: {
+        overdue: sortByType([...allSmmTasks.overdue.filter(t => isFairy(t)), ...fairyRegular.overdue]),
+        today: sortByType([...allSmmTasks.today.filter(t => isFairy(t)), ...fairyRegular.today]),
+        soon: sortByType([...allSmmTasks.soon.filter(t => isFairy(t)), ...fairyRegular.soon]),
       },
       marketer: {
         overdue: sortByType([...allSmmTasks.overdue.filter(t => isMarketer(t)), ...marketerRegular.overdue]),
@@ -8344,7 +8507,7 @@ const DesktopDashboard = () => {
     const targetTask = overData.type === "task" ? (overData.task || findTaskByKey(overData.taskKey)) : null;
     const newAssignee = targetTask?.assignee || overData.assignee; // "manager" | "smm" | "marketer"
     const newDate = targetTask ? getTaskDate(targetTask) : (overData.date || getTaskDate(task));
-    if (!["manager", "smm", "marketer"].includes(newAssignee)) return;
+    if (!ASSIGNEE_OPTIONS.some(({ id }) => id === newAssignee)) return;
     if (overData.type === "task" || overData.type === "date") {
       const activeKey = getTaskDragKey(task);
       const targetKey = targetTask ? getTaskDragKey(targetTask) : null;
@@ -8378,7 +8541,7 @@ const DesktopDashboard = () => {
       }
       return;
     }
-    const labels = { manager: "менеджер", smm: "smm", marketer: "маркетинг" };
+    const labels = { manager: "менеджер", smm: "smm", fairy: "феєчка", marketer: "во" };
     if (task.assignee === newAssignee) return;
     try {
       if (task.is_standalone) {
@@ -8515,18 +8678,18 @@ const DesktopDashboard = () => {
   };
 
   const handleCreateTask = async () => {
-    if (!newTask.title.trim()) return;
-    const assignee = newTask.assignee || (dialogColumnName === "SMM" ? "smm" : dialogColumnName === "Marketer" ? "marketer" : "manager");
+    if (newTask?._dictatingNote || !newTask.title.trim()) return;
+    const assignee = newTask.assignee || (dialogColumnName === "SMM" ? "smm" : dialogColumnName === "Fairy" ? "fairy" : dialogColumnName === "Marketer" ? "marketer" : "manager");
     try { const r = await api.createStandaloneTask(getStandaloneTaskPayload(newTask, { type: "regular", assignee })); if (r.data?.id) pushUndo({ label: "створення таска", run: async () => { await api.deleteStandaloneTask(r.data.id); refreshStandaloneTasks(); } }); toast.success("додано!"); refreshStandaloneTasks(); setShowTaskDialog(false); setNewTask({ title: "", date: todayStr, icon: "coffee", color: "manager", event_id: "", assignee: "manager", teamwork: false, team_members: [] }); }
     catch (error) { toast.error(getApiErrorMessage(error)); }
   };
 
   const handleCreateSMMTask = async () => {
-    if (!newSMMTask.title.trim()) return;
+    if (newSMMTask?._dictatingNote || !newSMMTask.title.trim()) return;
     try {
       const r = await api.createStandaloneTask(getStandaloneTaskPayload(newSMMTask, {
         type: "smm",
-        assignee: newSMMTask.assignee || (dialogColumnName === "SMM" ? "smm" : dialogColumnName === "Marketer" ? "marketer" : "manager"),
+        assignee: newSMMTask.assignee || (dialogColumnName === "SMM" ? "smm" : dialogColumnName === "Fairy" ? "fairy" : dialogColumnName === "Marketer" ? "marketer" : "manager"),
       }));
       if (r.data?.id) pushUndo({ label: "створення таска", run: async () => { await api.deleteStandaloneTask(r.data.id); refreshStandaloneTasks(); } });
       toast.success("додано!");
@@ -8538,7 +8701,7 @@ const DesktopDashboard = () => {
   };
 
   const handleSaveStandaloneTask = async () => {
-    if (!editingStandaloneTask?.title?.trim()) return;
+    if (editingStandaloneTask?._dictatingNote || !editingStandaloneTask?.title?.trim()) return;
     const beforeStandalone = editingStandaloneTask._isStandalone === false ? null : standaloneTasks.find(t => t.id === editingStandaloneTask.id);
     const beforeEventTask = editingStandaloneTask._isStandalone === false ? { ...editingStandaloneTask } : null;
     try {
@@ -8566,7 +8729,7 @@ const DesktopDashboard = () => {
   };
 
   const handleRescheduleStandaloneTask = async (nextDate) => {
-    if (!editingStandaloneTask?.title?.trim() || !nextDate) return;
+    if (editingStandaloneTask?._dictatingNote || !editingStandaloneTask?.title?.trim() || !nextDate) return;
     const beforeStandalone = editingStandaloneTask._isStandalone === false ? null : standaloneTasks.find(t => t.id === editingStandaloneTask.id);
     const beforeEventTask = editingStandaloneTask._isStandalone === false ? { ...editingStandaloneTask } : null;
     const task = { ...editingStandaloneTask, date: nextDate };
@@ -8625,12 +8788,9 @@ const DesktopDashboard = () => {
     const handleKeyDown = (e) => {
       if (e.defaultPrevented || showEditCalendar || showTaskCalendar || showSMMCalendar) return;
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-        if (showTaskDialog && newTask.title.trim()) {
+        if (showTaskDialog || showSMMTaskDialog) {
           e.preventDefault();
-          handleCreateTask();
-        } else if (showSMMTaskDialog && newSMMTask.title.trim()) {
-          e.preventDefault();
-          handleCreateSMMTask();
+          document.querySelector(".dsk-create-dialog .vt-submit")?.click();
         } else if (showEditStandaloneDialog && editingStandaloneTask?.title?.trim()) {
           e.preventDefault();
           handleSaveStandaloneTask();
@@ -8669,14 +8829,14 @@ const DesktopDashboard = () => {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return;
       const isTodayShortcut = e.code === 'Backquote' || e.key === '`' || e.key === 'ʼ' || e.key === '0';
       if (isTodayShortcut) {
-        if (!editingStandaloneTask?.title?.trim()) return;
+        if (editingStandaloneTask?._dictatingNote || !editingStandaloneTask?.title?.trim()) return;
         e.preventDefault();
         handleRescheduleStandaloneTask(todayStr);
         return;
       }
       const d = parseInt(e.key, 10);
       if (Number.isNaN(d) || d < 0 || d > 9) return;
-      if (!editingStandaloneTask?.title?.trim()) return;
+      if (editingStandaloneTask?._dictatingNote || !editingStandaloneTask?.title?.trim()) return;
       e.preventDefault();
       handleRescheduleStandaloneTask(shiftDateLocal(todayStr, d));
     };
@@ -8706,7 +8866,7 @@ const DesktopDashboard = () => {
         </div>
       </header>}
 
-      {/* Main Content - 4 columns */}
+      {/* Events and four task columns */}
       <div className="desktop-columns-4 dsk-grid">
           {/* Events Column */}
           <div className="desktop-column dsk-col dsk-col-events">
@@ -8766,7 +8926,7 @@ const DesktopDashboard = () => {
             </div>
           </div>
 
-          {/* MANAGER + SMM + MARKETER — drag between days/columns */}
+          {/* MANAGER + SMM + FAIRY + во — drag between days/columns */}
           <TeamColumn
             name="менеджер"
             tasks={tasksByTeam.manager}
@@ -8826,9 +8986,33 @@ const DesktopDashboard = () => {
             dragOver={dragOver}
           />
 
-          {/* MARKETER Column (orange) - Third */}
           <TeamColumn
-            name="маркетинг"
+            name="феєчка"
+            tasks={tasksByTeam.fairy}
+            colorClass=""
+            colorHex={null}
+            onToggle={handleToggleByKind(handleToggleSMMTask)}
+            onEventClick={handleEventClick}
+            onStandaloneClick={handleStandaloneTaskClick}
+            onTaskEdit={handleTaskEdit}
+            onAddClick={() => { setNewSMMTask({ title: "", date: todayStr, icon: "instagram", color: "manager", event_id: "", assignee: "fairy", teamwork: false, team_members: [] }); setDialogColumnName("Fairy"); setShowSMMTaskDialog(true); }}
+            onCleanupClick={() => { setCleanupAssignee("fairy"); setShowOverdueCleanup(true); }}
+            overdueExpanded={fairyOverdue}
+            setOverdueExpanded={setFairyOverdue}
+            soonExpanded={fairySoon}
+            setSoonExpanded={setFairySoon}
+            smmTasksDefinition={smmTasksDefinition}
+            columnAssignee="fairy"
+            todayStr={todayStr}
+            onTaskDragStart={handleTaskDragStart}
+            onTaskDragMove={handleTaskDragMove}
+            onTaskDragEnd={handleTaskDragEnd}
+            onTaskDrop={handleTaskDrop}
+            dragOver={dragOver}
+          />
+
+          <TeamColumn
+            name="во"
             tasks={tasksByTeam.marketer}
             colorClass="orange"
             colorHex="#C4703D"
@@ -8872,9 +9056,9 @@ const DesktopDashboard = () => {
       </Dialog>
 
       {/* Dialogs */}
-      <Dialog open={showTaskDialog} onOpenChange={setShowTaskDialog}>
-        <DialogContent className="dsk-task-dialog dsk-create-dialog">
-          <DesktopNewTaskFields task={newTask} setTask={setNewTask} events={events}
+      <Dialog open={showTaskDialog} onOpenChange={value => { if (!savingList) setShowTaskDialog(value); }}>
+        <DialogContent hideClose={savingList} className="dsk-task-dialog dsk-create-dialog">
+          <DesktopNewTaskFields onSavingChange={setSavingList} onDone={() => setShowTaskDialog(false)} task={newTask} setTask={setNewTask} events={events}
             onCalendar={() => setShowTaskCalendar(true)} onSave={handleCreateTask} />
         </DialogContent>
       </Dialog>
@@ -9035,7 +9219,7 @@ const DesktopDashboard = () => {
 
             <EventTaskColumn title="менеджер" tasks={eventColumnTasks(selectedEvent, allTaskDefs.management || [], "reminders", "completed_tasks")} onToggle={handleToggleTaskInPopup} />
             <EventTaskColumn title="smm" panelClass="panel-moss" tasks={eventColumnTasks(selectedEvent, allTaskDefs.smm || [], "smm_tasks", "completed_smm_tasks")} onToggle={handleToggleSMMTaskInPopup} />
-            <EventTaskColumn title="маркетинг" tasks={eventColumnTasks(selectedEvent, allTaskDefs.marketing || [], "marketing_tasks", "completed_marketing_tasks")}
+            <EventTaskColumn title="во" tasks={eventColumnTasks(selectedEvent, allTaskDefs.marketing || [], "marketing_tasks", "completed_marketing_tasks")}
               onToggle={async (taskId, completed) => {
                 try {
                   await api.completeMarketingTask({ event_id: selectedEvent.id, task_id: taskId, completed });
@@ -9048,9 +9232,9 @@ const DesktopDashboard = () => {
         )}
       </FullscreenModal>
 
-      <Dialog open={showSMMTaskDialog} onOpenChange={setShowSMMTaskDialog}>
-        <DialogContent className="dsk-task-dialog dsk-create-dialog">
-          <DesktopNewTaskFields task={newSMMTask} setTask={setNewSMMTask} events={events}
+      <Dialog open={showSMMTaskDialog} onOpenChange={value => { if (!savingList) setShowSMMTaskDialog(value); }}>
+        <DialogContent hideClose={savingList} className="dsk-task-dialog dsk-create-dialog">
+          <DesktopNewTaskFields onSavingChange={setSavingList} onDone={() => setShowSMMTaskDialog(false)} task={{ ...newSMMTask, type: "smm" }} setTask={setNewSMMTask} events={events}
             onCalendar={() => setShowSMMCalendar(true)} onSave={handleCreateSMMTask} />
         </DialogContent>
       </Dialog>
@@ -9119,7 +9303,8 @@ const DesktopDashboard = () => {
             const getAssigneeName = () => {
               const a = editingStandaloneTask.assignee;
               if (a === 'smm') return 'SMM';
-              if (a === 'marketer') return 'Marketer';
+              if (a === 'fairy') return 'феєчка';
+              if (a === 'marketer') return 'во';
               return 'Manager';
             };
             const assigneeName = getAssigneeName();
@@ -9154,7 +9339,8 @@ const DesktopDashboard = () => {
                     >
                       <option value="manager">менеджер</option>
                       <option value="smm">SMM</option>
-                      <option value="marketer">маркетинг</option>
+                      <option value="fairy">феєчка</option>
+                      <option value="marketer">во</option>
                     </select>
                     <ChevronDown className="w-3 h-3 absolute right-0 top-1/2 -translate-y-1/2 pointer-events-none" />
                   </span>
@@ -9194,6 +9380,7 @@ const DesktopDashboard = () => {
                   data-testid="edit-task-input"
                 />
 
+                {editingStandaloneTask._isStandalone !== false && <TaskNote task={editingStandaloneTask} setTask={setEditingStandaloneTask} />}
                 <div className="mt-3 grid grid-cols-5 gap-1.5">
                   {dateChips.map(chip => {
                     const sel = editingStandaloneTask.date === chip.value;
@@ -9289,7 +9476,7 @@ const DesktopDashboard = () => {
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
-                  <button className="flex-1 h-12 rounded-full bg-[#1A1717] text-[#F6F5F1] font-medium text-[14px] transition-colors hover:bg-[#2a2424] active:scale-[0.98]" data-testid="edit-task-save" onClick={handleSaveStandaloneTask}>зберегти</button>
+                  <button className="flex-1 h-12 rounded-full bg-[#1A1717] text-[#F6F5F1] font-medium text-[14px] transition-colors hover:bg-[#2a2424] active:scale-[0.98]" disabled={editingStandaloneTask._dictatingNote} data-testid="edit-task-save" onClick={handleSaveStandaloneTask}>зберегти</button>
                 </div>
               </>
             );
@@ -9769,13 +9956,13 @@ const SettingsContent = () => {
   const allTasks = useMemo(() => {
     const mgmt = (allTaskDefs.management || []).map(t => ({ ...t, _col: 'менеджмент' }));
     const smm = (allTaskDefs.smm || []).map(t => ({ ...t, _col: 'smm' }));
-    const mktg = (allTaskDefs.marketing || []).map(t => ({ ...t, _col: 'маркетинг' }));
-    const monthly = (allTaskDefs.monthly || []).map(t => ({ ...t, _col: 'щомісяця', _colTarget: t.column === 'smm' ? 'smm' : t.column === 'marketing' ? 'маркетинг' : 'менеджмент' }));
+    const mktg = (allTaskDefs.marketing || []).map(t => ({ ...t, _col: 'во' }));
+    const monthly = (allTaskDefs.monthly || []).map(t => ({ ...t, _col: 'щомісяця', _colTarget: t.column === 'smm' ? 'smm' : t.column === 'marketing' ? 'во' : 'менеджмент' }));
     const daily = (allTaskDefs.daily || []).map(t => ({ ...t, _col: 'щоденно' }));
     // Split monthly by target column
     const monthlyMgmt = monthly.filter(t => t._colTarget === 'менеджмент');
     const monthlySMM = monthly.filter(t => t._colTarget === 'smm');
-    const monthlyMktg = monthly.filter(t => t._colTarget === 'маркетинг');
+    const monthlyMktg = monthly.filter(t => t._colTarget === 'во');
     // Split daily by column
     const dailyMgmt = daily.filter(t => t.column === 'management');
     const dailySMM = daily.filter(t => t.column === 'smm');
@@ -9793,7 +9980,7 @@ const SettingsContent = () => {
     return (
       <div className="reminder-item cursor-pointer hover:bg-black/3 transition-colors" data-testid={`settings-task-${task.id}`} onClick={() => setEditTask({
         ...task,
-        column: task.column || (task._col === 'smm' ? 'smm' : task._col === 'маркетинг' ? 'marketing' : 'management'),
+        column: task.column || (task._col === 'smm' ? 'smm' : task._col === 'во' ? 'marketing' : 'management'),
       })}>
         <div className="flex items-center gap-3 flex-1 min-w-0">
           <div className="task-icon"><IconComponent /></div>
@@ -9883,7 +10070,7 @@ const SettingsContent = () => {
       <div className="desktop-column work-panel panel-sand">
         <div className="px-4 py-3 flex items-center justify-between">
           <div>
-            <span className="text-sm font-semibold tracking-wide">маркетинг</span>
+            <span className="text-sm font-semibold tracking-wide">во</span>
             <span className="text-xs text-secondary ml-2">({allTasks.mktg.length})</span>
           </div>
           <button className="add-btn" title="новий таск" onClick={() => { setNewTaskDraft({ name: "", days_before: 7, column: "marketing", is_announcement: false, is_teamwork: false, series_master_only: false }); setShowAddTaskDialog(true); }}>
@@ -11481,8 +11668,7 @@ const StatsContent = ({ onClose, settings }) => {
       if (date >= periodStart && date <= periodEnd) {
         const taskColor = task.color || 'standard';
         const isSMMTask = taskColor === 'smm';
-        const isMatch = (color === 'smm' && isSMMTask) ||
-                        (color === 'marketer' && !isSMMTask && task.type === 'smm');
+        const isMatch = task.type === 'smm' && normalizeAssignee(task.assignee, isSMMTask ? 'smm' : 'marketer') === color;
         if (isMatch) {
           const completedDate = new Date(task.completed_at || task.date);
           const dueDate = new Date(task.date);
@@ -11539,8 +11725,7 @@ const StatsContent = ({ onClose, settings }) => {
       if (date >= periodStart && date <= periodEnd) {
         const taskColor = task.color || 'standard';
         const isSMMTask = taskColor === 'smm';
-        const isMatch = (color === 'smm' && isSMMTask) ||
-                        (color === 'marketer' && !isSMMTask && task.type === 'smm');
+        const isMatch = task.type === 'smm' && normalizeAssignee(task.assignee, isSMMTask ? 'smm' : 'marketer') === color;
         if (isMatch) {
           const completedDate = new Date(task.completed_at || task.date);
           const dueDate = new Date(task.date);
@@ -11913,7 +12098,7 @@ const StatsContent = ({ onClose, settings }) => {
         {renderStatsColumn("smm", smmOnTime, smmLate, smmUncompleted)}
 
         {/* MARKETER */}
-        {renderStatsColumn("маркетинг", marketerOnTime, marketerLate, marketerUncompleted)}
+        {renderStatsColumn("во", marketerOnTime, marketerLate, marketerUncompleted)}
       </div>
 
       {/* Task Detail Dialog */}
@@ -12293,7 +12478,7 @@ const EventsDesktopExpanded = () => {
                 {[
                   { key: 'management', label: 'MANAGER' },
                   { key: 'smm', label: 'SMM' },
-                  { key: 'marketing', label: 'MARKETER' },
+                  { key: 'marketing', label: 'во' },
                 ].map(({ key, label }) => {
                   const list = tasksByRole[key];
                   const isOpen = openRoles[key];

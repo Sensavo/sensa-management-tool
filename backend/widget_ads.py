@@ -18,7 +18,7 @@ def render(data, campaign=None, monitor=None, issues=None):
     stamp = datetime.fromisoformat(data["data_as_of"]) if data["data_as_of"] else None
     fresh = data["complete"] and data["refreshed"] and stamp is not None
     lines = [campaign["name"][:100] if campaign else "Реклама", f"{start:%d.%m}–{end:%d.%m.%Y} · Київ",
-             f"Дані Meta отримано {stamp:%d.%m о %H:%M}" if stamp else "Час звірки з Meta невідомий"]
+             f"Дані Meta отримано {stamp:%d.%m} о {stamp:%H:%M}" if stamp else "Час звірки з Meta невідомий"]
     if not fresh:
         lines.append("⚠️ Дані неповні або застарілі. Спробуй оновити ще раз.")
     if not campaign:
@@ -48,14 +48,19 @@ def render(data, campaign=None, monitor=None, issues=None):
     recent = stamp and at and at.tzinfo and abs((stamp-at).total_seconds()) <= 5400
     mature = bool(groups) and recent and monitor.get("date") == data["date_to"]
     if at:
-        lines.append(f"Статус груп перевірено {at.astimezone(stamp.tzinfo if stamp else at.tzinfo):%d.%m о %H:%M}")
+        local = at.astimezone(stamp.tzinfo if stamp else at.tzinfo)
+        lines.append(f"Статус груп перевірено {local:%d.%m} о {local:%H:%M}")
     for gid, group in groups.items():
         status = monitor.get("groups", {}).get(gid, {})
         mature = mature and status.get("mature") and not status.get("mixed")
         name = status.get("name") or gid
         label = (" · показ є" if status.get("serving") else " · без показу") if recent and "serving" in status else ""
+        if status.get("live_label"):
+            label = " · " + status["live_label"]
         lines.extend([name[:70] + label + (" · до і після змін" if status.get("mixed") else ""),
                       figures(group, direct) + " · сьогодні " + figures(group["today"], direct)])
+        if status.get("interval"):
+            lines.append(status["interval"])
     if issues:
         return "\n".join(lines + ["Перевір статус груп у Meta перед змінами."])
     if not fresh or not direct or campaign["status"] != "active":
