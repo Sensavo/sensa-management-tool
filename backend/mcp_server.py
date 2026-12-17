@@ -391,8 +391,11 @@ def tool(name, description, properties, required=()):
                             "idempotentHint": True, "openWorldHint": name == "decide"}}
 
 
+TASK_COLUMNS = ("all", "manager", "smm", "marketing")
+
 TOOLS = [
-    tool("list_today", "Показати до 40 відкритих задач на сьогодні та прострочених задач.", {}),
+    tool("list_today", "До 40 відкритих задач на сьогодні та прострочених у вибраній колонці Порядку.",
+         {"column": {"type": "string", "enum": list(TASK_COLUMNS), "default": "all"}}),
     tool("list_upcoming_events", "Показати події від сьогодні та кількість відкритих задач.",
          {"days": {"type": "integer", "minimum": 1, "maximum": 14, "default": 7}}),
     tool("complete_task", "Позначити задачу виконаною за id та kind зі списку list_today.",
@@ -462,8 +465,11 @@ async def dispatch(srv, msg, *, manager=False):
               and args["kind"] in DECISION_KINDS and type(args["approve"]) is bool
               and isinstance(args["id"], str) and SAFE_ID.fullmatch(args["id"])):
             data = await decide(srv, args["kind"], args["id"], args["approve"], srv.meta_ads.Graph().dry)
-        elif name == "list_today" and not args:
-            data = await listings(srv)
+        elif name == "list_today" and set(args) <= {"column"}:
+            column = args.get("column", "all")
+            if column not in TASK_COLUMNS:
+                return fail(-32602, "Невідома колонка задач")
+            data = await listings(srv, task_column=column)
         elif name == "list_upcoming_events" and set(args) <= {"days"}:
             days = args.get("days", 7)
             if type(days) is not int or not 1 <= days <= 14:
@@ -486,7 +492,8 @@ EVENT_FIELDS = {k: 1 for k in (
     "id", "title", "date", "start_time", "end_time", "duration_minutes", "task_overrides",
     "reminders", "smm_tasks", "marketing_tasks", "completed_tasks", "completed_smm_tasks",
     "completed_marketing_tasks")}
-TASK_FIELDS = {k: 1 for k in ("id", "title", "date", "event_id", "completed")}
+TASK_FIELDS = {k: 1 for k in ("id", "title", "date", "event_id", "completed",
+                             "type", "assignee", "teamwork", "team_members")}
 ACTIVE = {"cancelled": {"$ne": True}, "archived": {"$ne": True}}
 
 
@@ -530,7 +537,7 @@ def visible(row):
 
 
 async def definitions(srv):
-    defs = {t["id"]: t["name"] for col in KINDS.values() for t in srv.get_tasks_for_column(col)}
+    defs = {t["id"]: t for col in KINDS.values() for t in srv.get_tasks_for_column(col)}
     config = await srv.db.settings.find_one({"id": "global_settings"}, {"reminder_types": 1})
     reminders = {t["id"]: t["name"] for t in (config or {}).get("reminder_types", [])}
     if not config:
@@ -540,7 +547,8 @@ async def definitions(srv):
 
 
 def event_task(srv, event, defs, kind, key):
-    name = defs[kind].get(key)
+    definition = defs[kind].get(key)
+    name = definition if kind == "reminder" else (definition or {}).get("name")
     if not name or not allowed_id(key) or PRIVATE.search(name):
         return None
     column = KINDS[kind]
@@ -551,7 +559,31 @@ def event_task(srv, event, defs, kind, key):
     return {"id": event["id"] + ":" + key, "kind": kind, "due": due, "title": title}
 
 
-async def listings(srv, days=None, *, seats=False):
+def event_assignee(srv, event, defs, kind, key):
+    # Match App.js tasksByTeam. Moving a task leaves its completion kind intact.
+    override = (event.get("task_overrides") or {}).get(key) or {}
+    assigned = srv.normalize_assignee(override.get("assignee"), "")
+    if assigned:
+        return assigned
+    if kind == "reminder" or key.startswith("mgmt_"):
+        return "manager"
+    if key.startswith("smm_"):
+        return "smm"
+    if key.startswith("mktg_"):
+        return "marketer"
+    color = override.get("color") or defs[kind][key].get("color")
+    return "smm" if srv.normalize_assignee(color) == "smm" else "manager"
+
+
+def standalone_assignees(srv, row):
+    fallback = "smm" if row.get("type") == "smm" else "manager"
+    if row.get("teamwork"):
+        return srv._normalize_team_members(row.get("team_members"), row.get("assignee") or fallback)
+    return [srv.normalize_assignee(row.get("assignee"), fallback)]
+
+
+async def listings(srv, days=None, *, seats=False, task_column="all"):
+    selected = None if task_column == "all" else srv.normalize_assignee(task_column)
     today = now().astimezone(KYIV).date()
     current = today.isoformat()
     dates = {"$gte": current}
@@ -586,7 +618,7 @@ async def listings(srv, days=None, *, seats=False):
             for key in row.get(srv.COLUMN_TO_FIELD[column]) or {}:
                 if not done.get(key):
                     task = event_task(srv, row, defs, kind, key)
-                    if task:
+                    if task and (not selected or event_assignee(srv, row, defs, kind, key) == selected):
                         add(task, events[eid])
 
     query = {"completed": {"$ne": True}}
@@ -596,7 +628,7 @@ async def listings(srv, days=None, *, seats=False):
         query["date"] = {"$lt": (today + timedelta(days=1)).isoformat()}
     async for row in srv.db.standalone_tasks.find(query, TASK_FIELDS):
         due = day(row.get("date"))
-        if visible(row) and due:
+        if visible(row) and due and (not selected or selected in standalone_assignees(srv, row)):
             add({"id": row["id"], "kind": "standalone", "title": row["title"], "due": due},
                 events.get(row.get("event_id")))
     if days:

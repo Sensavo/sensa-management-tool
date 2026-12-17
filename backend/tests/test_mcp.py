@@ -186,6 +186,39 @@ class Connector(unittest.IsolatedAsyncioTestCase):
                                             {"$set": {"expires": m.now() - timedelta(seconds=1)}})
         self.assertEqual((await self.http.get("/mcp")).status_code, 401)
 
+    async def test_today_columns(self):
+        await self.login("client_secret_post")
+        today = self.today.isoformat()
+        await self.db.events.insert_one(dict(
+            id="e", title="Сад", date=today, reminders={"check_info": today},
+            smm_tasks={"smm_select_media": today}, marketing_tasks={"mktg_check_announce": today},
+            task_overrides={"check_info": {"assignee": "kasya"}, "smm_select_media": {"assignee": "vo"}}))
+        await self.db.standalone_tasks.insert_many([
+            dict(id="a", date=today, title="План"),
+            dict(id="b", date=today, title="Текст", type="smm"),
+            dict(id="c", date=today, title="Разом", teamwork=True, assignee="manager",
+                 team_members=["karolina", "marketing", "vo"]),
+            dict(id="d", date=today, title="Анонс", type="smm", assignee="manager")])
+
+        async def ids(column):
+            return [row["id"] for row in (await self.call("list_today", column=column))["tasks"]]
+
+        self.assertEqual(await ids("manager"), ["a", "c", "d"])
+        self.assertEqual(await ids("smm"), ["b", "e:check_info"])
+        self.assertEqual(await ids("marketing"), ["c", "e:mktg_check_announce", "e:smm_select_media"])
+        self.assertEqual(await ids("all"), [t["id"] for t in (await self.call("list_today"))["tasks"]])
+        self.assertEqual(len(await ids("all")), 7)
+        for bad in ("vo", None, ["smm"]):
+            reply = await self.rpc("tools/call", {"name": "list_today", "arguments": {"column": bad}})
+            self.assertEqual(reply["error"]["code"], -32602)
+        await self.db.standalone_tasks.insert_many([
+            dict(id=f"old{i}", title="Раніше", date=(self.today - timedelta(days=1)).isoformat())
+            for i in range(41)])
+        self.assertEqual(len(await ids("all")), 40)
+        self.assertEqual(await ids("smm"), ["b", "e:check_info"])
+        self.assertTrue((await self.call("complete_task", kind="reminder", id="e:check_info"))["ok"])
+        self.assertEqual(await ids("smm"), ["b"])
+
     async def test_tools(self):
         await self.login("client_secret_post")
         today = self.today.isoformat()
