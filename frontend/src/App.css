@@ -1406,37 +1406,42 @@
 .task-note-field .voice-stop-icon { width: 12px; height: 12px; border-radius: 2px; background: currentColor; }
 
 /* TASK-002 */
-.vt-start, .vt-panel .vt-submit {
-  display:flex; align-items:center; justify-content:center; gap:9px; width:100%;
-  min-height:46px; border-radius:24px; background:var(--ink,#1a1717); color:var(--paper,#faf9f5);
-  font-size:16px; font-weight:500;
-}
-.vt-start { margin:8px 0; }
-.vt-start svg, .vt-record svg { width:20px; height:20px; }
-.poriadok-dialog.vt-panel { display:flex; flex-direction:column; gap:14px; background:#f8f7f3; color:#1a1717; padding:24px; max-height:90dvh; }
-.vt-panel > * { flex-shrink:0; }
-.vt-panel header, .vt-panel label { display:flex; align-items:center; justify-content:space-between; gap:10px; }
-.vt-panel header h2 { font-size:25px; font-weight:500; letter-spacing:-.04em; }
-.vt-panel button:not(.vt-record,.vt-send,.vt-submit) { display:grid; place-items:center; width:36px; height:36px; }
-.vt-panel button:disabled { opacity:.47; }
-.vt-panel p, .vt-panel small, .vt-panel details { font-size:15px; line-height:1.4; color:#595751; overflow-wrap:anywhere; }
-.vt-panel summary { cursor:pointer; text-decoration:underline; }
-.vt-panel textarea, .vt-panel input { width:100%; min-width:0; background:white; padding:12px; border-radius:12px; font-size:16px; line-height:1.35; resize:vertical; }
-.vt-panel li { display:grid; grid-template-columns:18px minmax(0,1fr) 36px; gap:6px; align-items:start; padding:12px 0; border-top:1px solid #dedcd6; }
-.vt-panel li span { padding-top:8px; color:#65615c; }
-.vt-panel li textarea { padding:7px; }
-.vt-panel label { grid-column:2 / -1; justify-content:start; font-size:14px; }
-.vt-panel input { width:158px; padding:7px; }
- .vt-compose { background:#fff; padding:14px 10px 10px 16px; border-radius:22px; }
-.vt-compose:focus-within { box-shadow:0 0 0 1.5px #373d2a; }
-.vt-panel .vt-compose textarea { display:block; padding:0 6px 0 0; resize:none; border-radius:0; outline:none; border:0; box-shadow:none; field-sizing:content; min-height:76px; max-height:32dvh; }
-.vt-tools { display:flex; align-items:center; justify-content:flex-end; gap:6px; margin-top:6px; }
-.vt-tools small { margin-right:auto; font-size:13px; }
-.vt-tools button { flex:none; width:42px; height:42px; border-radius:50%; display:grid; place-items:center; }
+.vt-scroll { min-width:0; min-height:0; }
+.vt-entry { margin-bottom:3px; }
+.vt-compose { display:flex; align-items:center; gap:6px; border-radius:16px; background:var(--d-soft,#dbcfb6); padding:5px 6px 5px 14px; }
+.vt-compose:focus-within { box-shadow:0 0 0 2px var(--garden-moss,#343f2c); }
+.vt-entry .vt-compose textarea { flex:1; width:100%; min-width:0; padding:6px 0; display:block; font:500 16px/1.4 Geist,Arial,sans-serif; color:#1a1717; background:transparent; resize:none; outline:none; border:0; box-shadow:none; field-sizing:content; min-height:35px; max-height:24dvh; }
+.vt-tools { display:flex; gap:3px; align-items:center; }
+.vt-tools button,.vt-panel li button { display:grid; place-items:center; height:40px; width:40px; border-radius:50%; color:#1a1717; }
+.vt-record svg { width:21px; height:21px; }
 .vt-tools .vt-send { background:#1a1717; color:white; }
-.vt-tools .vt-record:hover { background:#f3f1ed; }
-.vt-tools .vt-record[aria-pressed=true] { background:#313c25; }
-.vt-stop { width:14px; height:14px; border-radius:3px; background:#fff; }
-.vt-panel .vt-submit { position:sticky; bottom:0; }
-.vt-panel [role=alert] { color:#9b3222; }
-@media(max-width:520px){.poriadok-dialog.vt-panel { padding:18px; gap:10px; }}
+.vt-tools .vt-record:hover { background:#ffffff66; }
+.vt-tools .vt-record[aria-pressed=true] { background:#343f2c; }
+.vt-stop { width:14px; height:14px; border-radius:3px; background:white; }
+.vt-tools button:disabled { opacity:.45; }
+.vt-entry small { display:block; padding:6px 0; }
+.vt-footer { padding-top:12px; position:sticky; bottom:0; z-index:2; background:inherit; }
+.vt-footer .vt-submit { width:100%; min-height:48px; border-radius:26px; background:var(--garden-lime,#daef65); color:#1a1717; font:600 16px Geist,Arial,sans-serif; }
+.vt-footer .vt-submit:disabled { background:#625e52; color:#faf5e9; cursor:not-allowed; opacity:1; }
+.vt-panel .vt-back { font-size:14px; margin-bottom:10px; text-decoration:underline; }
+.vt-panel p { margin-bottom:8px; font-size:16px; }
+.vt-panel li { display:grid; grid-template-columns:16px minmax(0,1fr) 40px; gap:7px; padding:10px 0; border-top:1px solid #1a171726; align-items:start; }
+.vt-panel li span { padding-top:9px; }
+.vt-panel li textarea,.vt-panel li input { background:var(--d-soft,#dbcfb6); color:#1a1717; width:100%; min-width:0; font-size:16px; line-height:1.3; border-radius:12px; padding:9px; resize:vertical; }
+.vt-panel label { grid-column:2/-1; display:flex; align-items:center; gap:8px; font-size:14px; }
+.vt-panel li label input[type=date] { width:165px; height:42px; }
+.vt-scroll .vt-error { color:#852c1d; overflow-wrap:anywhere; }
+.poriadok-dialog.dsk-create-dialog[role=dialog],.poriadok-dialog.vt-sheet[role=dialog] { overflow:hidden !important; }
+.poriadok-dialog.dsk-create-dialog[role=dialog] { padding:24px !important; max-height:calc(100dvh - 24px) !important; }
+.dsk-create-dialog .dsk-new-task { display:flex; flex-direction:column; gap:0; max-height:calc(100dvh - 76px); }
+.dsk-create-dialog .dsk-new-task h2 { margin-bottom:14px; }
+.poriadok-dialog.vt-sheet[role=dialog] { display:flex; flex-direction:column; max-height:calc(100dvh - 16px) !important; }
+.vt-sheet > :not(.vt-scroll),.dsk-new-task > :not(.vt-scroll) { flex-shrink:0; }
+.dsk-new-task .vt-scroll,.vt-sheet .vt-scroll { overflow-y:auto; overscroll-behavior:contain; margin:0 -5px; padding:4px 5px; }
+.dsk-new-task .vt-scroll { display:flex; flex-direction:column; gap:12px; }
+.dsk-new-task .vt-scroll > * { flex-shrink:0; }
+.dsk-new-task .vt-scroll .task-note { margin:-10px 0 -6px; }
+.dsk-new-task .vt-scroll .task-appearance { margin-top:0; }
+.dsk-new-task .vt-footer,.vt-sheet .vt-footer { position:static; }
+.vt-sheet .vt-scroll .m-task-label { margin-top:10px; }
+.vt-sheet .vt-scroll .m-task-more { margin-top:10px; }

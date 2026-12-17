@@ -2239,7 +2239,7 @@ const Dashboard = ({ initialTab, footer = null }) => {
 };
 
 // Мобільна форма нового завдання (NewTaskPage / NewSMMTaskPage) — дизайн-система .m-*
-function TaskNote({ task, setTask }) {
+function TaskNote({ task, setTask, blockMic = false }) {
   const [expanded, setExpanded] = useState(Boolean(task.note));
   const input = useRef(null);
   const { listening, toggleVoice, voicePhase, voiceHint } = useDictation(
@@ -2266,7 +2266,7 @@ function TaskNote({ task, setTask }) {
           <textarea ref={input} rows={3} aria-label="Нотатка" placeholder="Деталі завдання"
             value={task.note || ""} readOnly={listening}
             onChange={e => setTask({ ...task, note: e.target.value })} />
-          <DictationMic listening={listening} toggleVoice={toggleVoice} disabled={voicePhase === "stopping"} />
+          <DictationMic listening={listening} toggleVoice={toggleVoice} disabled={blockMic || voicePhase === "stopping"} />
         </div>
         {voiceHint && <div className="task-note-hint" role="status">{voiceHint}</div>}
       </>}
@@ -2292,14 +2292,8 @@ const MobileNewTaskForm = ({ heading, task, setTask, loading, onSubmit, onCancel
           <button type="button" className="m-txt" style={{ padding: 0, fontWeight: 400 }} onClick={onCancel}>скасувати</button>
         </div>
         <h1 className="m-d" style={{ marginTop: 12 }}>{heading}</h1>
-        <VoiceTasks task={task} onDone={onCancel} />
-
-        <label className="m-field" style={{ marginTop: 8 }}>
-          <span>що треба зробити?</span>
-          <textarea rows={2} autoFocus placeholder="назва завдання" value={task.title} onChange={(e) => setTask({ ...task, title: e.target.value })} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') onSubmit(); }} data-testid="m-new-task-title" />
-        </label>
-
-        <TaskNote task={task} setTask={setTask} />
+        <VoiceTasks task={task} setTask={setTask} onDone={onCancel} onSubmit={onSubmit} loading={loading}
+          titleId="m-new-task-title" submitId="m-new-task-submit">
         <div className="m-c" style={{ marginTop: 20 }}>коли</div>
         <div className="m-chips" style={{ marginTop: 8 }}>
           {dateChips.map(chip => (
@@ -2327,11 +2321,7 @@ const MobileNewTaskForm = ({ heading, task, setTask, loading, onSubmit, onCancel
         <div className="m-new-task-teamwork">
           <TeamworkTaskFields task={task} setTask={setTask} />
         </div>
-      </div>
-      <div className="m-sticky-cta">
-        <button type="button" className="m-btn" onClick={onSubmit} disabled={loading || task._dictatingNote || !task.title.trim()} data-testid="m-new-task-submit">
-          {loading ? "додаю…" : "додати завдання"}
-        </button>
+        </VoiceTasks>
       </div>
     </div>
   );
@@ -2407,22 +2397,10 @@ const NewTaskPage = () => {
   return (
     <div className="animate-fade-in min-h-screen bg-[#F6F5F1]">
       <DesktopScreenHeader title="нове завдання" />
-      <div className="page-content"><VoiceTasks task={newTask} onDone={() => goBackOr(navigate, "/")} /></div>
-
-      <div className="page-content pt-8 space-y-6">
+      <div className="page-content pt-8">
+        <VoiceTasks task={newTask} setTask={setNewTask} onSubmit={handleCreateTask} loading={loading}
+          onDone={() => goBackOr(navigate, "/")}>
         <div className="space-y-4">
-          <div className="form-field">
-            <Label className="text-sm text-secondary">що треба зробити?</Label>
-            <Input
-              placeholder="назва завдання"
-              value={newTask.title}
-              onChange={(e) => setNewTask({ ...newTask, title: e.target.value })}
-              className="form-input text-lg"
-              autoFocus
-            />
-          </div>
-
-          <TaskNote task={newTask} setTask={setNewTask} />
           <div className="form-field">
             <Label className="text-sm text-secondary">іконка</Label>
             <button
@@ -2451,13 +2429,7 @@ const NewTaskPage = () => {
           <TeamworkTaskFields task={newTask} setTask={setNewTask} />
         </div>
 
-        <button
-          className="btn-dark w-full h-14 text-lg"
-          onClick={handleCreateTask}
-          disabled={loading || newTask._dictatingNote || !newTask.title.trim()}
-        >
-          {loading ? "додаю..." : "додати завдання"}
-        </button>
+        </VoiceTasks>
       </div>
 
       {pickerDialogs}
@@ -2535,22 +2507,10 @@ const NewSMMTaskPage = () => {
   return (
     <div className="animate-fade-in min-h-screen bg-[#F6F5F1]">
       <DesktopScreenHeader title="нове smm завдання" />
-      <div className="page-content"><VoiceTasks task={newTask} onDone={() => goBackOr(navigate, "/")} /></div>
-
-      <div className="page-content pt-8 space-y-6">
+      <div className="page-content pt-8">
+        <VoiceTasks task={newTask} setTask={setNewTask} onSubmit={handleCreateTask} loading={loading}
+          onDone={() => goBackOr(navigate, "/")}>
         <div className="space-y-4">
-          <div className="form-field">
-            <Label className="text-sm text-secondary">що треба зробити?</Label>
-            <Input
-              placeholder="назва завдання"
-              value={newTask.title}
-              onChange={(e) => setNewTask({ ...newTask, title: e.target.value })}
-              className="form-input text-lg"
-              autoFocus
-            />
-          </div>
-
-          <TaskNote task={newTask} setTask={setNewTask} />
           <div className="form-field">
             <Label className="text-sm text-secondary">іконка</Label>
             <button
@@ -2579,13 +2539,7 @@ const NewSMMTaskPage = () => {
           <TeamworkTaskFields task={newTask} setTask={setNewTask} />
         </div>
 
-        <button
-          className="w-full h-14 text-lg rounded-full font-medium transition-colors flex items-center justify-center gap-2 bg-[#1A1717] hover:bg-[#333333] text-[#F6F5F1]"
-          onClick={handleCreateTask}
-          disabled={loading || newTask._dictatingNote || !newTask.title.trim()}
-        >
-          {loading ? "додаю..." : "додати завдання"}
-        </button>
+        </VoiceTasks>
       </div>
 
       {pickerDialogs}
@@ -3749,19 +3703,14 @@ function useDictation(text, setText, { isBusy, onStart, onFinal, serverFallback 
   return { recognitionRef, voicePhase, listening, voiceHint, toggleVoice };
 }
 
-function VoiceTasks({ task, onDone }) {
-  const [open, setOpen] = useState(false);
-  return <>
-    <button type="button" className="vt-start" disabled={task._dictatingNote} onClick={() => setOpen(true)}>
-      <MoneyIcon name="mic" />надиктувати завдання
-    </button>
-    {open && <VoiceTaskDialog task={task} onDone={onDone} dismiss={() => setOpen(false)} />}
-  </>;
-}
-
-function VoiceTaskDialog({ task, onDone, dismiss }) {
+function VoiceTasks({ task, setTask, onDone, onSubmit, loading, titleId, submitId, onSavingChange, children }) {
   const { refreshStandaloneTasks } = useApp();
-  const [text, setText] = useState(task.title || "");
+  const text = task.title || "";
+  const [dictated, setDictated] = useState(false);
+  const setText = value => {
+    setTask(previous => ({ ...previous, title: value }));
+    setDictated(Boolean(value.trim()));
+  };
   const [rows, setRows] = useState([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -3773,13 +3722,6 @@ function VoiceTaskDialog({ task, onDone, dismiss }) {
     serverFallback: true,
   });
   useEffect(() => () => pending.current?.abort(), []);
-
-  function close() {
-    if (writing.current) return;
-    pending.current?.abort();
-    pending.current = null;
-    dismiss();
-  }
 
   async function parse() {
     if (pending.current || !text.trim() || listening) return;
@@ -3808,6 +3750,7 @@ function VoiceTaskDialog({ task, onDone, dismiss }) {
     if (!valid || writing.current) return;
     writing.current = true;
     setSaving(true);
+    onSavingChange?.(true);
     setError("");
     let saved = 0;
     try {
@@ -3821,64 +3764,78 @@ function VoiceTaskDialog({ task, onDone, dismiss }) {
     } finally {
       writing.current = false;
       setSaving(false);
+      onSavingChange?.(false);
       if (saved) refreshStandaloneTasks();
     }
     if (saved === rows.length) {
       toast.success(`додано завдань: ${saved}`);
-      close();
       onDone();
     }
   }
 
-  return (
-    <Dialog open onOpenChange={value => { if (!value) close(); }}>
-      <DialogContent className="vt-panel" hideClose onOpenAutoFocus={e => e.preventDefault()}
-        onInteractOutside={e => e.preventDefault()}>
-        <header><DialogTitle>{rows.length ? "перевір завдання" : "завдання голосом"}</DialogTitle>
-          <button type="button" disabled={saving} aria-label="закрити" onClick={close}><X size={20} /></button>
-        </header>
-        <DialogDescription>{rows.length ? "Виправ назви й дати, якщо потрібно." : "Розкажи або напиши, що й коли треба зробити."}</DialogDescription>
-        {!rows.length ? <>
+  const locked = listening || busy || loading || task._dictatingNote;
+  const review = rows.length > 0;
+  const submit = () => {
+    if (locked || saving) return;
+    if (review) save();
+    else if (text.trim()) (dictated ? parse : onSubmit)();
+  };
+  return <>
+    <div className="vt-scroll" key={review ? "review" : "input"}>
+      {error && <p className="vt-error" role="alert">{error}</p>}
+      {!review ? <>
+        <div className="vt-entry">
           <div className="vt-compose">
-            <textarea aria-label="текст завдань" placeholder={listening ? "" : "Що треба зробити?"} rows={3}
-              readOnly={listening || busy} value={text} maxLength={6000}
-              onChange={e => { setText(e.target.value); setError(""); }}
+            <textarea aria-label="що треба зробити?" placeholder={listening ? "" : "що треба зробити?"} rows={1}
+              autoFocus={titleId === "new-task-title"} data-testid={titleId}
+              readOnly={listening || busy || loading} value={text} maxLength={6000}
+              onChange={e => {
+                const title = e.target.value;
+                setTask(previous => ({ ...previous, title }));
+                if (!title.trim()) setDictated(false);
+                setError("");
+              }}
               onKeyDown={e => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
-                  parse();
+                  if (dictated || e.ctrlKey || e.metaKey) submit();
+                  else e.currentTarget.blur();
                 }
               }} />
             <div className="vt-tools">
-              <small role="status">{busy ? "розбираю…" : listening ? voiceHint : ""}</small>
               <button type="button" className="vt-record" onClick={() => { setError(""); toggleVoice(); }}
                 aria-pressed={listening} aria-label={listening ? "зупинити диктування" : "почати диктування"}
-                disabled={busy || voicePhase === "stopping"}>
+                disabled={busy || loading || task._dictatingNote || voicePhase === "stopping"}>
                 {listening ? <span className="vt-stop" /> : <MoneyIcon name="mic" />}
               </button>
-              <button type="button" className="vt-send" aria-label="надіслати" title="розділити на завдання"
-                disabled={listening || busy || !text.trim()} onClick={parse}><ArrowUp size={22} /></button>
+              {text.trim() && !listening && <button type="button" className="vt-send" aria-label="розділити на завдання з ШІ"
+                title="розділити на завдання з ШІ" disabled={locked} onClick={parse}><ArrowUp size={21} /></button>}
             </div>
           </div>
-          {!listening && voiceHint && voiceHint !== "перевір запис перед збереженням" && <small role="status">{voiceHint}</small>}
-        </> : <>
-          <details><summary>текст запису</summary>{text}</details>
+          {voiceHint && voiceHint !== "перевір запис перед збереженням" && <small role="status">{voiceHint}</small>}
+        </div>
+        <TaskNote task={task} setTask={setTask} blockMic={listening || busy} />
+        {children}
+      </> : <section className="vt-panel">
+          <button type="button" disabled={saving} className="vt-back" onClick={() => { setRows([]); setError(""); }}>← до тексту</button>
+          <p>Перевір назви й дати завдань</p>
           <ol>{rows.map((row, index) => <li key={row.id}>
             <span>{index + 1}</span>
             <textarea rows={2} disabled={saving} aria-label={`назва завдання ${index + 1}`} value={row.title} onChange={e => edit(row.id, { title: e.target.value })} />
             <button type="button" disabled={saving} aria-label={`прибрати завдання ${index + 1}`} onClick={() => setRows(rows.filter(item => item !== row))}><X size={17} /></button>
             <label>{row.date ? "до" : "на коли?"}<input type="date" disabled={saving} value={row.date} onChange={e => edit(row.id, { date: e.target.value })} /></label>
           </li>)}</ol>
-          <button type="button" className="vt-submit" disabled={saving || !valid} onClick={save}>
-            {saving ? "створюю…" : `створити завдання (${rows.length})`}
-          </button>
-        </>}
-        {error && <p role="alert">{error}</p>}
-      </DialogContent>
-    </Dialog>
-  );
+      </section>}
+    </div>
+    <div className="vt-footer">
+      <button type="button" className="vt-submit" data-testid={submitId}
+        disabled={locked || saving || (review ? !valid : !text.trim())} onClick={submit}>
+        {saving || loading ? "створюю…" : busy ? "розбираю…" : review ? `створити завдання (${rows.length})`
+          : dictated ? "розділити на завдання" : "створити завдання"}
+      </button>
+    </div>
+  </>;
 }
-
 
 function DictationMic({ listening, toggleVoice, disabled }) {
   const micLabel = listening ? "завершити диктування" : "надиктувати українською";
@@ -7281,6 +7238,7 @@ const M_TASK_COLOR_MAP = {'manager':'#1A1717','red':'#FF8370','purple':'#9333EA'
 const M_ASSIGNEE_CHIPS = TEAM_USER_OPTIONS.map(({ id, label }) => ({ v: id, l: label }));
 const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, events = [], calendarOpen, setCalendarOpen, onSubmit, onDelete, positionChips = null, linkedEventTitle = '', onOpenEvent = null, testPrefix }) => {
   const [moreOpen, setMoreOpen] = useState(false);
+  const [savingList, setSavingList] = useState(false);
   const isNew = mode === 'new';
 
   const dateChips = [
@@ -7296,32 +7254,7 @@ const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, ev
     ? (selectedEvent ? `${selectedEvent.title}, ${formatDateUkrainian(selectedEvent.date)}` : 'без події')
     : (linkedEventTitle || 'без події');
   const moreHint = isNew ? 'колір, іконка, teamwork' : 'колір, іконка, позиція';
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent onEscapeKeyDown={dismissInlineCalendar(calendarOpen, setCalendarOpen)} hideClose className="m-sheet m-task-sheet sm:max-w-md" onOpenAutoFocus={(e) => e.preventDefault()}>
-        <div className="m-sheet-head">
-          <DialogTitle className="m-sec">{isNew ? 'нове завдання' : 'завдання'}</DialogTitle>
-          <button type="button" className="m-ico" style={{ marginRight: -12 }} onClick={() => onOpenChange(false)} aria-label="закрити"><X strokeWidth={1.5} /></button>
-        </div>
-        <DialogDescription className="sr-only">{isNew ? 'створення завдання' : 'редагування завдання'}</DialogDescription>
-        {isNew && <VoiceTasks task={task} onDone={() => onOpenChange(false)} />}
-        <textarea
-          className="m-task-title"
-          rows={2}
-          autoFocus={isNew}
-          aria-label="що треба зробити"
-          placeholder="що треба зробити?"
-          value={task.title}
-          onChange={(e) => setTask({ ...task, title: e.target.value.replace(/\n/g, ' ') })}
-          onKeyDown={(e) => {
-            if (e.key !== 'Enter') return;
-            e.preventDefault();
-            if (e.ctrlKey || e.metaKey) onSubmit(); else e.currentTarget.blur();
-          }}
-          data-testid={`${testPrefix}-input`}
-        />
-
-        {(isNew || task._isStandalone) && <TaskNote task={task} setTask={setTask} />}
+  const options = <>
         <div className="m-c m-task-label">коли</div>
         <div className="m-chips">
           {dateChips.map(chip => (
@@ -7404,8 +7337,41 @@ const MobileTaskSheet = ({ mode, open, onOpenChange, task, setTask, todayStr, ev
             </div>
           )}
         </div>
+  </>;
+  return (
+    <Dialog open={open} onOpenChange={value => { if (!savingList) onOpenChange(value); }}>
+      <DialogContent onEscapeKeyDown={dismissInlineCalendar(calendarOpen, setCalendarOpen)} hideClose className={`m-sheet m-task-sheet sm:max-w-md ${isNew ? "vt-sheet" : ""}`} onOpenAutoFocus={(e) => e.preventDefault()}>
+        <div className="m-sheet-head">
+          <DialogTitle className="m-sec">{isNew ? 'нове завдання' : 'завдання'}</DialogTitle>
+          <button type="button" className="m-ico" style={{ marginRight: -12 }} disabled={savingList} onClick={() => onOpenChange(false)} aria-label="закрити"><X strokeWidth={1.5} /></button>
+        </div>
+        <DialogDescription className="sr-only">{isNew ? 'створення завдання' : 'редагування завдання'}</DialogDescription>
+        {isNew ? (
+          <VoiceTasks onSavingChange={setSavingList} task={task} setTask={setTask} onDone={() => onOpenChange(false)} onSubmit={onSubmit}
+            titleId={`${testPrefix}-input`} submitId={`${testPrefix}-save`}>
+            {options}
+          </VoiceTasks>
+        ) : <>
+        <textarea
+          className="m-task-title"
+          rows={2}
+          autoFocus={isNew}
+          aria-label="що треба зробити"
+          placeholder="що треба зробити?"
+          value={task.title}
+          onChange={(e) => setTask({ ...task, title: e.target.value.replace(/\n/g, ' ') })}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter') return;
+            e.preventDefault();
+            if (e.ctrlKey || e.metaKey) onSubmit(); else e.currentTarget.blur();
+          }}
+          data-testid={`${testPrefix}-input`}
+        />
 
-        <button type="button" className="m-btn m-task-submit" onClick={onSubmit} disabled={task._dictatingNote || !task.title?.trim()} data-testid={`${testPrefix}-save`}>{isNew ? 'створити' : 'зберегти'}</button>
+        {task._isStandalone && <TaskNote task={task} setTask={setTask} />}
+        {options}
+        <button type="button" className="m-btn m-task-submit" onClick={onSubmit} disabled={task._dictatingNote || !task.title?.trim()} data-testid={`${testPrefix}-save`}>зберегти</button>
+        </>}
       </DialogContent>
     </Dialog>
   );
@@ -8020,7 +7986,7 @@ const TASK_COLOR_LABELS = {
   blue: "синій", orange: "помаранчевий", pink: "рожевий", teal: "бірюзовий",
 };
 
-const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave, onDone }) => {
+const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave, onDone, onSavingChange }) => {
   const today = formatDateLocal(new Date());
   const days = [["сьогодні", 0], ["завтра", 1], ["+3д", 3], ["+1 тиж", 7]];
   const otherDate = !days.some(([, offset]) => shiftDateLocal(today, offset) === task.date);
@@ -8028,11 +7994,8 @@ const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave, onDon
   return (
     <div className="dsk-new-task">
       <DialogTitle>нове завдання</DialogTitle>
-      <VoiceTasks task={task} onDone={onDone} />
-      <label className="task-field">назва
-        <input autoFocus value={task.title} placeholder="що треба зробити?" onChange={e => update("title", e.target.value)} data-testid="new-task-title" />
-      </label>
-      <TaskNote task={task} setTask={setTask} />
+      <VoiceTasks onSavingChange={onSavingChange} task={task} setTask={setTask} onDone={onDone} onSubmit={onSave}
+        titleId="new-task-title" submitId="new-task-create">
       <fieldset><legend>коли</legend>
         <div className="task-days">
           {days.map(([label, offset]) => {
@@ -8067,7 +8030,7 @@ const DesktopNewTaskFields = ({ task, setTask, events, onCalendar, onSave, onDon
           <button type="button" key={color} aria-label={label} title={label} aria-pressed={task.color === color}
             onClick={() => update("color", color)} data-testid={`new-task-color-${color}`}><i style={{ background: M_TASK_COLOR_MAP[color] }} /></button>)}</div>
       </details>
-      <button type="button" className="task-create" disabled={task._dictatingNote || !task.title.trim()} onClick={onSave} data-testid="new-task-create">створити завдання</button>
+      </VoiceTasks>
     </div>
   );
 };
@@ -8096,6 +8059,7 @@ const DesktopDashboard = () => {
   // Day-off creation flow
   const [showDayOffDialog, setShowDayOffDialog] = useState(false);
   const [currentMonth, setCurrentMonth] = useState(new Date());
+  const [savingList, setSavingList] = useState(false);
   const [showTaskDialog, setShowTaskDialog] = useState(false);
   const [showSMMTaskDialog, setShowSMMTaskDialog] = useState(false);
   const [dialogColumnName, setDialogColumnName] = useState("");
@@ -8824,12 +8788,9 @@ const DesktopDashboard = () => {
     const handleKeyDown = (e) => {
       if (e.defaultPrevented || showEditCalendar || showTaskCalendar || showSMMCalendar) return;
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-        if (showTaskDialog && newTask.title.trim()) {
+        if (showTaskDialog || showSMMTaskDialog) {
           e.preventDefault();
-          handleCreateTask();
-        } else if (showSMMTaskDialog && newSMMTask.title.trim()) {
-          e.preventDefault();
-          handleCreateSMMTask();
+          document.querySelector(".dsk-create-dialog .vt-submit")?.click();
         } else if (showEditStandaloneDialog && editingStandaloneTask?.title?.trim()) {
           e.preventDefault();
           handleSaveStandaloneTask();
@@ -9095,9 +9056,9 @@ const DesktopDashboard = () => {
       </Dialog>
 
       {/* Dialogs */}
-      <Dialog open={showTaskDialog} onOpenChange={setShowTaskDialog}>
-        <DialogContent className="dsk-task-dialog dsk-create-dialog">
-          <DesktopNewTaskFields onDone={() => setShowTaskDialog(false)} task={newTask} setTask={setNewTask} events={events}
+      <Dialog open={showTaskDialog} onOpenChange={value => { if (!savingList) setShowTaskDialog(value); }}>
+        <DialogContent hideClose={savingList} className="dsk-task-dialog dsk-create-dialog">
+          <DesktopNewTaskFields onSavingChange={setSavingList} onDone={() => setShowTaskDialog(false)} task={newTask} setTask={setNewTask} events={events}
             onCalendar={() => setShowTaskCalendar(true)} onSave={handleCreateTask} />
         </DialogContent>
       </Dialog>
@@ -9271,9 +9232,9 @@ const DesktopDashboard = () => {
         )}
       </FullscreenModal>
 
-      <Dialog open={showSMMTaskDialog} onOpenChange={setShowSMMTaskDialog}>
-        <DialogContent className="dsk-task-dialog dsk-create-dialog">
-          <DesktopNewTaskFields onDone={() => setShowSMMTaskDialog(false)} task={{ ...newSMMTask, type: "smm" }} setTask={setNewSMMTask} events={events}
+      <Dialog open={showSMMTaskDialog} onOpenChange={value => { if (!savingList) setShowSMMTaskDialog(value); }}>
+        <DialogContent hideClose={savingList} className="dsk-task-dialog dsk-create-dialog">
+          <DesktopNewTaskFields onSavingChange={setSavingList} onDone={() => setShowSMMTaskDialog(false)} task={{ ...newSMMTask, type: "smm" }} setTask={setNewSMMTask} events={events}
             onCalendar={() => setShowSMMCalendar(true)} onSave={handleCreateSMMTask} />
         </DialogContent>
       </Dialog>
