@@ -157,3 +157,24 @@
   .ev-layout .ev-work .task-item .text-sm { font-size:15px; }
   .ev-layout .ev-work .task-item .text-xs { font-size:13px; }
 }
+
+.ev-metrics button,.m-ui .m-metrics[data-testid="detail-metrics"] button {
+  position:relative; cursor:pointer; text-align:left; display:flex; flex-direction:column; align-items:flex-start;
+  padding-bottom:24px;
+}
+.ev-arrow { position:absolute; bottom:5px; left:calc(50% - 8px); }
+.m-metrics button[aria-expanded=true] .ev-arrow { transform:rotate(180deg); }
+.m-ui .m-metrics[data-testid="detail-metrics"] button {
+  background:var(--m-card); border-radius:20px; padding:14px 10px 24px 14px; min-width:0;
+}
+.m-ui .m-metrics[data-testid="detail-metrics"] button[aria-expanded=true] { background:var(--garden-moss); }
+.m-ui .m-metrics[data-testid="detail-metrics"] button:focus-visible { outline:2px solid var(--garden-lime); }
+.ev-description .ev-clamp { max-block-size:2lh; overflow-wrap:anywhere; }
+@media(min-width:1024px) {
+  .sensa-home .ev-layout.ev-summary-only { grid-template-columns:minmax(0,720px); justify-content:center; }
+}
+@media(max-width:359px) {
+  .m-ui .m-metrics[data-testid="detail-metrics"] > :is(div,button) { padding-inline:8px; }
+  .m-ui .m-metrics[data-testid="detail-metrics"] .m-n { font-size:23px; }
+  .m-ui .m-metrics[data-testid="detail-metrics"] .m-c { font-size:12px; }
+}
