@@ -1660,5 +1660,7 @@ GET з `event_id=event-123` повертає масив відповідей з�
 **Статус:** 🟡 in-progress · чат: EV-007 · Учасники події
 **Призначив:** Во 30.12.2026.
 **ТЗ Во.** Переробити список, який відкривається зі статистики учасників події. Імʼя та прізвище, фактична сума, спосіб лише іконкою (Altegio, банка mono, готівка, немає оплати). Клік по рядку відкриває повну картку учасника в базі. Зберегти кількість місць.
-**Файли:** frontend/src/App.js, frontend/src/components/EventParticipants.js, frontend/src/components/EventParticipants.css, frontend/src/components/ParticipantProfile.js, frontend/src/components/EventParticipants.test.js, backend/server.py, backend/tests/test_event_participants.py, BACKLOG.md.
+**Файли:** frontend/src/assets/altegio.png, frontend/src/assets/monobank.png, frontend/src/App.js, frontend/src/components/EventParticipants.js, frontend/src/components/EventParticipants.css, frontend/src/components/ParticipantProfile.js, frontend/src/components/EventParticipants.test.js, backend/server.py, backend/tests/test_event_participants.py, BACKLOG.md.
 **Уточнення:** джерело для банки mono й адреса бази. У main 7ed474c окремої сторінки бази не знайдено. До погодження нового вигляду—локальний фрагмент на тестових даних.
+
+**Уточнення Во 30.12.** Офіційні логотипи Altegio та monobank. Використати чинну тему «Порядку».
