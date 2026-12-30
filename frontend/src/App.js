@@ -1152,33 +1152,14 @@ function EventDescription({text}) {
   </div>;
 }
 
-function EventTaskBoard({children}) {
-  const [filter, setFilter] = useState("");
-  const count = panel => panel.props.tasks.filter(task => !task.completed).length;
-  const total = children.reduce((sum,panel) => sum + count(panel), 0);
-  const visible = children.filter(panel => filter ? panel.props.title === filter : panel.props.tasks.length);
-  return <section className="ev-work" aria-label="задачі події">
-    <div className="ev-roles" role="group" aria-label="задачі за ролями">
-      {[["",total], ...children.map(panel => [panel.props.title,count(panel)])].map(([key,n]) =>
-        <button key={key} type="button" aria-pressed={filter===key} onClick={()=>setFilter(key)}>
-          {key || "усі"} <span>{n}</span>
-        </button>)}
-    </div>
-    <div className="ev-task-groups" key={filter}>
-      {visible.some(panel=>panel.props.tasks.length) ? visible : <p className="ev-empty">Задач поки немає.</p>}
-    </div>
-  </section>;
-}
-
 const EventTaskColumn = ({ title, tasks, panelClass = "panel-sand", colorCls = "", onToggle }) => (
   <div className={`desktop-column work-panel event-task-panel ${panelClass}`}>
-    <div className="ev-role-heading">{title}<span>{tasks.filter(t=>t.completed).length} / {tasks.length} виконано</span></div>
+    <div className="px-4 py-3 font-semibold">{title}</div>
     <div className="column-content">
-      {[false, true].map(done => {
+      {[true, false].map(done => {
         const group = tasks.filter(task => task.completed === done);
-        if (!group.length) return null;
         return <section key={String(done)} aria-label={done ? "виконано" : "відкриті"}>
-          <h3 className="sr-only">{done ? "виконано" : "відкриті"} · {group.length}</h3>
+          <h3 className="text-xs text-secondary py-2">{done ? "виконано" : "відкриті"} · {group.length}</h3>
           {group.map(task => {
             const Icon = getIconComponent(task.icon);
             const schedule = targetingSchedule(task.id, task.date, task.condition);
@@ -3329,11 +3310,11 @@ const EventDetailPage = () => {
           </div>
         </div>
 
-        {desktopTasks && <EventTaskBoard key={event.id}>
+        {desktopTasks && <>
           <EventTaskColumn title="менеджер" tasks={managementTasks} colorCls="" onToggle={handleToggleTask} />
           <EventTaskColumn title="smm" panelClass="panel-moss" tasks={smmTasks} colorCls="emerald" onToggle={handleToggleSMMTask} />
           <EventTaskColumn title="во" tasks={marketingTasks} colorCls="orange" onToggle={handleToggleMarketingTask} />
-        </EventTaskBoard>}
+        </>}
       </div>
 
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
@@ -9181,7 +9162,7 @@ const DesktopDashboard = () => {
       {/* Event Detail Fullscreen */}
       <FullscreenModal isOpen={showEventDetail} onClose={() => closeEventDetail()} title={selectedEvent?.title || "подія"}>
         {selectedEvent && (
-          <div className="desktop-columns-4 ev-layout">
+          <div className="desktop-columns-4">
             {/* Column 1 - Event Info */}
             <div className="desktop-column">
               <div className="px-4 py-3 flex items-center justify-between gap-2 relative">
@@ -9308,7 +9289,6 @@ const DesktopDashboard = () => {
               </div>
             </div>
 
-            <EventTaskBoard key={selectedEvent.id}>
             <EventTaskColumn title="менеджер" tasks={eventColumnTasks(selectedEvent, allTaskDefs.management || [], "reminders", "completed_tasks")} onToggle={handleToggleTaskInPopup} />
             <EventTaskColumn title="smm" panelClass="panel-moss" tasks={eventColumnTasks(selectedEvent, allTaskDefs.smm || [], "smm_tasks", "completed_smm_tasks")} onToggle={handleToggleSMMTaskInPopup} />
             <EventTaskColumn title="во" tasks={eventColumnTasks(selectedEvent, allTaskDefs.marketing || [], "marketing_tasks", "completed_marketing_tasks")}
@@ -9320,7 +9300,6 @@ const DesktopDashboard = () => {
                   setSelectedEvent(r.data);
                 } catch { toast.error("помилка"); }
               }} />
-            </EventTaskBoard>}
           </div>
         )}
       </FullscreenModal>
