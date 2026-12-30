@@ -1,5 +1,7 @@
 import { useState, useEffect, useLayoutEffect, createContext, useContext, useCallback, useMemo, useRef } from "react";
 import { useMoneyFx } from "./moneyFx";
+import EventParticipants, {useRoster} from "./components/EventParticipants";
+import ParticipantProfile from "./components/ParticipantProfile";
 import "@/App.css";
 import "@/mobile.css";
 import "@/desktop.css";
@@ -607,34 +609,6 @@ const EarlyBirdTiers = ({ tiers, onChange, eventDate, regularPrice }) => {
   );
 };
 
-function EventParticipants({ eventId }) {
-  const [open, setOpen] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState(null);
-  useEffect(() => {
-    if (!open) return;
-    const controller = new AbortController();
-    setResult(null);
-    axios.get(`${API}/events/${eventId}/participants`, { signal: controller.signal })
-      .then(({ data }) => setResult({ rows: data.participants }))
-      .catch(error => {
-        if (!controller.signal.aborted) setResult({ error: getApiErrorMessage(error, "Не вдалося отримати список учасників.") });
-      });
-    return () => controller.abort();
-  }, [eventId, open, attempt]);
-  return <section className="py-2 text-sm">
-    <button type="button" className="underline" aria-expanded={open} onClick={() => setOpen(!open)}>
-      {open ? "сховати список учасників" : "показати список учасників"}
-    </button>
-    {open && <div className="mt-2" role="status">
-      {!result ? "завантажую…" : result.error ? <>{result.error} <button type="button" className="underline" onClick={() => setAttempt(n => n + 1)}>повторити</button></>
-        : !result.rows.length ? "Записів на подію немає." : <ul>{result.rows.map(person => <li key={person.id} className="py-1">
-          {person.name || "Ім’я не вказано"} · місць: {person.seats} · {person.paid ? "оплачено" : "оплату не підтверджено"}
-        </li>)}</ul>}
-    </div>}
-  </section>;
-}
-
 const getAltegioActivityUrl = async (eventId) => {
   const response = await api.getEventAltegioUrl(eventId);
   const url = response.data?.activity_url;
@@ -677,6 +651,11 @@ const copyTextToClipboard = async (text) => {
   document.body.removeChild(textarea);
 };
 
+
+const openRoster = (e, navigate, id) => {
+  e.stopPropagation();
+  navigate(`/event/${encodeURIComponent(id)}/view?participants=1`);
+};
 
 const getBookedCount = (event) => Number(event?.altegio_booked_count ?? event?.booked_count ?? 0) || 0;
 const isRegularSeriesEvent = (event) => Boolean(event?.source_event_id || event?.event_type === "regular");
@@ -2126,7 +2105,7 @@ const Dashboard = ({ initialTab, footer = null }) => {
                 </div>
                 <EventArchiveIcon event={event} today={today} />
                 {event.altegio_booked_count != null && (
-                  <div className="text-right">
+                  <div onClick={e => openRoster(e, navigate, event.id)} className="text-right">
                     <span className={`text-base font-bold ${getBookingColorClass(getBookingStatusColor(event))}`}>{event.altegio_booked_count}</span>
                     <span className="text-xs text-secondary">/{event.spots}</span>
                   </div>
@@ -2146,7 +2125,7 @@ const Dashboard = ({ initialTab, footer = null }) => {
               <div className="m-hero-title">{nextEvent.title}</div>
               {nextEventMeta.hasBooking ? (
                 <>
-                  <div className="m-hero-nums">
+                  <div onClick={eClick => openRoster(eClick, navigate, nextEvent.id)} className="m-hero-nums">
                     <div className="m-hero-big"><span className={nextEventMeta.booked === 0 ? 'm-hero-zero' : ''}>{nextEventMeta.booked}</span><span className="m-hero-of">/{nextEventMeta.spots}</span></div>
                     <span className="m-hero-sub" style={{ paddingBottom: 4 }}>записались</span>
                   </div>
@@ -2606,7 +2585,7 @@ const EventsPage = () => {
     const has = event.altegio_booked_count !== undefined && event.altegio_booked_count !== null;
     const n = has ? Number(event.altegio_booked_count) || 0 : null;
     return (
-      <div className="m-b" aria-label={has ? `записались ${n} з ${spots}` : `місць ${spots}`}>
+      <div onClick={eClick => openRoster(eClick, navigate, event.id)} className="m-b" aria-label={has ? `записались ${n} з ${spots}` : `місць ${spots}`}>
         {n === null ? <span className="m-faint">—</span> : <span className={n === 0 ? "m-red" : ""}>{n}</span>}
         <span className="m-faint">/{spots}</span>
       </div>
@@ -2838,6 +2817,7 @@ const EventDetailPage = () => {
   const location = useLocation();
   const pathParts = location.pathname.split("/");
   const eventId = pathParts[pathParts.length - 2]; // /event/{id}/view
+  const [rosterOpen, toggleRoster] = useRoster(eventId);
   const [event, setEvent] = useState(null);
   const [loading, setLoading] = useState(true);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -2987,9 +2967,6 @@ const EventDetailPage = () => {
   if (loading) return <div className="animate-fade-in p-4"><p className="text-secondary text-center py-12">завантажую...</p></div>;
   if (!event) return null;
 
-  const bookingColor = getBookingStatusColor(event);
-  const colorClass = getBookingColorClass(bookingColor);
-
   const managementDefs = allTaskDefs.management?.length ? allTaskDefs.management : settings?.reminder_types || [];
   const managementTasks = eventColumnTasks(event, managementDefs, "reminders", "completed_tasks");
   const smmTasks = eventColumnTasks(event, allTaskDefs.smm || [], "smm_tasks", "completed_smm_tasks");
@@ -3124,15 +3101,17 @@ const EventDetailPage = () => {
               <div className="m-n m-n-28">{activeTier ? activeTier.price : event.price}<span className="m-ev-unit"> ₴</span></div>
               <div className="m-c" style={{ marginTop: 2 }}>{activeTier ? `до ${fmtDay(activeTier.until)}, далі ${regularPrice}` : "ціна"}</div>
             </div>
-            <div>
+            <div><button type="button" className="w-full text-left" aria-expanded={rosterOpen} onClick={toggleRoster}>
               <div className="m-n m-n-28"><span className={bookedN === 0 ? "m-red" : ""}>{bookedN ?? "—"}</span><span className="m-faint">/{spots}</span></div>
               <div className="m-c" style={{ marginTop: 2 }}>записались</div>
-            </div>
+            </button></div>
             <div>
               <div className="m-n m-n-28">{doneAll}<span className="m-faint">/{allTasks.length}</span></div>
               <div className="m-c" style={{ marginTop: 2 }}>задач виконано</div>
             </div>
           </div>
+
+          {rosterOpen && <EventParticipants key={event.id} event={event} endpoint={API} embedded />}
 
           <div role="tablist" aria-label="задачі ролі" className="m-tabs" style={{ marginTop: 24 }}>
             {roles.map(r => (
@@ -3185,7 +3164,6 @@ const EventDetailPage = () => {
             </>
           )}
 
-          <EventParticipants key={event.id} eventId={event.id} />
           <div className="m-list" style={{ marginTop: 20 }} data-testid="detail-sync">
             <div className="m-row">
               <span className={`m-dot${altegioIssue ? " m-dot--warn" : event.altegio_last_sync ? "" : " m-dot--idle"}`} />
@@ -3280,17 +3258,9 @@ const EventDetailPage = () => {
             {event.description && <p className="text-sm">{event.description}</p>}
             <div className="space-y-2">
               <div className="flex justify-between"><span className="text-sm text-secondary">ціна</span><span className="font-semibold">{event.price} ₴</span></div>
-              <div className="flex justify-between items-center">
-                <span className="text-sm text-secondary">місць</span>
-                {(event.altegio_booked_count !== null && event.altegio_booked_count !== undefined) ? (
-                  <span className={`font-bold text-lg ${colorClass}`}>{event.altegio_booked_count}/{event.spots ?? "—"}</span>
-                ) : (
-                  <span className="font-semibold">{event.spots ?? "—"}</span>
-                )}
-              </div>
+              <EventParticipants key={event.id} event={event} endpoint={API} />
             </div>
             <div className="space-y-2 pt-2 border-t border-[#E8E5DC]">
-              <EventParticipants key={event.id} eventId={event.id} />
               <p className="text-xs text-secondary">синхронізація</p>
               <div className="grid grid-cols-2 gap-2">
                 <button className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg border text-xs hover:bg-gray-50" onClick={handleExportCalendar} disabled={exporting}>
@@ -5613,7 +5583,7 @@ const MobileCalendar = () => {
                     <span className="m-b m-ellipsis" style={{ display: 'block' }}>{e.title}</span>
                     <span className="m-c">{[e.end_time ? `до ${e.end_time}` : null, e.price ? `${e.price} ₴` : null].filter(Boolean).join(' · ')}</span>
                   </span>
-                  <span className="m-set-num" style={{ fontWeight: 700 }}>{hasB ? <><span className={booked === 0 ? 'm-red' : ''}>{booked}</span><span className="m-faint">/{spots}</span></> : <span className="m-faint">—/{spots}</span>}</span>
+                  <span onClick={eClick => openRoster(eClick, navigate, e.id)} className="m-set-num" style={{ fontWeight: 700 }}>{hasB ? <><span className={booked === 0 ? 'm-red' : ''}>{booked}</span><span className="m-faint">/{spots}</span></> : <span className="m-faint">—/{spots}</span>}</span>
                 </button>
               );
             })}
@@ -9009,7 +8979,7 @@ const DesktopDashboard = () => {
                         <span className="dsk-ev-sub">{UK_WEEKDAYS_SHORT[evDate.getDay()]}, {evDate.getDate()} {UK_MONTHS[evDate.getMonth()]}{event.start_time ? ` · ${event.start_time}` : ""}</span>
                       </span>
                       <EventArchiveIcon event={event} today={today} />
-                      <span className="dsk-ev-cnt"><span className={booked === 0 ? "is-zero" : ""}>{booked ?? "—"}</span><span className="dsk-ev-of">/{spots}</span></span>
+                      <span onClick={eClick => openRoster(eClick, navigate, event.id)} className="dsk-ev-cnt"><span className={booked === 0 ? "is-zero" : ""}>{booked ?? "—"}</span><span className="dsk-ev-of">/{spots}</span></span>
                     </button>
                   );
                 })}
@@ -9243,17 +9213,7 @@ const DesktopDashboard = () => {
                       <span className="text-secondary text-sm">ціна</span>
                       <span className="font-medium">{selectedEvent.price} ₴</span>
                     </div>
-                    <div className="flex justify-between items-center py-2 border-b border-[#E8E5DC]">
-                      <span className="text-secondary text-sm">учасники</span>
-                      {(selectedEvent.altegio_booked_count !== null && selectedEvent.altegio_booked_count !== undefined) ? (
-                        <span className={`font-bold ${getBookingColorClass(getBookingStatusColor(selectedEvent))}`}>
-                          {selectedEvent.altegio_booked_count}/{selectedEvent.spots ?? "—"}
-                        </span>
-                      ) : (
-                        <span className="font-medium">—</span>
-                      )}
-                    </div>
-                    <EventParticipants key={selectedEvent.id} eventId={selectedEvent.id} />
+                    <EventParticipants key={selectedEvent.id} event={selectedEvent} endpoint={API} />
                     <TaskDraftsSection eventId={selectedEvent.id} />
                     {selectedEvent.description && (
                       <div className="py-2">
@@ -12441,7 +12401,7 @@ const EventsDesktopExpanded = () => {
                     </div>
                     <EventArchiveIcon event={event} today={today} />
                     {event.altegio_booked_count != null && (
-                      <div className="text-right">
+                      <div onClick={e => openRoster(e, navigate, event.id)} className="text-right">
                         <span className={`text-sm font-bold ${getBookingColorClass(getBookingStatusColor(event))}`}>
                           {event.altegio_booked_count}/{event.spots ?? "—"}
                         </span>
@@ -12482,17 +12442,7 @@ const EventsDesktopExpanded = () => {
                       <span className="text-secondary text-sm">ціна</span>
                       <span className="font-medium">{selectedEvent.price} ₴</span>
                     </div>
-                    <div className="flex justify-between items-center py-2 border-b border-[#E8E5DC]">
-                      <span className="text-secondary text-sm">учасники</span>
-                      {(selectedEvent.altegio_booked_count !== null && selectedEvent.altegio_booked_count !== undefined) ? (
-                        <span className={`font-bold ${getBookingColorClass(getBookingStatusColor(selectedEvent))}`}>
-                          {selectedEvent.altegio_booked_count}/{selectedEvent.spots ?? "—"}
-                        </span>
-                      ) : (
-                        <span className="font-medium">—</span>
-                      )}
-                    </div>
-                    <EventParticipants key={selectedEvent.id} eventId={selectedEvent.id} />
+                    <EventParticipants key={selectedEvent.id} event={selectedEvent} endpoint={API} />
                     <TaskDraftsSection eventId={selectedEvent.id} />
                     {selectedEvent.description && (
                       <div className="py-2">
@@ -13075,6 +13025,7 @@ function App() {
               <Route path="/event/new" element={<EventForm />} />
               <Route path="/event/:id" element={<EventForm />} />
               <Route path="/event/:id/view" element={<EventDetailPage />} />
+              <Route path="/base/:eventId/:recordId" element={<ParticipantProfile endpoint={API} />} />
               <Route path="/money" element={<MoneyPage />} />
               <Route path={MONEY_ENTRY_PATH} element={<MoneyEntryPage />} />
               <Route path="/stats" element={<StatsPage />} />

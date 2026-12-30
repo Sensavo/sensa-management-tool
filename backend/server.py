@@ -1,5 +1,5 @@
 import sys
-from fastapi import FastAPI, APIRouter, HTTPException, Query, Request
+from fastapi import FastAPI, APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -8880,11 +8880,13 @@ class AltegioClient:
         result = await self.get_records_result(date_from=date_from, date_to=date_to, count=count)
         return result.get("data", [])
 
-    async def get_records_result(self, date_from: str = None, date_to: str = None, count: int = 500, page: int = 1):
+    async def get_records_result(self, date_from: str = None, date_to: str = None, count: int = 500, page: int = 1, *, client_id=None):
         """Same as get_records, but preserves the error for callers that must
         distinguish «no bookings» from «we could not ask»."""
         url = f"{self.base_url}/records/{self.company_id}"
         params = {"count": count, "page": page}
+        if client_id:
+            params["client_id"] = client_id
         if date_from:
             params["start_date"] = date_from
         if date_to:
@@ -9665,9 +9667,8 @@ async def push_single_event_to_altegio(event_id: str):
     }
 
 
-@api_router.get("/events/{event_id}/participants")
-async def list_event_participants(event_id: str):
-    event = await db.events.find_one({"id": event_id}, {"date": 1, "altegio_id": 1, "altegio_activity_id": 1})
+async def _participant_records(event_id: str):
+    event = await db.events.find_one({"id": event_id}, {"title": 1, "date": 1, "altegio_id": 1, "altegio_activity_id": 1})
     if not event:
         raise HTTPException(status_code=404, detail="Подію не знайдено.")
     activity = event.get("altegio_id") or event.get("altegio_activity_id")
@@ -9690,11 +9691,193 @@ async def list_event_participants(event_id: str):
         for row in rows:
             if row.get("deleted") or str(row.get("activity_id")) != str(activity):
                 continue
-            participants.append({"id": row["id"], "name": (row.get("client") or {}).get("name"),
-                                 "seats": _record_seats(row), "paid": _record_payment_state(row) == "full"})
+            participants.append(row)
         if len(rows) < 200:
-            return {"participants": participants}
+            return event, participants
         page += 1
+
+
+def _participant_name(client):
+    name = str(client.get("name") or "").strip()
+    surname = str(client.get("surname") or "").strip()
+    if surname and surname.casefold() not in name.casefold().split():
+        name = f"{name} {surname}".strip()
+    return name
+
+
+def _payment_method(tx):
+    account = str((tx.get("account") or {}).get("title") or "").strip().casefold()
+    if account in ("еквайринг monobank", "altegio"):
+        return "altegio"
+    jars = {"банка mono", "банка monobank", "монобанка", "банка моно", "mono jar"}
+    if account in jars or str(tx.get("comment") or "").strip().casefold() in jars:
+        return "jar"
+    if account in ("основна каса", "готівка"):
+        return "cash"
+    return None
+
+
+def _shared_documents(records):
+    references = {}
+    for row in records:
+        if row.get("document_id"):
+            key = (str((row.get("client") or {}).get("id") or ""), str(row["document_id"]))
+            references.setdefault(key, set()).add(str(row["id"]))
+    return {key for key, ids in references.items() if len(ids) > 1}
+
+
+def _participant_payment(record, transactions, shared=()):
+    # A deposit is not an event payment without an explicit document or booking link.
+    rid = str(record["id"])
+    cid = str((record.get("client") or {}).get("id") or "")
+    document = str(record.get("document_id") or "")
+    linked = {}
+    unlinked_deposit = False
+    for tx in transactions or []:
+        if tx.get("deleted"):
+            continue
+        owner = str((tx.get("client") or {}).get("id") or "")
+        if owner and owner != cid:
+            continue
+        ref = str(tx.get("record_id") or "")
+        if ref == "0":
+            ref = ""
+        if ref == rid or (not ref and document not in ("", "0") and cid and owner == cid
+                          and str(tx.get("document_id")) == document):
+            if not ref and (cid, document) in shared:
+                return None, None
+            if tx.get("id") and tx.get("sold_item_type") in (None, "", "service", "deposit_topup"):
+                linked[tx["id"]] = tx
+        elif not ref and cid and owner == cid and tx.get("sold_item_type") == "deposit_topup":
+            unlinked_deposit = True
+    state = _record_payment_state(record)
+    try:
+        amount = float(record.get("paid_amount"))
+        if not math.isfinite(amount) or amount < 0:
+            amount = None
+    except (TypeError, ValueError):
+        amount = None
+    method = None
+    if linked:
+        try:
+            cents = sum(round(float(tx["amount"]) * 100) for tx in linked.values())
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None, None
+        if cents < 0 or (amount and round(amount * 100) != cents):
+            return None, None
+        amount = cents / 100
+        methods = {_payment_method(tx) for tx in linked.values()}
+        if len(methods) == 1:
+            method = methods.pop()
+    if not amount:
+        if state == "none" and transactions is not None and not unlinked_deposit:
+            return 0, "none"
+        return None, None
+    return round(amount, 2), method
+
+
+async def _participant_transactions(records, day):
+    if not records:
+        return []
+    created = [str(r.get("create_date") or "")[:10] for r in records]
+    start = min([day] + [d for d in created if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)])
+    if not all(created):
+        start = min(start, (date.fromisoformat(day) - timedelta(days=120)).isoformat())
+    end = max(day, _today_kyiv())
+    url = f"{altegio_client.base_url}/transactions/{altegio_client.company_id}"
+    rows = []
+    seen = set()
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            for page in range(1, 31):
+                response = await client.get(url, headers=altegio_client.get_v2_headers(),
+                    params={"start_date": start, "end_date": end, "count": 200, "page": page})
+                if response.status_code != 200:
+                    return None
+                body = response.json()
+                part = body.get("data")
+                if not isinstance(part, list) or body.get("success") is False:
+                    return None
+                for tx in part:
+                    if not tx.get("id") or tx["id"] in seen:
+                        return None
+                    seen.add(tx["id"])
+                    rows.append(tx)
+                total = (body.get("meta") or {}).get("total_count")
+                if not part and total is not None and len(rows) < int(total):
+                    return None
+                if (total is None and len(part) < 200) or (total is not None and len(rows) >= int(total)):
+                    return rows
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        return None
+    return None
+
+
+def _participant_row(row, transactions, shared=()):
+    amount, method = _participant_payment(row, transactions, shared)
+    return {"id": row["id"], "name": _participant_name(row.get("client") or {}),
+            "seats": _record_seats(row), "paid": _record_payment_state(row) == "full",
+            "amount": amount, "method": method}
+
+
+@api_router.get("/events/{event_id}/participants")
+async def list_event_participants(event_id: str, response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+    event, records = await _participant_records(event_id)
+    transactions = await _participant_transactions(records, event["date"][:10])
+    shared = _shared_documents(records)
+    return {"participants": [_participant_row(r, transactions, shared) for r in records]}
+
+
+@api_router.get("/events/{event_id}/participants/{record_id}")
+async def participant_profile(event_id: str, record_id: str, response: Response, request: Request):
+    if getattr(request.state, "demo_grant_id", None):
+        raise HTTPException(status_code=403, detail="Картка недоступна в деморежимі.")
+    response.headers["Cache-Control"] = "private, no-store"
+    event, records = await _participant_records(event_id)
+    current = next((r for r in records if str(r["id"]) == record_id), None)
+    if current is None:
+        raise HTTPException(status_code=404, detail="Запис не знайдено.")
+    client = current.get("client") or {}
+    cid = client.get("id")
+    history = {record_id: current}
+    complete = False
+    if cid:
+        try:
+            for page in range(1, 11):
+                result = await altegio_client.get_records_result(count=100, page=page, client_id=cid)
+                if not result["ok"]:
+                    break
+                entries = result["data"]
+                if any(str((r.get("client") or {}).get("id")) != str(cid) for r in entries):
+                    break
+                for r in entries:
+                    if r.get("id") and not r.get("deleted"):
+                        history.setdefault(str(r["id"]), r)
+                if len(entries) < 100:
+                    complete = bool(entries)
+                    break
+        except (httpx.HTTPError, ValueError, TypeError):
+            pass
+    day = event["date"][:10]
+    # Request one transaction window for the current booking and recent visits.
+    cutoff = (date.fromisoformat(day) - timedelta(days=120)).isoformat()
+    recent = [r for r in history.values() if r is current or str(r.get("date") or "")[:10] >= cutoff]
+    start = min([day] + [str(r["date"])[:10] for r in recent if r.get("date")])
+    transactions = await _participant_transactions(recent, start)
+    visits = []
+    shared = _shared_documents(records + list(history.values()))
+    for key, r in history.items():
+        item = _participant_row(r, transactions if r in recent else None, shared)
+        item.update(date=r.get("date") or day, current=key == record_id,
+                    title=event.get("title") if key == record_id else
+                    ", ".join(s["title"] for s in r.get("services") or [] if s.get("title")),
+                    attendance=r.get("attendance"))
+        visits.append(item)
+    return {"name": _participant_name(client), "phone": client.get("phone"), "email": client.get("email"),
+            "birthday": client.get("birth_date") or client.get("birthday"),
+            "visits": sorted(visits, key=lambda v: (v["current"], v["date"]), reverse=True),
+            "history_available": complete}
 
 
 @api_router.get("/altegio/event/{event_id}/bookings")
