@@ -1,10 +1,10 @@
 import React from "react";
 import {useLocation, useNavigate, useParams} from "react-router-dom";
-import {Method, money, useParticipantData} from "./EventParticipants";
+import {BookingMethod, money, useParticipantData} from "./EventParticipants";
 
 const dateLabel = raw => String(raw || "").slice(0,10).split("-").reverse().join(".");
 
-export default function ParticipantProfile({endpoint}) {
+export default function ParticipantProfile({endpoint, actor}) {
   const {eventId, recordId} = useParams();
   const navigate = useNavigate();
   const {state} = useLocation();
@@ -22,7 +22,7 @@ export default function ParticipantProfile({endpoint}) {
       {client.visits.map(v=><div className="ev-visit" key={v.id}>
         <div><small>{dateLabel(v.date)} · місць {v.seats}{v.attendance === 1 ? " · відвідано" : v.attendance === -1 ? " · пропуск" : ""}</small>
           {v.title || "Подія"}</div>
-        <span className="ev-sum">{money(v.amount)}</span><Method method={v.method}/>
+        <span className="ev-sum">{money(v.amount)}</span><BookingMethod booking={v} actor={actor}/>
       </div>)}
       {!client.history_available && <small>Повна історія недоступна.</small>}
     </>}

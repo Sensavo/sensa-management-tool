@@ -9668,7 +9668,7 @@ async def push_single_event_to_altegio(event_id: str):
 
 
 async def _participant_records(event_id: str):
-    event = await db.events.find_one({"id": event_id}, {"title": 1, "date": 1, "altegio_id": 1, "altegio_activity_id": 1})
+    event = await db.events.find_one({"id": event_id}, {"title": 1, "price": 1, "date": 1, "altegio_id": 1, "altegio_activity_id": 1})
     if not event:
         raise HTTPException(status_code=404, detail="Подію не знайдено.")
     activity = event.get("altegio_id") or event.get("altegio_activity_id")
@@ -9707,11 +9707,8 @@ def _participant_name(client):
 
 def _payment_method(tx):
     account = str((tx.get("account") or {}).get("title") or "").strip().casefold()
-    if account in ("еквайринг monobank", "altegio"):
+    if account in ("розрахунковий рахунок", "altegio") or account.startswith("еквайринг "):
         return "altegio"
-    jars = {"банка mono", "банка monobank", "монобанка", "банка моно", "mono jar"}
-    if account in jars or str(tx.get("comment") or "").strip().casefold() in jars:
-        return "jar"
     if account in ("основна каса", "готівка"):
         return "cash"
     return None
@@ -9726,8 +9723,53 @@ def _shared_documents(records):
     return {key for key, ids in references.items() if len(ids) > 1}
 
 
-def _participant_payment(record, transactions, shared=()):
-    # A deposit is not an event payment without an explicit document or booking link.
+def _deposit_matches(records, transactions, event):
+    """Match only unique online top-ups near booking time. Never change the ledger."""
+    def moment(raw):
+        text = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", str(raw or "").replace("Z", "+00:00"))
+        try:
+            stamp = datetime.fromisoformat(text)
+            return stamp if stamp.tzinfo else stamp.replace(tzinfo=_telegram_tz())
+        except ValueError:
+            return None
+
+    reserved = {(str((r.get("client") or {}).get("id") or ""), str(r["document_id"]))
+                for r in records if str(r.get("document_id") or "0") != "0"}
+    candidates = {}
+    counts = {}
+    for tx in transactions or []:
+        if (tx.get("deleted") or tx.get("sold_item_type") != "deposit_topup"
+                or str(tx.get("record_id") or "0") != "0" or _payment_method(tx) != "altegio"):
+            continue
+        cid = str((tx.get("client") or {}).get("id") or "")
+        paid_at = moment(tx.get("date"))
+        if not cid or not paid_at or (cid, str(tx.get("document_id"))) in reserved:
+            continue
+        try:
+            cents = round(float(tx["amount"]) * 100)
+        except (KeyError, ValueError, TypeError, OverflowError):
+            continue
+        for r in records:
+            if str((r.get("client") or {}).get("id") or "") != cid:
+                continue
+            created = moment(r.get("create_date") or r.get("created_at"))
+            if not created or not -120 <= (paid_at - created).total_seconds() <= 1800:
+                continue
+            due = _record_amount_due(r)
+            if str(r.get("activity_id")) == str(event.get("altegio_id") or event.get("altegio_activity_id")):
+                price = float(event.get("price") or 0)
+                if not due or (due == price and _record_seats(r) > 1 and cents == round(price * _record_seats(r) * 100)):
+                    due = price * _record_seats(r)
+            if not math.isfinite(due) or due <= 0 or cents != round(due * 100):
+                continue
+            candidates.setdefault(r["id"], []).append(tx)
+            counts[tx["id"]] = counts.get(tx["id"], 0) + 1
+    return {rid: rows[0] for rid, rows in candidates.items()
+            if len(rows) == 1 and counts[rows[0]["id"]] == 1}
+
+
+def _participant_payment(record, transactions, shared=(), deposit=None):
+    # Direct record and document links take precedence over inferred deposits.
     rid = str(record["id"])
     cid = str((record.get("client") or {}).get("id") or "")
     document = str(record.get("document_id") or "")
@@ -9758,6 +9800,8 @@ def _participant_payment(record, transactions, shared=()):
     except (TypeError, ValueError):
         amount = None
     method = None
+    if not linked and deposit is not None:
+        linked[deposit["id"]] = deposit
     if linked:
         try:
             cents = sum(round(float(tx["amount"]) * 100) for tx in linked.values())
@@ -9813,8 +9857,9 @@ async def _participant_transactions(records, day):
     return None
 
 
-def _participant_row(row, transactions, shared=()):
-    amount, method = _participant_payment(row, transactions, shared)
+def _participant_row(row, transactions, shared=(), deposits=None):
+    deposit = (deposits or {}).get(row["id"])
+    amount, method = _participant_payment(row, transactions, shared, deposit)
     return {"id": row["id"], "name": _participant_name(row.get("client") or {}),
             "seats": _record_seats(row), "paid": _record_payment_state(row) == "full",
             "amount": amount, "method": method}
@@ -9826,7 +9871,8 @@ async def list_event_participants(event_id: str, response: Response):
     event, records = await _participant_records(event_id)
     transactions = await _participant_transactions(records, event["date"][:10])
     shared = _shared_documents(records)
-    return {"participants": [_participant_row(r, transactions, shared) for r in records]}
+    deposits = _deposit_matches(records, transactions, event)
+    return {"participants": [_participant_row(r, transactions, shared, deposits) for r in records]}
 
 
 @api_router.get("/events/{event_id}/participants/{record_id}")
@@ -9867,8 +9913,10 @@ async def participant_profile(event_id: str, record_id: str, response: Response,
     transactions = await _participant_transactions(recent, start)
     visits = []
     shared = _shared_documents(records + list(history.values()))
+    unique = {str(r["id"]): r for r in records + recent}
+    deposits = _deposit_matches(unique.values(), transactions, event)
     for key, r in history.items():
-        item = _participant_row(r, transactions if r in recent else None, shared)
+        item = _participant_row(r, transactions if r in recent else None, shared, deposits)
         item.update(date=r.get("date") or day, current=key == record_id,
                     title=event.get("title") if key == record_id else
                     ", ".join(s["title"] for s in r.get("services") or [] if s.get("title")),

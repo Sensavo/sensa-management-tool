@@ -3111,7 +3111,7 @@ const EventDetailPage = () => {
             </div>
           </div>
 
-          {rosterOpen && <EventParticipants key={event.id} event={event} endpoint={API} embedded />}
+          {rosterOpen && <EventParticipants key={event.id} event={event} endpoint={API} actor={demoMode ? null : getActorUser()} embedded />}
 
           <div role="tablist" aria-label="задачі ролі" className="m-tabs" style={{ marginTop: 24 }}>
             {roles.map(r => (
@@ -3258,7 +3258,7 @@ const EventDetailPage = () => {
             {event.description && <p className="text-sm">{event.description}</p>}
             <div className="space-y-2">
               <div className="flex justify-between"><span className="text-sm text-secondary">ціна</span><span className="font-semibold">{event.price} ₴</span></div>
-              <EventParticipants key={event.id} event={event} endpoint={API} />
+              <EventParticipants key={event.id} event={event} endpoint={API} actor={demoMode ? null : getActorUser()} />
             </div>
             <div className="space-y-2 pt-2 border-t border-[#E8E5DC]">
               <p className="text-xs text-secondary">синхронізація</p>
@@ -9213,7 +9213,7 @@ const DesktopDashboard = () => {
                       <span className="text-secondary text-sm">ціна</span>
                       <span className="font-medium">{selectedEvent.price} ₴</span>
                     </div>
-                    <EventParticipants key={selectedEvent.id} event={selectedEvent} endpoint={API} />
+                    <EventParticipants key={selectedEvent.id} event={selectedEvent} endpoint={API} actor={demoMode ? null : getActorUser()} />
                     <TaskDraftsSection eventId={selectedEvent.id} />
                     {selectedEvent.description && (
                       <div className="py-2">
@@ -12442,7 +12442,7 @@ const EventsDesktopExpanded = () => {
                       <span className="text-secondary text-sm">ціна</span>
                       <span className="font-medium">{selectedEvent.price} ₴</span>
                     </div>
-                    <EventParticipants key={selectedEvent.id} event={selectedEvent} endpoint={API} />
+                    <EventParticipants key={selectedEvent.id} event={selectedEvent} endpoint={API} actor={demoMode ? null : getActorUser()} />
                     <TaskDraftsSection eventId={selectedEvent.id} />
                     {selectedEvent.description && (
                       <div className="py-2">
@@ -13025,7 +13025,7 @@ function App() {
               <Route path="/event/new" element={<EventForm />} />
               <Route path="/event/:id" element={<EventForm />} />
               <Route path="/event/:id/view" element={<EventDetailPage />} />
-              <Route path="/base/:eventId/:recordId" element={<ParticipantProfile endpoint={API} />} />
+              <Route path="/base/:eventId/:recordId" element={<ParticipantProfile endpoint={API} actor={demoMode ? null : getActorUser()} />} />
               <Route path="/money" element={<MoneyPage />} />
               <Route path={MONEY_ENTRY_PATH} element={<MoneyEntryPage />} />
               <Route path="/stats" element={<StatsPage />} />

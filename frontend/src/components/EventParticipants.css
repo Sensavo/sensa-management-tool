@@ -72,3 +72,15 @@
 
 .ev-profile { max-height: calc(100dvh - 64px); overflow-y:auto; }
 .ev-roster .ev-person .ev-method { flex-shrink: 0; }
+
+.ev-person { position:relative; }
+.ev-person .ev-person-name { text-decoration:none; color:inherit; }
+.ev-person-name::after { content:""; position:absolute; inset:0; }
+.ev-person-name:focus-visible::after { outline:2px solid currentColor; outline-offset:1px; }
+.ev-roster .ev-switch {
+  position: relative; z-index: 1; display:grid; place-items:center;
+  width: 36px; height: 42px; margin: -6px -7px; padding:0;
+  cursor:pointer; border:0; background:none; border-radius:8px;
+}
+.ev-switch .ev-method { pointer-events:none; }
+.ev-switch:hover .ev-method { box-shadow:0 0 0 2px var(--ev-muted); }
