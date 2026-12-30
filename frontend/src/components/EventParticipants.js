@@ -1,10 +1,8 @@
 import axios from "axios";
-import {toast} from "sonner";
 import {Link, useSearchParams, useLocation} from "react-router-dom";
 import React, {useEffect, useState} from "react";
-import {Banknote, ChevronDown, ChevronRight, CircleMinus} from "lucide-react";
+import {ChevronDown, ChevronRight, CircleMinus} from "lucide-react";
 import altegioLogo from "../assets/altegio.png";
-import monoLogo from "../assets/monobank.png";
 import "./EventParticipants.css";
 
 const labels = {altegio:"Altegio", jar:"Банка mono", cash:"Готівка", none:"Немає оплати"};
@@ -13,11 +11,23 @@ export const money = value => value == null ? "—" : amount.format(value) + " �
 
 export function Method({method}) {
   if (!labels[method]) return <span aria-label="Спосіб невідомий" title="Спосіб невідомий">—</span>;
-  return <span className={"ev-method ev-" + method} role="img" aria-label={labels[method]} title={labels[method]}>
-    {method === "cash" && <Banknote size={16} aria-hidden/>}
+  return <span className={"ev-method ev-" + method} role="img" aria-label={labels[method]} title={method === "jar" || method === "cash" ? undefined : labels[method]}>
+    {(method === "cash" || method === "jar") && (
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none"
+        stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+        {method === "jar" ? <>
+          <rect x="5" y="2" width="10" height="3" rx="1.25"/>
+          <path d="M6.5 5v1L4 8.5V15a2.5 2.5 0 0 0 2.5 2.5h7A2.5 2.5 0 0 0 16 15V8.5L13.5 6V5"/>
+          <path d="M7 14.5h6M7 12h3"/>
+        </> : <>
+          <rect x="1.5" y="4.5" width="17" height="11" rx="2"/>
+          <circle cx="10" cy="10" r="2.5"/>
+          <path d="M4.5 10h.25m10.5 0h.25"/>
+        </>}
+      </svg>
+    )}
     {method === "none" && <CircleMinus size={15} aria-hidden/>}
     {method === "altegio" && <img src={altegioLogo} alt="" width="22" height="22" />}
-    {method === "jar" && <img src={monoLogo} alt="" width="22" height="22" />}
   </span>;
 }
 
@@ -33,14 +43,13 @@ export function BookingMethod({booking, actor}) {
     try {
       if (jar) localStorage.removeItem(key);
       else localStorage.setItem(key, "1");
-      setJar(!jar);
-      toast.message(jar ? "Готівка · лише в цьому браузері" : "Банка mono · лише в цьому браузері");
     } catch {
-      toast.error("Браузер не зберіг позначку.");
+      // Keep the visual toggle usable when browser storage is blocked.
     }
+    setJar(!jar);
   };
   return <button type="button" className="ev-switch" onClick={toggle} aria-pressed={jar}
-    aria-label={`${booking.name || "Учасник"} · ${action}`} title={action}>
+    aria-label={`${booking.name || "Учасник"} · ${action}`}>
     <Method method={jar ? "jar" : "cash"}/>
   </button>;
 }

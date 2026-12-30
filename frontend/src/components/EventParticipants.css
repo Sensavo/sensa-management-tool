@@ -32,6 +32,8 @@
   border-radius: 5px; background: #2b3034; color: #fff;
   overflow: hidden; box-shadow: 0 0 0 1px var(--ev-rule);
 }
+.ev-method.ev-cash { background: #443828; color: #f6dfae; }
+.ev-method.ev-jar { background: #503326; color: #ffb784; }
 .ev-method img { display: block; width: 22px; height: 22px; }
 .ev-none { color: var(--ev-alert); background: color-mix(in srgb, var(--ev-alert) 12%, transparent); }
 .ev-person:has(.ev-none) .ev-sum, .ev-visit:has(.ev-none) .ev-sum { color: var(--ev-alert); }
