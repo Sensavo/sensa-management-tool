@@ -2849,7 +2849,6 @@ const EventDetailPage = () => {
   const [exporting, setExporting] = useState(false);
   const [isDesktop, setIsDesktop] = useState(window.innerWidth >= 1024);
   const [mobileTasks, setMobileTasks] = useState(false);
-  const [desktopTasks, setDesktopTasks] = useState(true);
   const { pushUndo } = useUndo();
   const [altegioIssueOpen, setAltegioIssueOpen] = useState(false);
   const [seriesData, setSeriesData] = useState(null);
@@ -2862,7 +2861,7 @@ const EventDetailPage = () => {
 
   useEffect(() => {
     setSeriesData(null);
-    setMobileTasks(false); setDesktopTasks(true); setAltegioIssueOpen(false);
+    setMobileTasks(false); setAltegioIssueOpen(false);
     loadEvent();
   }, [eventId]);
 
@@ -3265,7 +3264,7 @@ const EventDetailPage = () => {
           <button className="desktop-header-btn text-[#FF8370]" onClick={() => setDeleteDialogOpen(true)} title="видалити назавжди"><Trash2 className="w-4 h-4" /></button>
         </DesktopScreenHeader>
 
-      <div className={`desktop-columns-4 ev-layout${desktopTasks ? "" : " ev-summary-only"}`}>
+      <div className="desktop-columns-4 ev-layout">
         <div className="desktop-column ev-details">
           <div className="column-content">
             <div className="ev-summary">
@@ -3282,10 +3281,7 @@ const EventDetailPage = () => {
                   <strong>{event.altegio_booked_count ?? "—"}<small>/{event.spots ?? "—"}</small></strong>
                   <span>записались</span><ChevronDown className="ev-arrow" size={16} aria-hidden/>
                 </button>
-                <button type="button" aria-expanded={desktopTasks} onClick={() => setDesktopTasks(v => !v)}>
-                  <strong>{doneAll}<small>/{allTasks.length}</small></strong><span>задачі</span>
-                  <ChevronDown className="ev-arrow" size={16} aria-hidden/>
-                </button>
+                <div><strong>{doneAll}<small>/{allTasks.length}</small></strong><span>задачі</span></div>
               </div>
             </div>
             {rosterOpen && <EventParticipants key={`roster-${event.id}`} event={event} endpoint={API} actor={demoMode ? null : getActorUser()} embedded />}
@@ -3310,11 +3306,9 @@ const EventDetailPage = () => {
           </div>
         </div>
 
-        {desktopTasks && <>
-          <EventTaskColumn title="менеджер" tasks={managementTasks} colorCls="" onToggle={handleToggleTask} />
-          <EventTaskColumn title="smm" panelClass="panel-moss" tasks={smmTasks} colorCls="emerald" onToggle={handleToggleSMMTask} />
-          <EventTaskColumn title="во" tasks={marketingTasks} colorCls="orange" onToggle={handleToggleMarketingTask} />
-        </>}
+        <EventTaskColumn title="менеджер" tasks={managementTasks} colorCls="" onToggle={handleToggleTask} />
+        <EventTaskColumn title="smm" panelClass="panel-moss" tasks={smmTasks} colorCls="emerald" onToggle={handleToggleSMMTask} />
+        <EventTaskColumn title="во" tasks={marketingTasks} colorCls="orange" onToggle={handleToggleMarketingTask} />
       </div>
 
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>

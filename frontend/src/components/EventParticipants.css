@@ -158,9 +158,6 @@
 .m-ui .m-metrics[data-testid="detail-metrics"] button[aria-expanded=true] { background:var(--garden-moss); }
 .m-ui .m-metrics[data-testid="detail-metrics"] button:focus-visible { outline:2px solid var(--garden-lime); }
 .ev-description .ev-clamp { max-block-size:2lh; overflow-wrap:anywhere; }
-@media(min-width:1024px) {
-  .sensa-home .ev-layout.ev-summary-only { grid-template-columns:minmax(0,720px); justify-content:center; }
-}
 @media(max-width:359px) {
   .m-ui .m-metrics[data-testid="detail-metrics"] > :is(div,button) { padding-inline:8px; }
   .m-ui .m-metrics[data-testid="detail-metrics"] .m-n { font-size:23px; }
