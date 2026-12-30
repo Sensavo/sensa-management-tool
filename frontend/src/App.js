@@ -1,11 +1,11 @@
-import { useState, useEffect, useLayoutEffect, createContext, useContext, useCallback, useMemo, useRef } from "react";
+import { useId, useState, useEffect, useLayoutEffect, createContext, useContext, useCallback, useMemo, useRef } from "react";
 import { useMoneyFx } from "./moneyFx";
-import EventParticipants, {useRoster} from "./components/EventParticipants";
 import ParticipantProfile from "./components/ParticipantProfile";
 import "@/App.css";
 import "@/mobile.css";
 import "@/desktop.css";
 import "@/sensa-skin.css";
+import EventParticipants, {useRoster} from "./components/EventParticipants";
 import { BrowserRouter, Link, Routes, Route, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import { Toaster, toast } from "sonner";
@@ -1128,14 +1128,57 @@ const eventColumnTasks = (event, definitions, field, completedField) => definiti
     assignee: override.assignee, completed: !!event[completedField]?.[def.id] }];
 }).sort((a, b) => a.date.localeCompare(b.date));
 
+function EventDescription({text}) {
+  const [expanded, setExpanded] = useState(false);
+  const [long, setLong] = useState(false);
+  const paragraph = useRef(null);
+  const id = useId();
+  useLayoutEffect(() => {
+    const node = paragraph.current;
+    if (!node) return;
+    const measure = () => setLong(node.scrollHeight > 2 * parseFloat(getComputedStyle(node).lineHeight) + 1);
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    measure();
+    document.fonts.ready.then(() => { if (node.isConnected) measure(); });
+    return () => observer.disconnect();
+  }, [text]);
+  if (!text?.trim()) return null;
+  return <div className="ev-description">
+    <p ref={paragraph} id={id} className={expanded ? "" : "ev-clamp"}>{text.trim()}</p>
+    {long && <button type="button" aria-controls={id} aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>
+      {expanded ? "згорнути" : "розгорнути"}<ChevronDown size={15} aria-hidden />
+    </button>}
+  </div>;
+}
+
+function EventTaskBoard({children}) {
+  const [filter, setFilter] = useState("");
+  const count = panel => panel.props.tasks.filter(task => !task.completed).length;
+  const total = children.reduce((sum,panel) => sum + count(panel), 0);
+  const visible = children.filter(panel => filter ? panel.props.title === filter : panel.props.tasks.length);
+  return <section className="ev-work" aria-label="задачі події">
+    <div className="ev-roles" role="group" aria-label="задачі за ролями">
+      {[["",total], ...children.map(panel => [panel.props.title,count(panel)])].map(([key,n]) =>
+        <button key={key} type="button" aria-pressed={filter===key} onClick={()=>setFilter(key)}>
+          {key || "усі"} <span>{n}</span>
+        </button>)}
+    </div>
+    <div className="ev-task-groups" key={filter}>
+      {visible.some(panel=>panel.props.tasks.length) ? visible : <p className="ev-empty">Задач поки немає.</p>}
+    </div>
+  </section>;
+}
+
 const EventTaskColumn = ({ title, tasks, panelClass = "panel-sand", colorCls = "", onToggle }) => (
   <div className={`desktop-column work-panel event-task-panel ${panelClass}`}>
-    <div className="px-4 py-3 font-semibold">{title}</div>
+    <div className="ev-role-heading">{title}<span>{tasks.filter(t=>t.completed).length} / {tasks.length} виконано</span></div>
     <div className="column-content">
-      {[true, false].map(done => {
+      {[false, true].map(done => {
         const group = tasks.filter(task => task.completed === done);
+        if (!group.length) return null;
         return <section key={String(done)} aria-label={done ? "виконано" : "відкриті"}>
-          <h3 className="text-xs text-secondary py-2">{done ? "виконано" : "відкриті"} · {group.length}</h3>
+          <h3 className="sr-only">{done ? "виконано" : "відкриті"} · {group.length}</h3>
           {group.map(task => {
             const Icon = getIconComponent(task.icon);
             const schedule = targetingSchedule(task.id, task.date, task.condition);
@@ -2971,6 +3014,8 @@ const EventDetailPage = () => {
   const managementTasks = eventColumnTasks(event, managementDefs, "reminders", "completed_tasks");
   const smmTasks = eventColumnTasks(event, allTaskDefs.smm || [], "smm_tasks", "completed_smm_tasks");
   const marketingTasks = eventColumnTasks(event, allTaskDefs.marketing || [], "marketing_tasks", "completed_marketing_tasks");
+  const allTasks = [...managementTasks, ...smmTasks, ...marketingTasks];
+  const doneAll = allTasks.filter(t => t.completed).length;
 
   const cancelSeriesDialog = (
     <AlertDialog open={cancelSeriesOpen} onOpenChange={setCancelSeriesOpen}>
@@ -3030,8 +3075,7 @@ const EventDetailPage = () => {
       { key: "smm", label: "smm", tasks: smmTasks, onToggle: handleToggleSMMTask },
       { key: "marketer", label: "во", tasks: marketingTasks, onToggle: handleToggleMarketingTask },
     ];
-    const allTasks = [...managementTasks, ...smmTasks, ...marketingTasks];
-    const doneAll = allTasks.filter(t => t.completed).length;
+
     const role = roles.find(r => r.key === roleTab) || roles[0];
     // Спершу невиконані за датою, потім виконані.
     const roleTasks = [...role.tasks].sort((a, b) => (a.completed === b.completed ? 0 : a.completed ? 1 : -1));
@@ -3096,7 +3140,8 @@ const EventDetailPage = () => {
             </div>
           )}
 
-          <div className="m-metrics" style={{ marginTop: 24 }} data-testid="detail-metrics">
+          <EventDescription key={`description-${event.id}`} text={event.description} />
+          <div className="m-metrics" style={{ marginTop: 16 }} data-testid="detail-metrics">
             <div>
               <div className="m-n m-n-28">{activeTier ? activeTier.price : event.price}<span className="m-ev-unit"> ₴</span></div>
               <div className="m-c" style={{ marginTop: 2 }}>{activeTier ? `до ${fmtDay(activeTier.until)}, далі ${regularPrice}` : "ціна"}</div>
@@ -3111,7 +3156,7 @@ const EventDetailPage = () => {
             </div>
           </div>
 
-          {rosterOpen && <EventParticipants key={event.id} event={event} endpoint={API} actor={demoMode ? null : getActorUser()} embedded />}
+          {rosterOpen && <EventParticipants key={`roster-${event.id}`} event={event} endpoint={API} actor={demoMode ? null : getActorUser()} embedded />}
 
           <div role="tablist" aria-label="задачі ролі" className="m-tabs" style={{ marginTop: 24 }}>
             {roles.map(r => (
@@ -3157,13 +3202,6 @@ const EventDetailPage = () => {
 
           {event.host && <p>ведучий · {event.host}</p>}
           {event.venue && <p>місце · {event.venue}</p>}
-          {event.description && (
-            <>
-              <h2 className="m-sec" style={{ marginTop: 20 }}>опис</h2>
-              <p className="m-b" style={{ margin: "6px 0 0", color: "var(--m-ink-2)", whiteSpace: "pre-line", overflowWrap: "anywhere" }}>{event.description}</p>
-            </>
-          )}
-
           <div className="m-list" style={{ marginTop: 20 }} data-testid="detail-sync">
             <div className="m-row">
               <span className={`m-dot${altegioIssue ? " m-dot--warn" : event.altegio_last_sync ? "" : " m-dot--idle"}`} />
@@ -3241,27 +3279,29 @@ const EventDetailPage = () => {
           <button className="desktop-header-btn text-[#FF8370]" onClick={() => setDeleteDialogOpen(true)} title="видалити назавжди"><Trash2 className="w-4 h-4" /></button>
         </DesktopScreenHeader>
 
-      <div className="desktop-columns-4">
-        {/* Column 1: Event info */}
-        <div className="desktop-column">
-          <div className="px-4 py-3">
-            <span className="text-sm font-semibold tracking-wide">ПОДІЯ</span>
-          </div>
-          <div className="column-content space-y-4 p-4">
-            <EventSyncState event={event} refresh={loadEvent} />
-            <div>
-              <p className="text-sm text-secondary">{formatDateUkrainian(event.date)}</p>
-              {event.start_time && <p className="text-sm text-secondary mt-1">{event.start_time}{event.end_time ? ` — ${event.end_time}` : ''}</p>}
+      <div className="desktop-columns-4 ev-layout">
+        <div className="desktop-column ev-details">
+          <div className="column-content">
+            <div className="ev-summary">
+              <div className="ev-when">
+                <strong>{formatDateUkrainian(event.date)}</strong>
+                {event.start_time && <span>{event.start_time}{event.end_time && `—${event.end_time}`}</span>}
+              </div>
+              {event.host && <p>ведучий · {event.host}</p>}
+              {event.venue && <p>місце · {event.venue}</p>}
+              <EventDescription key={`description-${event.id}`} text={event.description}/>
+              <div className="ev-metrics" data-testid="detail-metrics">
+                <div><strong>{event.price ?? "—"} ₴</strong><span>ціна</span></div>
+                <button type="button" aria-expanded={rosterOpen} onClick={toggleRoster}>
+                  <strong>{event.altegio_booked_count ?? "—"}<small>/{event.spots ?? "—"}</small></strong>
+                  <span>учасники <ChevronDown size={14} aria-hidden/></span>
+                </button>
+                <div><strong>{doneAll}<small>/{allTasks.length}</small></strong><span>виконано</span></div>
+              </div>
             </div>
-            {event.host && <p className="text-sm">ведучий · {event.host}</p>}
-            {event.venue && <p className="text-sm">місце · {event.venue}</p>}
-            {event.description && <p className="text-sm">{event.description}</p>}
-            <div className="space-y-2">
-              <div className="flex justify-between"><span className="text-sm text-secondary">ціна</span><span className="font-semibold">{event.price} ₴</span></div>
-              <EventParticipants key={event.id} event={event} endpoint={API} actor={demoMode ? null : getActorUser()} />
-            </div>
-            <div className="space-y-2 pt-2 border-t border-[#E8E5DC]">
-              <p className="text-xs text-secondary">синхронізація</p>
+            {rosterOpen && <EventParticipants key={`roster-${event.id}`} event={event} endpoint={API} actor={demoMode ? null : getActorUser()} embedded />}
+            <div className="ev-integrations space-y-2">
+              <EventSyncState event={event} refresh={loadEvent} />
               <div className="grid grid-cols-2 gap-2">
                 <button className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg border text-xs hover:bg-gray-50" onClick={handleExportCalendar} disabled={exporting}>
                   <ExternalLink className="w-3.5 h-3.5" />{exporting ? "..." : "Calendar"}
@@ -3281,14 +3321,11 @@ const EventDetailPage = () => {
           </div>
         </div>
 
-        {/* Column 2: MANAGER */}
-        <EventTaskColumn title="менеджер" tasks={managementTasks} colorCls="" onToggle={handleToggleTask} />
-
-        {/* Column 3: SMM */}
-        <EventTaskColumn title="smm" panelClass="panel-moss" tasks={smmTasks} colorCls="emerald" onToggle={handleToggleSMMTask} />
-
-        {/* Column 4: MARKETER */}
-        <EventTaskColumn title="во" tasks={marketingTasks} colorCls="orange" onToggle={handleToggleMarketingTask} />
+        <EventTaskBoard key={event.id}>
+          <EventTaskColumn title="менеджер" tasks={managementTasks} colorCls="" onToggle={handleToggleTask} />
+          <EventTaskColumn title="smm" panelClass="panel-moss" tasks={smmTasks} colorCls="emerald" onToggle={handleToggleSMMTask} />
+          <EventTaskColumn title="во" tasks={marketingTasks} colorCls="orange" onToggle={handleToggleMarketingTask} />
+        </EventTaskBoard>
       </div>
 
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
@@ -9136,7 +9173,7 @@ const DesktopDashboard = () => {
       {/* Event Detail Fullscreen */}
       <FullscreenModal isOpen={showEventDetail} onClose={() => closeEventDetail()} title={selectedEvent?.title || "подія"}>
         {selectedEvent && (
-          <div className="desktop-columns-4">
+          <div className="desktop-columns-4 ev-layout">
             {/* Column 1 - Event Info */}
             <div className="desktop-column">
               <div className="px-4 py-3 flex items-center justify-between gap-2 relative">
@@ -9213,14 +9250,9 @@ const DesktopDashboard = () => {
                       <span className="text-secondary text-sm">ціна</span>
                       <span className="font-medium">{selectedEvent.price} ₴</span>
                     </div>
-                    <EventParticipants key={selectedEvent.id} event={selectedEvent} endpoint={API} actor={demoMode ? null : getActorUser()} />
+                    <EventParticipants key={`roster-${selectedEvent.id}`} event={selectedEvent} endpoint={API} actor={demoMode ? null : getActorUser()} />
                     <TaskDraftsSection eventId={selectedEvent.id} />
-                    {selectedEvent.description && (
-                      <div className="py-2">
-                        <span className="text-secondary text-sm block mb-1">опис</span>
-                        <p className="text-sm whitespace-pre-line">{selectedEvent.description}</p>
-                      </div>
-                    )}
+                    <EventDescription key={`description-${selectedEvent.id}`} text={selectedEvent.description}/>
                   </div>
                   {selectedEvent.cancelled && (
                     <div className="mt-4 p-3 bg-red-50 rounded-lg text-center">
@@ -9268,6 +9300,7 @@ const DesktopDashboard = () => {
               </div>
             </div>
 
+            <EventTaskBoard key={selectedEvent.id}>
             <EventTaskColumn title="менеджер" tasks={eventColumnTasks(selectedEvent, allTaskDefs.management || [], "reminders", "completed_tasks")} onToggle={handleToggleTaskInPopup} />
             <EventTaskColumn title="smm" panelClass="panel-moss" tasks={eventColumnTasks(selectedEvent, allTaskDefs.smm || [], "smm_tasks", "completed_smm_tasks")} onToggle={handleToggleSMMTaskInPopup} />
             <EventTaskColumn title="во" tasks={eventColumnTasks(selectedEvent, allTaskDefs.marketing || [], "marketing_tasks", "completed_marketing_tasks")}
@@ -9279,6 +9312,7 @@ const DesktopDashboard = () => {
                   setSelectedEvent(r.data);
                 } catch { toast.error("помилка"); }
               }} />
+            </EventTaskBoard>
           </div>
         )}
       </FullscreenModal>
@@ -12442,14 +12476,9 @@ const EventsDesktopExpanded = () => {
                       <span className="text-secondary text-sm">ціна</span>
                       <span className="font-medium">{selectedEvent.price} ₴</span>
                     </div>
-                    <EventParticipants key={selectedEvent.id} event={selectedEvent} endpoint={API} actor={demoMode ? null : getActorUser()} />
+                    <EventParticipants key={`roster-${selectedEvent.id}`} event={selectedEvent} endpoint={API} actor={demoMode ? null : getActorUser()} />
                     <TaskDraftsSection eventId={selectedEvent.id} />
-                    {selectedEvent.description && (
-                      <div className="py-2">
-                        <span className="text-secondary text-sm block mb-1">опис</span>
-                        <p className="text-sm whitespace-pre-line">{selectedEvent.description}</p>
-                      </div>
-                    )}
+                    <EventDescription key={`description-${selectedEvent.id}`} text={selectedEvent.description}/>
                   </div>
                   {selectedEvent.cancelled && (
                     <div className="mt-4 p-3 bg-red-50 rounded-lg text-center">
